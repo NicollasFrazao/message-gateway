@@ -1,0 +1,30 @@
+name: Feature request
+description: Propose a new channel, endpoint or delivery guarantee.
+title: 'feat: '
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What a client cannot do today, or which failure mode is not covered.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: The behaviour you want, including what happens on a retried request, a worker crash and a provider failure.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: Scope
+      options:
+        - label: I checked the "Out of scope" list in .context/docs/project-overview.md and the technical debt in .context/docs/tech-debt.md
+          required: true

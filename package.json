@@ -1,0 +1,58 @@
+{
+  "name": "message-gateway",
+  "version": "0.1.0",
+  "description": "An HTTP service that accepts messages for e-mail, SMS and push and delivers them through pluggable providers, with an outbox drained by workers.",
+  "license": "MIT",
+  "author": "Nícollas Frazão",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start:api": "tsx src/api.ts",
+    "start:worker": "tsx src/worker.ts",
+    "migrate": "tsx src/migrate.ts",
+    "lint": "eslint . --max-warnings 0",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:unit": "vitest run --project unit",
+    "test:integration": "vitest run --project integration",
+    "test:coverage": "vitest run --coverage",
+    "test:tooling": "vitest run --project tooling",
+    "check:architecture": "depcruise src test --config .dependency-cruiser.cjs",
+    "check:unused": "knip",
+    "check:context": "node scripts/check-context-surfaces.mjs",
+    "export:context": "node scripts/check-context-surfaces.mjs --write",
+    "audit": "npm audit --omit=dev --audit-level=high",
+    "gate": "npm run lint && npm run typecheck && npm run check:architecture && npm run check:unused && npm run test:coverage && npm run audit && npm run check:context",
+    "prepare": "husky"
+  },
+  "dependencies": {
+    "fastify": "5.12.8",
+    "pg": "8.23.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@commitlint/cli": "21.2.4",
+    "@commitlint/config-conventional": "21.2.4",
+    "@eslint/js": "10.0.1",
+    "@stylistic/eslint-plugin": "5.10.0",
+    "@types/node": "22.20.5",
+    "@types/pg": "8.23.1",
+    "@vitest/coverage-v8": "5.0.5",
+    "dependency-cruiser": "18.7.0",
+    "eslint": "10.14.0",
+    "eslint-plugin-jsdoc": "65.4.2",
+    "eslint-plugin-sonarjs": "4.2.2",
+    "globals": "17.14.0",
+    "husky": "9.1.7",
+    "knip": "6.44.1",
+    "lint-staged": "17.6.0",
+    "tsx": "4.23.15",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.72.1",
+    "vite": "8.3.5",
+    "vitest": "5.0.5"
+  }
+}

@@ -1,0 +1,41 @@
+name: Bug report
+description: Something behaves differently from the README or the documented guarantees.
+title: 'fix: '
+labels: [bug]
+body:
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: The request(s) sent, the response received, and what was delivered (or not) afterwards.
+      placeholder: |
+        GET /health with PostgreSQL stopped
+        -> the request hangs instead of answering 503
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+      description: Which documented behaviour or guarantee this contradicts.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How to reproduce
+      description: Ideally a failing test, or the smallest sequence of requests. Say whether requests or workers ran concurrently.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Commit or version
+      placeholder: e.g. 1a2b3c4
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Node.js and PostgreSQL versions, and anything non-default in the configuration (DATABASE_URL host aside, PORT, LOG_LEVEL).

@@ -1,0 +1,47 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: build
+      include: scope
+    ignore:
+      # The runtime is Node 22 (CI, engines); its types move with it, not ahead of it.
+      - dependency-name: '@types/node'
+        update-types: ['version-update:semver-major']
+      # typescript-eslint has no support for TypeScript 7 yet; revisit when it does.
+      - dependency-name: 'typescript'
+        update-types: ['version-update:semver-major']
+    groups:
+      lint:
+        patterns:
+          - 'eslint*'
+          - '@eslint/*'
+          - '@stylistic/*'
+          - 'typescript-eslint'
+      test:
+        patterns:
+          - 'vitest'
+          - '@vitest/*'
+      commitlint:
+        patterns:
+          - '@commitlint/*'
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: ci
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: build
+    ignore:
+      # PostgreSQL 16 is the supported major (CI service, docs); moving to 17 is a decision, not a bump.
+      - dependency-name: 'postgres'
+        update-types: ['version-update:semver-major']
