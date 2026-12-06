@@ -30,8 +30,8 @@ src/
   migrate.ts       entry point of `npm run migrate`                          imports config, infrastructure
 ```
 
-Today `src/domain/`, `src/application/` and `src/worker/` are empty: the foundation phase brings only
-the configuration, the database plumbing and `GET /health`. The rules below already hold for them.
+See "What exists today" below for what each layer holds so far. The rules below hold for every
+layer, empty ones included.
 
 ### Layer rules
 
@@ -45,6 +45,33 @@ Checked by `npm run check:architecture` (dependency-cruiser, `.dependency-cruise
 | `config-only-in-composition-roots` | The environment is read in one place, once, at startup. |
 | `no-circular` | A cycle makes module load order matter. Type-only imports count too. |
 | `no-orphans`, `not-to-unresolvable`, `no-dev-dependencies-in-src`, `src-does-not-import-tests` | Dead modules, broken imports, production code that needs a devDependency, and tests leaking into the build. |
+
+## What exists today
+
+| Layer | Holds |
+| --- | --- |
+| `src/domain/` | The rules of delivery, as pure code (below) |
+| `src/application/`, `src/worker/` | Nothing yet: the use cases and the outbox drain land in later phases |
+| `src/infrastructure/` | The `pg` pool, the database probe and the migration runner |
+| `src/http/` | The Fastify app with `GET /health` |
+
+### The domain
+
+Pure TypeScript: no I/O, no clock (time is a parameter), no randomness (a random source is a
+parameter), no package. Every refusal is a `DomainError` subclass with a stable `code`.
+
+| Module | What it holds |
+| --- | --- |
+| `channel.ts` | `Channel`: `email`, `sms`, `push` |
+| `recipient.ts` | `EmailAddress` (domain lower-cased, at most 254 characters), `PhoneNumber` (E.164, separators stripped), `DeviceToken` (32 to 4096 of `[A-Za-z0-9:_-]`) |
+| `content.ts` | E-mail, SMS and push content with named limits; `countSmsSegments` for GSM-7 and UCS-2 |
+| `string-map.ts` | The flat, size-limited string map behind message metadata and push data |
+| `message.ts` | `Message`, its factory and the delivery state machine, which records a `MessageEvent` per transition ([ADR 0004](adr/0004-delivery-state-machine-with-recorded-events.md)) |
+| `routing.ts` | `RoutePlan` per channel and `nextProvider`, which skips open breakers and the provider just tried |
+| `circuit-breaker.ts` | `CircuitBreaker`, an immutable value: closed, open, half-open |
+| `retry-policy.ts` | Result classification, exponential backoff with full jitter, attempts and the `expiresAt` deadline |
+| `fingerprint.ts` | `messageFingerprint`, the idempotency fingerprint of a normalised message |
+| `errors.ts` | `DomainError` and its typed subclasses |
 
 ## Composition roots
 

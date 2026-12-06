@@ -1,0 +1,463 @@
+import { describe, expect, it } from 'vitest';
+import {
+  IllegalTransitionError,
+  InvalidContentError,
+  InvalidMessageError,
+  InvalidRecipientError,
+} from '../../../src/domain/errors.js';
+import {
+  IDENTIFIER_MAX_LENGTH,
+  METADATA_LIMITS,
+  Message,
+  type MessageDraft,
+  type MessageStatus,
+} from '../../../src/domain/message.js';
+import { DeviceToken, EmailAddress, PhoneNumber } from '../../../src/domain/recipient.js';
+
+const NOW = new Date('2026-12-06T10:00:00.000Z');
+
+const later = (seconds: number): Date => new Date(NOW.getTime() + seconds * 1000);
+
+const smsDraft: MessageDraft = {
+  id: 'msg_1',
+  accountId: 'acct_1',
+  channel: 'sms',
+  recipient: '+55 11 98765-4321',
+  content: { text: 'Your code is 123456' },
+};
+
+/** Builds a message and walks it to `status` through legal moves. */
+function messageIn(status: MessageStatus): Message {
+  const message = Message.create(
+    smsDraft,
+    NOW,
+  );
+
+  const steps: Record<MessageStatus, (message: Message) => void> = {
+    accepted: () => undefined,
+    queued: (subject) => {
+      subject.enqueue(later(1));
+    },
+    sending: (subject) => {
+      subject.enqueue(later(1));
+
+      subject.startAttempt(
+        later(2),
+        'sms-a',
+      );
+    },
+    sent: (subject) => {
+      steps.sending(subject);
+      subject.markSent(later(3));
+    },
+    delivered: (subject) => {
+      steps.sent(subject);
+      subject.markDelivered(later(4));
+    },
+    failed: (subject) => {
+      subject.enqueue(later(1));
+
+      subject.fail(
+        later(2),
+        'expired',
+      );
+    },
+    rejected: (subject) => {
+      subject.reject(
+        later(1),
+        'opt-out',
+      );
+    },
+  };
+
+  steps[status](message);
+
+  return message;
+}
+
+describe('Message.create', () => {
+  it('creates an accepted e-mail message with a normalised recipient', () => {
+    const message = Message.create(
+      {
+        id: 'msg_1',
+        accountId: 'acct_1',
+        channel: 'email',
+        recipient: 'Ana@Example.com',
+        content: {
+          subject: 'Hi',
+          text: 'Hello',
+        },
+        scheduledAt: later(60),
+        metadata: { campaign: 'welcome' },
+      },
+      NOW,
+    );
+
+    expect(message.status).toBe('accepted');
+    expect(message.channel).toBe('email');
+    expect(message.recipient).toBeInstanceOf(EmailAddress);
+    expect(message.recipient.value).toBe('Ana@example.com');
+
+    expect(message.content).toEqual({
+      subject: 'Hi',
+      text: 'Hello',
+      html: null,
+    });
+
+    expect(message.scheduledAt).toEqual(later(60));
+    expect(message.metadata).toEqual({ campaign: 'welcome' });
+    expect(message.attempts).toBe(0);
+    expect(message.lastProvider).toBeNull();
+
+    expect(message.events).toEqual([
+      {
+        type: 'accepted',
+        at: NOW,
+        attempt: null,
+        provider: null,
+        reason: null,
+      },
+    ]);
+  });
+
+  it('creates SMS and push messages with their recipient types', () => {
+    const sms = Message.create(
+      smsDraft,
+      NOW,
+    );
+
+    const push = Message.create(
+      {
+        id: 'msg_2',
+        accountId: 'acct_1',
+        channel: 'push',
+        recipient: 'a'.repeat(64),
+        content: {
+          title: 'Hi',
+          body: 'Hello',
+        },
+      },
+      NOW,
+    );
+
+    expect(sms.recipient).toBeInstanceOf(PhoneNumber);
+    expect(sms.recipient.value).toBe('+5511987654321');
+
+    expect(sms.content).toMatchObject({
+      encoding: 'gsm7',
+      segments: 1,
+    });
+
+    expect(sms.scheduledAt).toBeNull();
+    expect(sms.metadata).toEqual({});
+    expect(push.recipient).toBeInstanceOf(DeviceToken);
+  });
+
+  it('refuses a recipient that does not fit the channel', () => {
+    expect(() => Message.create(
+      {
+        ...smsDraft,
+        recipient: 'ana@example.com',
+      },
+      NOW,
+    )).toThrow(InvalidRecipientError);
+  });
+
+  it('refuses content that does not fit the channel', () => {
+    expect(() => Message.create(
+      {
+        ...smsDraft,
+        content: { text: '' },
+      },
+      NOW,
+    )).toThrow(InvalidContentError);
+  });
+
+  it.each([
+    [
+      'an empty id',
+      { id: '' },
+    ],
+    [
+      'an id too long',
+      { id: 'a'.repeat(IDENTIFIER_MAX_LENGTH + 1) },
+    ],
+    [
+      'an id with surrounding whitespace',
+      { id: ' msg_1' },
+    ],
+    [
+      'an empty account id',
+      { accountId: '' },
+    ],
+    [
+      'an invalid schedule',
+      { scheduledAt: new Date('not a date') },
+    ],
+    [
+      'metadata that is not flat',
+      { metadata: { nested: { deep: 'value' } } },
+    ],
+    [
+      'metadata with a value too long',
+      { metadata: { key: 'v'.repeat(METADATA_LIMITS.maxValueLength + 1) } },
+    ],
+  ])('refuses %s', (
+    _case,
+    override,
+  ) => {
+    expect(() => Message.create(
+      {
+        ...smsDraft,
+        ...override,
+      },
+      NOW,
+    )).toThrow(InvalidMessageError);
+  });
+
+  it('accepts an id of the maximum length', () => {
+    expect(Message.create(
+      {
+        ...smsDraft,
+        id: 'a'.repeat(IDENTIFIER_MAX_LENGTH),
+      },
+      NOW,
+    ).id).toHaveLength(128);
+  });
+});
+
+describe('the delivery state machine', () => {
+  it('walks the happy path and records every event', () => {
+    const message = Message.create(
+      smsDraft,
+      NOW,
+    );
+
+    message.enqueue(later(1));
+
+    message.startAttempt(
+      later(2),
+      'sms-a',
+    );
+
+    message.markSent(later(3));
+    message.markDelivered(later(4));
+
+    expect(message.status).toBe('delivered');
+
+    expect(message.events).toEqual([
+      {
+        type: 'accepted',
+        at: NOW,
+        attempt: null,
+        provider: null,
+        reason: null,
+      },
+      {
+        type: 'queued',
+        at: later(1),
+        attempt: null,
+        provider: null,
+        reason: null,
+      },
+      {
+        type: 'sending',
+        at: later(2),
+        attempt: 1,
+        provider: 'sms-a',
+        reason: null,
+      },
+      {
+        type: 'sent',
+        at: later(3),
+        attempt: 1,
+        provider: 'sms-a',
+        reason: null,
+      },
+      {
+        type: 'delivered',
+        at: later(4),
+        attempt: 1,
+        provider: 'sms-a',
+        reason: null,
+      },
+    ]);
+  });
+
+  it('puts a message back in the queue after a failed attempt, and counts the next one', () => {
+    const message = messageIn('sending');
+
+    message.enqueue(
+      later(3),
+      'timeout',
+    );
+
+    message.startAttempt(
+      later(10),
+      'sms-b',
+    );
+
+    expect(message.attempts).toBe(2);
+    expect(message.lastProvider).toBe('sms-b');
+
+    expect(message.events.slice(-2)).toEqual([
+      {
+        type: 'queued',
+        at: later(3),
+        attempt: 1,
+        provider: 'sms-a',
+        reason: 'timeout',
+      },
+      {
+        type: 'sending',
+        at: later(10),
+        attempt: 2,
+        provider: 'sms-b',
+        reason: null,
+      },
+    ]);
+  });
+
+  it('rejects an accepted message with a reason', () => {
+    const message = messageIn('rejected');
+
+    expect(message.status).toBe('rejected');
+
+    expect(message.events.at(-1)).toMatchObject({
+      type: 'rejected',
+      reason: 'opt-out',
+    });
+  });
+
+  it.each([
+    'queued',
+    'sending',
+    'sent',
+  ] as const)('fails a message that is %s', (status) => {
+    const message = messageIn(status);
+
+    message.fail(
+      later(9),
+      'permanent_error',
+    );
+
+    expect(message.status).toBe('failed');
+
+    expect(message.events.at(-1)).toMatchObject({
+      type: 'failed',
+      at: later(9),
+      reason: 'permanent_error',
+    });
+  });
+
+  it('hands out a copy of the events', () => {
+    const message = Message.create(
+      smsDraft,
+      NOW,
+    );
+
+    (message.events as unknown[]).push('tampered');
+
+    expect(message.events).toHaveLength(1);
+  });
+
+  /** The method that moves a message into each status; nothing moves a message back to `accepted`. */
+  const moves: Record<Exclude<MessageStatus, 'accepted'>, (message: Message) => void> = {
+    queued: (message) => {
+      message.enqueue(later(9));
+    },
+    sending: (message) => {
+      message.startAttempt(
+        later(9),
+        'sms-z',
+      );
+    },
+    sent: (message) => {
+      message.markSent(later(9));
+    },
+    delivered: (message) => {
+      message.markDelivered(later(9));
+    },
+    failed: (message) => {
+      message.fail(
+        later(9),
+        'reason',
+      );
+    },
+    rejected: (message) => {
+      message.reject(
+        later(9),
+        'reason',
+      );
+    },
+  };
+
+  const allowed: Record<MessageStatus, readonly MessageStatus[]> = {
+    accepted: [
+      'queued',
+      'rejected',
+    ],
+    queued: [
+      'sending',
+      'failed',
+    ],
+    sending: [
+      'sent',
+      'queued',
+      'failed',
+    ],
+    sent: [
+      'delivered',
+      'failed',
+    ],
+    delivered: [],
+    failed: [],
+    rejected: [],
+  };
+
+  const statuses = Object.keys(allowed) as MessageStatus[];
+
+  const illegalMoves = statuses.flatMap((from) => statuses
+    .filter((to): to is Exclude<MessageStatus, 'accepted'> => to !== 'accepted')
+    .filter((to) => !allowed[from].includes(to))
+    .map((to) => [
+      from,
+      to,
+    ] as const));
+
+  it.each(illegalMoves)('refuses to move from %s to %s, and changes nothing', (
+    from,
+    to,
+  ) => {
+    const message = messageIn(from);
+    const before = message.events;
+    const attempts = message.attempts;
+
+    expect(() => {
+      moves[to](message);
+    }).toThrow(IllegalTransitionError);
+
+    expect(() => {
+      moves[to](message);
+    }).toThrow(`a message cannot move from ${from} to ${to}`);
+
+    expect(message.status).toBe(from);
+    expect(message.events).toEqual(before);
+    expect(message.attempts).toBe(attempts);
+  });
+
+  it('names both statuses and the code on the error', () => {
+    const message = messageIn('delivered');
+
+    expect(() => {
+      message.fail(
+        later(9),
+        'late',
+      );
+    }).toThrow(expect.objectContaining({
+      code: 'illegal_transition',
+      from: 'delivered',
+      to: 'failed',
+    }));
+  });
+});
