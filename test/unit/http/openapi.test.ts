@@ -1,0 +1,149 @@
+import { describe, expect, it } from 'vitest';
+import { testApp } from '../../support/http.js';
+
+/** The parts of the document these tests read. */
+interface Operation {
+  operationId: string;
+  security: unknown[];
+  requestBody?: { content: Record<string, { schema: { required: string[] } }> };
+  responses: Record<string, {
+    headers?: Record<string, unknown>;
+    content: Record<string, { schema: { properties: Record<string, unknown> } }>;
+  }>;
+}
+
+interface Document {
+  openapi: string;
+  paths: Record<string, Record<string, Operation>>;
+  components: {
+    schemas: Record<string, { required: string[] }>;
+    securitySchemes: Record<string, unknown>;
+  };
+}
+
+async function fetchDocument(): Promise<Document> {
+  const response = await testApp().inject({
+    method: 'GET',
+    url: '/v1/openapi.json',
+  });
+
+  expect(response.statusCode).toBe(200);
+  expect(response.headers['content-type']).toMatch(/^application\/json/);
+
+  return response.json<Document>();
+}
+
+/**
+ * The operation at `path` and `method`.
+ *
+ * @throws {@link Error} when the document has none, which fails the test.
+ */
+function operation(
+  document: Document,
+  path: string,
+  method: string,
+): Operation {
+  const found = document.paths[path]?.[method];
+
+  if (found === undefined) {
+    throw new Error(`the document has no ${method} ${path}`);
+  }
+
+  return found;
+}
+
+describe('the OpenAPI document', () => {
+  it('is OpenAPI 3.1 with the Bearer scheme and the problem schema', async () => {
+    const document = await fetchDocument();
+
+    expect(document.openapi).toBe('3.1.0');
+
+    expect(document.components.securitySchemes.apiKey).toMatchObject({
+      type: 'http',
+      scheme: 'bearer',
+    });
+
+    expect(document.components.schemas.Problem?.required).toContain('request_id');
+  });
+
+  it('writes properties in snake_case and keeps its own keys as OpenAPI names them', async () => {
+    const document = await fetchDocument();
+
+    const account = operation(
+      document,
+      '/v1/account',
+      'get',
+    );
+
+    expect(account.operationId).toBe('getAccount');
+
+    expect(Object.keys(account.responses[200]?.content['application/json']?.schema.properties ?? {})).toEqual([
+      'id',
+      'name',
+      'rate_limit_per_second',
+      'burst',
+    ]);
+
+    expect(operation(
+      document,
+      '/v1/test/strict',
+      'post',
+    ).requestBody?.content['application/json']?.schema.required).toEqual(['display_name']);
+  });
+
+  it('asks for a key only on the routes behind authentication', async () => {
+    const document = await fetchDocument();
+
+    expect(operation(
+      document,
+      '/v1/account',
+      'get',
+    ).security).toEqual([{ apiKey: [] }]);
+
+    expect(operation(
+      document,
+      '/v1/openapi.json',
+      'get',
+    ).security).toEqual([]);
+
+    expect(operation(
+      document,
+      '/health/live',
+      'get',
+    ).security).toEqual([]);
+  });
+
+  it('lists the problems each operation may answer', async () => {
+    const document = await fetchDocument();
+
+    const account = operation(
+      document,
+      '/v1/account',
+      'get',
+    );
+
+    expect(Object.keys(account.responses)).toEqual([
+      '200',
+      '401',
+      '404',
+      '406',
+      '500',
+    ]);
+
+    expect(Object.keys(operation(
+      document,
+      '/v1/test/strict',
+      'post',
+    ).responses)).toEqual([
+      '200',
+      '400',
+      '401',
+      '406',
+      '415',
+      '422',
+      '500',
+    ]);
+
+    expect(account.responses[401]?.headers?.['WWW-Authenticate']).toBeDefined();
+  });
+});

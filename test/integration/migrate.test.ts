@@ -34,6 +34,13 @@ function migrationsFolder(files: Record<string, string>): string {
   return directory;
 }
 
+/** The files in the repository's migrations/ folder, in the order they apply. */
+const REPOSITORY_MIGRATIONS = [
+  '001_init.sql',
+  '002_accounts.sql',
+  '003_api_keys.sql',
+];
+
 const INIT = 'CREATE TABLE schema_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now());';
 
 /** The names recorded in `schema_migrations`, in the order they were applied. */
@@ -82,14 +89,14 @@ describe('migrate', () => {
           'schema_migrations',
         )).toBe(false);
 
-        expect(await migrate(pool)).toEqual(['001_init.sql']);
-        expect(await recorded(pool)).toEqual(['001_init.sql']);
+        expect(await migrate(pool)).toEqual(REPOSITORY_MIGRATIONS);
+        expect(await recorded(pool)).toEqual(REPOSITORY_MIGRATIONS);
       },
     );
   });
 
   it('recorded every file on the test database and applies nothing twice', async () => {
-    expect(await recorded(admin)).toEqual(['001_init.sql']);
+    expect(await recorded(admin)).toEqual(REPOSITORY_MIGRATIONS);
     expect(await migrate(admin)).toEqual([]);
   });
 
@@ -103,8 +110,8 @@ describe('migrate', () => {
           migrate(pool),
         ]);
 
-        expect(results.flat()).toEqual(['001_init.sql']);
-        expect(await recorded(pool)).toEqual(['001_init.sql']);
+        expect(results.flat()).toEqual(REPOSITORY_MIGRATIONS);
+        expect(await recorded(pool)).toEqual(REPOSITORY_MIGRATIONS);
       },
     );
   });

@@ -20,7 +20,11 @@ Use these words in code, tests, logs and docs, with these meanings.
 | **channel** | How a message travels: `email`, `sms` or `push`. Each has its own recipient type and content rules. |
 | **recipient** | The address a message goes to on its channel: an `EmailAddress`, a `PhoneNumber` (E.164) or a `DeviceToken`, each parsed and normalised. |
 | **segment** | One SMS on the air: 160 GSM-7 characters or 70 UCS-2 code units alone, 153 or 67 when concatenated. |
-| **account** | The client that submits messages; rate limits and webhooks are per account. |
+| **account** | The client that submits messages; rate limits and webhooks are per account. `Account` in `src/domain/account.ts`: an id, a name and a rate limit (`perSecond`, `burst`), stored in `accounts`. |
+| **API key** | The secret an account authenticates with, sent as `Authorization: Bearer mgw_...`. Only its SHA-256 and its first 12 characters are stored (`api_keys`); it is shown once, at creation, and can be revoked. |
+| **revocation lag** | How long a revoked API key keeps working: up to `API_KEY_CACHE_TTL_SECONDS`, the time a lookup stays cached. |
+| **problem details** | The body of every error response (RFC 9457, `application/problem+json`), with a stable `code` and the `request_id`. |
+| **request id** | The id of one HTTP request: the client's valid `X-Request-Id`, or a new UUID; echoed in the response and in problem bodies. |
 | **submission** | Accepting a message: validated, stored with its outbox record, and acknowledged. |
 | **idempotency key** | The client-chosen key that makes a retried submission return the first one's result. |
 | **fingerprint** | A stable hash of a submission's normalised channel, recipient, content, schedule and metadata, which tells a repeated idempotency key with the same body from one with another. |
@@ -38,7 +42,7 @@ Use these words in code, tests, logs and docs, with these meanings.
 | **status webhook** | An HTTP call to the account's endpoint when a message changes status, signed so it can be verified. |
 | **migration** | A file `migrations/NNN_description.sql`, applied once and recorded in `schema_migrations`. |
 | **composition root** | `src/api.ts` or `src/worker.ts`: the only modules that wire infrastructure into the other layers. |
-| **probe** | A cheap check that a dependency answers; `GET /health` probes the database. |
+| **probe** | A cheap check that a dependency answers; `GET /health/ready` runs one per dependency (the database today). |
 
 ## Abbreviations allowed in names
 

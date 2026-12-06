@@ -30,13 +30,15 @@ npm run lint                # ESLint, --max-warnings 0
 npm run typecheck           # tsc --noEmit, strict
 npm run check:architecture  # dependency-cruiser layer rules
 npm run check:unused        # knip: unused files, exports, types, dependencies
+npm run lint:openapi        # the served OpenAPI document, linted by Redocly
 npm run test:coverage       # unit + tooling + integration, 80% on all four metrics
 npm run audit               # npm audit of the production dependencies, high and above
 npm run check:context       # agent surfaces are copies of .context/docs/README.md; no template gaps
 ```
 
 These are the CI jobs, one job per command (plus `commitlint` on pull requests), and every one of
-them is meant to be a required check on `master`. A green local gate means a green CI.
+them is meant to be a required check on `master`; `lint:openapi` is the exception until its job is
+added (TD-08 in [tech-debt.md](tech-debt.md)). A green local gate means a green CI.
 
 - They run **one at a time** on purpose. Each of `lint`, `typecheck` and `test:coverage` takes a few hundred MB
   to over a GB; running them in parallel on a small machine is how it runs out of memory.

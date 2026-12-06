@@ -1,0 +1,365 @@
+import { STATUS_CODES } from 'node:http';
+import type { FastifyInstance, FastifyRequest, FastifySchema } from 'fastify';
+import { z } from 'zod';
+import { camelToSnake } from './case.js';
+import { API_PREFIX, BEARER_SCHEME, HttpStatus, MediaType } from './http-constants.js';
+import { problemSchema } from './problem.js';
+
+/** The methods a route may answer. */
+type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+
+/** A JSON Schema, or any other part of the OpenAPI document, as plain data. */
+type JsonObject = Record<string, unknown>;
+
+/** The name of the security scheme in the document. */
+const SECURITY_SCHEME = 'apiKey';
+
+/** Where the problem schema is in the document. */
+const PROBLEM_REFERENCE = '#/components/schemas/Problem';
+
+/** What the document says about the API itself. */
+const DOCUMENT_INFO = {
+  title: 'message-gateway',
+  version: '1.0.0',
+  description: 'Accepts messages for e-mail, SMS and push and delivers them through pluggable providers.',
+  license: {
+    name: 'MIT',
+    identifier: 'MIT',
+  },
+} as const;
+
+/** The groups of operations, each with what it holds. */
+const TAGS = {
+  health: 'Liveness and readiness, for orchestrators and load balancers.',
+  account: 'The account the API key belongs to.',
+  meta: 'About the API itself.',
+} as const;
+
+/** Every operation may answer these: the `Accept` check runs first, and anything unexpected is a 500. */
+const PROBLEMS_OF_EVERY_ROUTE: readonly number[] = [
+  HttpStatus.notAcceptable,
+  HttpStatus.internalServerError,
+];
+
+/** What an operation with a body may answer on top: a body that is not JSON, or does not match its schema. */
+const PROBLEMS_OF_A_BODY: readonly number[] = [
+  HttpStatus.badRequest,
+  HttpStatus.unsupportedMediaType,
+  HttpStatus.unprocessableContent,
+];
+
+/** What the OpenAPI document says about a route. */
+export interface RouteDocumentation {
+  method: HttpMethod;
+  /** In Fastify's form: `/v1/messages/:id`. */
+  url: string;
+  operationId: string;
+  summary: string;
+  tag: keyof typeof TAGS;
+  /** A route under `/v1/` that needs no API key, such as the document itself. */
+  isPublic?: boolean;
+  /** The request body, in camelCase as the handler reads it; strict. */
+  body?: z.ZodType;
+  /** The body of every success status, in camelCase as the handler returns it. */
+  result: z.ZodType;
+  /** Each success status, with its description. */
+  statuses: Readonly<Partial<Record<number, string>>>;
+  /** The problem statuses particular to this route, beyond those every route or every body may answer. */
+  problems?: readonly number[];
+}
+
+/** What a handler answers: a status listed in its route's `statuses`, and the body. */
+interface RouteResult<Result extends z.ZodType> {
+  status: number;
+  body: z.input<Result>;
+}
+
+/** A route: its documentation and its handler, which receives the validated body in camelCase. */
+export interface RouteSpec<Body extends z.ZodType, Result extends z.ZodType> extends RouteDocumentation {
+  body?: Body;
+  result: Result;
+  handler: (input: {
+    request: FastifyRequest;
+    body: z.output<Body>;
+  }) => Promise<RouteResult<Result>>;
+}
+
+/** `/v1/messages/:id` as OpenAPI writes it: `/v1/messages/{id}`. */
+function openApiPath(url: string): string {
+  return url.replaceAll(
+    /:(\w+)/gu,
+    '{$1}',
+  );
+}
+
+/** A regular expression that matches the concrete paths of a route URL. */
+function pathPattern(url: string): RegExp {
+  const segments = url.split('/').map((segment) => (segment.startsWith(':') ? '[^/]+' : segment.replaceAll(
+    /[.*+?^${}()|[\]\\]/gu,
+    String.raw`\$&`,
+  )));
+
+  return new RegExp(
+    `^${segments.join('/')}$`,
+    'u',
+  );
+}
+
+/** Whether `node` is a JSON object, as opposed to an array, a primitive or `null`. */
+function isJsonObject(node: unknown): node is JsonObject {
+  return typeof node === 'object'
+    && node !== null
+    && !Array.isArray(node);
+}
+
+/** The value of one keyword of a JSON Schema, with the property names it lists in snake_case. */
+function snakeCaseKeyword(
+  keyword: string,
+  value: unknown,
+): unknown {
+  if (
+    keyword === 'properties'
+    && isJsonObject(value)
+  ) {
+    return Object.fromEntries(Object.entries(value).map(([
+      name,
+      schema,
+    ]) => [
+      camelToSnake(name),
+      snakeCaseProperties(schema),
+    ]));
+  }
+
+  if (
+    keyword === 'required'
+    && Array.isArray(value)
+  ) {
+    return value.map((name: unknown) => (typeof name === 'string' ? camelToSnake(name) : name));
+  }
+
+  return snakeCaseProperties(value);
+}
+
+/** Renames the properties a JSON Schema lists to snake_case, at every depth. */
+function snakeCaseProperties(node: unknown): unknown {
+  if (Array.isArray(node)) {
+    return node.map((item: unknown) => snakeCaseProperties(item));
+  }
+
+  if (!isJsonObject(node)) {
+    return node;
+  }
+
+  return Object.fromEntries(Object.entries(node).map(([
+    keyword,
+    value,
+  ]) => [
+    keyword,
+    snakeCaseKeyword(
+      keyword,
+      value,
+    ),
+  ]));
+}
+
+/** The JSON Schema of a zod schema, with its properties in snake_case as on the wire. */
+function wireSchema(
+  schema: z.ZodType,
+  io: 'input' | 'output',
+): JsonObject {
+  const jsonSchema: JsonObject = z.toJSONSchema(
+    schema,
+    {
+      target: 'draft-2020-12',
+      io,
+    },
+  );
+
+  // The document declares the dialect once; a `$schema` inside it would only repeat it.
+  delete jsonSchema.$schema;
+
+  return snakeCaseProperties(jsonSchema) as JsonObject;
+}
+
+/** The response of a problem status, pointing at the shared problem schema. */
+function problemResponse(status: number): JsonObject {
+  return {
+    description: STATUS_CODES[status] ?? 'Error',
+    ...(status === HttpStatus.unauthorized
+      ? {
+          headers: {
+            'WWW-Authenticate': {
+              description: `Always \`${BEARER_SCHEME}\`.`,
+              schema: { type: 'string' },
+            },
+          },
+        }
+      : {}),
+    content: { [MediaType.problem]: { schema: { $ref: PROBLEM_REFERENCE } } },
+  };
+}
+
+/**
+ * The routes of the API, kept so the OpenAPI 3.1 document, the authentication hook and the 405
+ * answers all read the same list.
+ */
+export class RouteRegistry {
+  readonly #routes: RouteDocumentation[] = [];
+
+  /** Registers a route with Fastify and documents it. */
+  add<Body extends z.ZodType, Result extends z.ZodType>(
+    app: FastifyInstance,
+    spec: RouteSpec<Body, Result>,
+  ): void {
+    this.describe(spec);
+
+    const schema: FastifySchema = {
+      ...(spec.body === undefined ? {} : { body: spec.body }),
+      response: Object.fromEntries(Object.keys(spec.statuses).map((status) => [
+        status,
+        spec.result,
+      ])),
+    };
+
+    app.route({
+      method: spec.method,
+      url: spec.url,
+      schema,
+      handler: async (
+        request,
+        reply,
+      ) => {
+        const result = await spec.handler({
+          request,
+          body: request.body as z.output<Body>,
+        });
+
+        return reply.code(result.status).send(result.body);
+      },
+    });
+  }
+
+  /** Documents a route registered with Fastify by other means, such as one that sends a prepared body. */
+  describe(route: RouteDocumentation): void {
+    this.#routes.push(route);
+  }
+
+  /** Whether the route at `url` (in Fastify's form) is reachable without an API key. */
+  isPublic(url: string): boolean {
+    return this.#routes.some((route) => route.url === url && route.isPublic === true);
+  }
+
+  /** The methods some route answers on for a concrete path, `HEAD` included where `GET` is. */
+  allowedMethods(path: string): string[] {
+    const methods = this.#routes
+      .filter((route) => pathPattern(route.url).test(path))
+      .flatMap((route) => (route.method === 'GET'
+        ? [
+            'GET',
+            'HEAD',
+          ]
+        : [route.method]));
+
+    return [...new Set(methods)];
+  }
+
+  /** The OpenAPI 3.1 document of every route, with the problem schema and the security scheme. */
+  document(): JsonObject {
+    const paths: Record<string, Record<string, JsonObject>> = {};
+
+    for (const route of this.#routes) {
+      const path = openApiPath(route.url);
+
+      paths[path] = {
+        ...paths[path],
+        [route.method.toLowerCase()]: this.#operation(route),
+      };
+    }
+
+    return {
+      openapi: '3.1.0',
+      info: DOCUMENT_INFO,
+      servers: [{ url: '/' }],
+      tags: [...new Set(this.#routes.map((route) => route.tag))].map((name) => ({
+        name,
+        description: TAGS[name],
+      })),
+      paths,
+      components: {
+        schemas: {
+          Problem: wireSchema(
+            problemSchema,
+            'output',
+          ),
+        },
+        securitySchemes: {
+          [SECURITY_SCHEME]: {
+            type: 'http',
+            scheme: 'bearer',
+            description: 'An API key of the account, as `Authorization: Bearer mgw_...`.',
+          },
+        },
+      },
+    };
+  }
+
+  #operation(route: RouteDocumentation): JsonObject {
+    const isAuthenticated = route.url.startsWith(API_PREFIX) && route.isPublic !== true;
+
+    const problems = new Set([
+      ...PROBLEMS_OF_EVERY_ROUTE,
+      ...(isAuthenticated ? [HttpStatus.unauthorized] : []),
+      ...(route.body === undefined ? [] : PROBLEMS_OF_A_BODY),
+      ...route.problems ?? [],
+    ]);
+
+    const responses: Record<string, JsonObject> = {};
+
+    for (const [
+      status,
+      description,
+    ] of Object.entries(route.statuses)) {
+      responses[status] = {
+        description,
+        content: {
+          [MediaType.json]: {
+            schema: wireSchema(
+              route.result,
+              'output',
+            ),
+          },
+        },
+      };
+    }
+
+    for (const status of [...problems].sort((
+      left,
+      right,
+    ) => left - right)) {
+      responses[String(status)] = problemResponse(status);
+    }
+
+    return {
+      operationId: route.operationId,
+      summary: route.summary,
+      tags: [route.tag],
+      security: isAuthenticated ? [{ [SECURITY_SCHEME]: [] }] : [],
+      ...(route.body === undefined
+        ? {}
+        : {
+            requestBody: {
+              required: true,
+              content: {
+                [MediaType.json]: {
+                  schema: wireSchema(
+                    route.body,
+                    'input',
+                  ),
+                },
+              },
+            },
+          }),
+      responses,
+    };
+  }
+}

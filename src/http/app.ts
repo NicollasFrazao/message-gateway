@@ -1,55 +1,88 @@
 import Fastify, { type FastifyInstance } from 'fastify';
-
-const HTTP_OK = 200;
-const HTTP_SERVICE_UNAVAILABLE = 503;
-
-/** Resolves when the database answers, rejects when it does not. */
-export type DatabaseProbe = () => Promise<void>;
+import type { IdGenerator } from '../application/ports.js';
+import { installAuthentication, type RequestAuthenticator } from './auth.js';
+import { RouteRegistry } from './openapi.js';
+import { installProblemHandling } from './problem.js';
+import { installRequestIdEcho, requestIdGenerator } from './request-id.js';
+import { registerAccountRoutes, type AccountLookup } from './routes/account.js';
+import { registerHealthRoutes, type Probe } from './routes/health.js';
+import { registerOpenApiRoute } from './routes/openapi.js';
+import { installContentNegotiation, serializerCompiler, validatorCompiler } from './validation.js';
 
 /** What the HTTP app needs from the composition root. */
 export interface AppDependencies {
-  /** Asked on every `GET /health`. */
-  probeDatabase: DatabaseProbe;
+  /** Turns the API key of a request into its account id. */
+  authenticator: RequestAuthenticator;
+  /** Reads the authenticated account for `GET /v1/account`. */
+  getAccount: AccountLookup;
+  /** Each dependency `GET /health/ready` asks, by name. */
+  probes: Readonly<Record<string, Probe>>;
+  /** Makes the id of a request that brings no valid `X-Request-Id`. */
+  requestIds: IdGenerator;
   /** Fastify's logger setting: `false` (the default) or the pino options, such as `{ level: 'info' }`. */
   logger?: boolean | { level: string };
+  /** Registers more routes before the app starts; tests use it to mount routes of their own. */
+  extraRoutes?: (
+    app: FastifyInstance,
+    routes: RouteRegistry,
+  ) => void;
 }
 
 /**
  * Builds the Fastify app with its routes; the caller decides whether it listens.
  *
  * @remarks
- * `GET /health` answers 200 when the database answers, and 503 otherwise, so a
- * load balancer stops sending traffic to an instance that cannot reach it. The
- * probe's error is logged, never returned.
+ * Everything the API conventions promise is set up here once, for every route: problem details for
+ * every error, the request id, the snake_case wire format, strict zod validation, content negotiation,
+ * Bearer authentication under `/v1/`, and the OpenAPI document at `/v1/openapi.json`. Fastify's own
+ * schema compilers are replaced by the zod ones, so nothing is validated twice.
  */
 export function buildApp(dependencies: AppDependencies): FastifyInstance {
-  const app = Fastify({ logger: dependencies.logger ?? false });
+  const routes = new RouteRegistry();
 
-  app.get(
-    '/health',
-    async (
-      request,
-      reply,
-    ) => {
-      try {
-        await dependencies.probeDatabase();
+  const app = Fastify({
+    logger: dependencies.logger ?? false,
+    genReqId: requestIdGenerator(dependencies.requestIds),
+    requestIdHeader: false,
+  });
 
-        return await reply.code(HTTP_OK).send({
-          status: 'ok',
-          database: 'up',
-        });
-      } catch (error) {
-        request.log.error(
-          { err: error },
-          'database health probe failed',
-        );
+  app.setValidatorCompiler(validatorCompiler);
+  app.setSerializerCompiler(serializerCompiler);
 
-        return await reply.code(HTTP_SERVICE_UNAVAILABLE).send({
-          status: 'unavailable',
-          database: 'down',
-        });
-      }
-    },
+  installProblemHandling(
+    app,
+    (path) => routes.allowedMethods(path),
+  );
+
+  installRequestIdEcho(app);
+  installContentNegotiation(app);
+
+  installAuthentication(
+    app,
+    dependencies.authenticator,
+    (url) => routes.isPublic(url),
+  );
+
+  registerHealthRoutes(
+    app,
+    routes,
+    dependencies.probes,
+  );
+
+  registerAccountRoutes(
+    app,
+    routes,
+    dependencies.getAccount,
+  );
+
+  registerOpenApiRoute(
+    app,
+    routes,
+  );
+
+  dependencies.extraRoutes?.(
+    app,
+    routes,
   );
 
   return app;

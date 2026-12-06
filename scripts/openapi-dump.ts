@@ -1,0 +1,48 @@
+// Writes the OpenAPI document the API serves at /v1/openapi.json to the file
+// named on the command line, so `npm run lint:openapi` can lint it without a
+// database or a running server. The dependencies are stand-ins: the document
+// depends only on the routes, never on what the handlers would answer.
+import { mkdir, writeFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
+import { buildApp } from '../src/http/app.js';
+
+const NOT_CALLED = 'the OpenAPI dump never calls the handlers';
+
+const [output] = process.argv.slice(2);
+
+if (output === undefined) {
+  console.error('usage: tsx scripts/openapi-dump.ts <output.json>');
+  process.exit(1);
+}
+
+const app = buildApp({
+  authenticator: { authenticate: () => Promise.reject(new Error(NOT_CALLED)) },
+  getAccount: () => Promise.reject(new Error(NOT_CALLED)),
+  probes: {},
+  requestIds: { next: () => 'openapi-dump' },
+});
+
+try {
+  const response = await app.inject({
+    method: 'GET',
+    url: '/v1/openapi.json',
+  });
+
+  await mkdir(
+    dirname(output),
+    { recursive: true },
+  );
+
+  await writeFile(
+    output,
+    `${JSON.stringify(
+      response.json(),
+      null,
+      2,
+    )}\n`,
+  );
+
+  console.log(`wrote ${output}`);
+} finally {
+  await app.close();
+}

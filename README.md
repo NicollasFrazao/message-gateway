@@ -6,8 +6,9 @@ backoff, failover between providers guarded by circuit breakers, an opt-out list
 limits, and signed status webhooks.
 
 Work in progress; the plan is in the [issues](https://github.com/NicollasFrazao/message-gateway/issues).
-Today the service has its foundation: configuration, migrations, an API with a health check, and a
-worker process that the outbox phase will put to work.
+Today the service has its foundation and the HTTP baseline: accounts with API keys, Bearer
+authentication, problem details, request ids, snake_case JSON, strict validation, an OpenAPI 3.1
+document, liveness and readiness checks, and a worker process that the outbox phase will put to work.
 
 ## Run it
 
@@ -17,13 +18,16 @@ Requirements: Node.js 22 and Docker.
 npm ci
 docker compose up -d --wait    # PostgreSQL 16 on localhost:5432 (user/password/db: gateway)
 npm run migrate                # applies migrations/ in name order
+npm run account:create -- --name "Acme"   # creates an account and prints its API key, once
 npm run start:api              # http://localhost:3000
 npm run start:worker           # the worker, in another terminal
 ```
 
 ```bash
-curl -i localhost:3000/health
-# 200 {"status":"ok","database":"up"}, or 503 {"status":"unavailable","database":"down"}
+curl -i localhost:3000/health/ready
+# 200 {"status":"ok","checks":{"database":"up"}}, or 503 {"status":"unavailable","checks":{"database":"down"}}
+curl -H "Authorization: Bearer mgw_..." localhost:3000/v1/account
+# 200 {"id":"...","name":"Acme","rate_limit_per_second":10,"burst":20}
 ```
 
 ## Configuration
@@ -36,17 +40,25 @@ process with the variable's name.
 | `DATABASE_URL` | `postgres://gateway:gateway@localhost:5432/gateway` | a `postgres://` or `postgresql://` URL |
 | `PORT` | `3000` | an integer from 1 to 65535 |
 | `LOG_LEVEL` | `info` | `trace`, `debug`, `info`, `warn`, `error`, `fatal`, `silent` |
+| `API_KEY_CACHE_TTL_SECONDS` | `30` | an integer ≥ 0: how long an API key lookup is cached (`0` turns it off), and so how long a revoked key keeps working |
 
 ## Endpoints
 
-| Method | Path | Answers |
-| --- | --- | --- |
-| `GET` | `/health` | `200` when the database answers, `503` otherwise |
+| Method | Path | Auth | Answers |
+| --- | --- | --- | --- |
+| `GET` | `/health/live` | none | `200` while the process answers |
+| `GET` | `/health/ready` | none | `200` when every dependency answers, `503` otherwise |
+| `GET` | `/v1/openapi.json` | none | the OpenAPI 3.1 document of the API |
+| `GET` | `/v1/account` | Bearer | the account of the key: `id`, `name`, `rate_limit_per_second`, `burst` |
+
+`GET /health` was replaced by `/health/live` and `/health/ready`. Errors are
+`application/problem+json` with a stable `code` and the `request_id`; bodies are snake_case JSON. The
+conventions are in [.context/docs/api-conventions.md](.context/docs/api-conventions.md).
 
 ## Development
 
-`npm run gate` runs every check in the CI order: lint, typecheck, layer rules, unused code, tests
-with the 80% coverage gate, the dependency audit and the context check. The integration tests need
+`npm run gate` runs every check in the CI order: lint, typecheck, layer rules, unused code, the
+OpenAPI lint, tests with the 80% coverage gate, the dependency audit and the context check. The integration tests need
 a PostgreSQL reachable through `DATABASE_URL`; they run against `<database>_test`, recreated from
 the migrations on every run.
 

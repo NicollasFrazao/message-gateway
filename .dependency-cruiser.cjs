@@ -1,6 +1,6 @@
 // Layer rules, checked by `npm run check:architecture`. The reasoning is in
 // .context/docs/architecture.md, "Layer rules".
-const COMPOSITION_ROOTS = '^src/(api|worker|migrate)\\.ts$';
+const COMPOSITION_ROOTS = '^src/(api|worker|migrate|create-account)\\.ts$';
 
 /** @type {import('dependency-cruiser').IConfiguration} */
 module.exports = {
@@ -29,7 +29,7 @@ module.exports = {
     {
       name: 'adapters-do-not-import-each-other',
       severity: 'error',
-      comment: 'HTTP, the worker and persistence meet only in the composition roots (src/api.ts, src/worker.ts).',
+      comment: 'HTTP, the worker and persistence meet only in the composition roots (src/api.ts, src/worker.ts, src/create-account.ts).',
       from: { path: '^src/(http|worker|infrastructure)/' },
       to: { path: '^src/(http|worker|infrastructure)/', pathNot: '^src/$1/' },
     },

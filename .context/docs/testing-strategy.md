@@ -14,13 +14,27 @@ Vitest 5, three projects in `vitest.config.ts`:
 
 | Project | Files | Needs | What it proves |
 | --- | --- | --- | --- |
-| `unit` | `test/unit/**/*.test.ts` | nothing | configuration parsing, the HTTP app with a fake database probe, and every domain rule (`test/unit/domain/`) |
+| `unit` | `test/unit/**/*.test.ts` | nothing | configuration parsing, every domain rule (`test/unit/domain/`), the use cases on in-memory adapters (`test/unit/application/`), the HTTP conventions and routes over fakes (`test/unit/http/`), and the repository contracts in memory |
 | `tooling` | `eslint-rules/*.test.mjs`, `scripts/*.test.mjs` | nothing | the local ESLint rules (RuleTester) and the context-surface script |
-| `integration` | `test/integration/**/*.test.ts` | PostgreSQL | the migration runner and `GET /health` against a real database |
+| `integration` | `test/integration/**/*.test.ts` | PostgreSQL | the migration runner, the schema constraints, the repository contracts in PostgreSQL, and the HTTP routes wired as `src/api.ts` wires them |
 
 `npm test` runs all three; `npm run test:coverage` adds the V8 coverage gate: **80% on lines,
 branches, functions and statements** over `src/`. The entry points `src/api.ts`, `src/worker.ts`
-and `src/migrate.ts` are excluded: they only wire tested parts together and start the process.
+`src/migrate.ts` and `src/create-account.ts` are excluded: they only wire tested parts together and
+start the process.
+
+## Support code
+
+- `test/support/` — fakes shared by unit tests: `FakeClock`, `sequentialIds`, `predictableKeys`
+  (`fakes.ts`); `InMemoryAccountRepository` and `InMemoryApiKeyRepository`, which count their lookups
+  (`in-memory-repositories.ts`); and `testApp()` (`http.ts`), the app over fakes with test-only routes
+  that exercise a strict body, a domain error, an unexpected error and a leaking response.
+- `test/contract/` — one list of cases per repository port (`account-repository.contract.ts`,
+  `api-key-repository.contract.ts`). `test/unit/repositories.in-memory.test.ts` and
+  `test/integration/repositories.postgres.test.ts` run every case with `it.each`, so the in-memory
+  fakes the unit tests trust behave like PostgreSQL.
+- `test/integration/http/setup.ts` — `integrationApp(pool, cacheTtlMs?)` builds the app as
+  `src/api.ts` does, with a `ConformantClient`.
 
 ## Integration tests
 
@@ -35,16 +49,32 @@ and `src/migrate.ts` are excluded: they only wire tested parts together and star
 - The migration runner takes its folder as a parameter, so tests feed it temporary folders with
   ordered, failing or misnamed files instead of touching `migrations/`.
 
+## OpenAPI conformance
+
+Every HTTP integration test sends its requests through `ConformantClient`
+(`test/integration/http/openapi-conformance.ts`), never `app.inject` directly. It reads the document
+from `/v1/openapi.json` once, and for each response finds the operation and the status in the
+document, checks the media type, and validates the body with Ajv (JSON Schema 2020-12, with
+`ajv-formats`). An undocumented status or a body that does not match fails the test, so the document
+cannot drift from the API.
+
 ## What each integration file covers
 
 | File | Scenarios |
 | --- | --- |
-| `migrate.test.ts` | `001_init.sql` on an empty database; nothing applied twice; three concurrent runs; name order and incremental runs; a failing file rolled back whole; a misnamed file refused |
-| `health.test.ts` | 200 with the test database; 503 with a database that does not exist |
+| `migrate.test.ts` | the repository's migrations on an empty database; nothing applied twice; three concurrent runs; name order and incremental runs; a failing file rolled back whole; a misnamed file refused |
+| `schema-accounts.test.ts` | raw SQL against each constraint of `accounts` and `api_keys`: burst below the rate, rate 0, id and name lengths, a hash of 31 or 33 bytes, a duplicate hash, a key for an unknown account, a revocation before the creation |
+| `repositories.postgres.test.ts` | the repository contracts against PostgreSQL |
+| `create-account.test.ts` | the stored `key_hash` is the SHA-256 of the key, and the key is nowhere in the table |
+| `http/auth.test.ts` | a created key authenticates; missing, malformed and unknown keys get 401 + `WWW-Authenticate: Bearer`; a revoked key works until the 1 s TTL, then 401 |
+| `http/account.test.ts` | `GET /v1/account` in snake_case; two keys see two accounts; a query parameter cannot name another account |
+| `http/health.test.ts` | `/health/ready` 200 with the test database, 503 with a database that does not exist; `/health/live` 200 either way |
+| `http/openapi.test.ts` | the document is served without a key, and its schemas compile as JSON Schema 2020-12 |
 
 ## Writing a new test
 
 Arrange, act, assert, separated by blank lines. Assert on responses and on database state, not on
-internals. Inject fakes through the parameters the code already takes (`probeDatabase`, the
-migrations folder) rather than mocking `pg`. Literal values are fine in tests (`no-magic-numbers` is
+internals. Inject fakes through the parameters the code already takes (`buildApp`'s dependencies,
+the use cases' ports, the migrations folder) rather than mocking `pg`. Integration tests that write
+rows use fresh UUIDs, since every file shares the test database. Literal values are fine in tests (`no-magic-numbers` is
 off there).
