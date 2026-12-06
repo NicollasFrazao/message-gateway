@@ -1,0 +1,11 @@
+# Architecture decision records
+
+One file per decision that shaped the code and would be expensive to reverse. Each says what was
+decided, what else was considered, and what it costs. A superseded record stays, marked as such.
+New records take the next number and today's date.
+
+| # | Decision | Status |
+| --- | --- | --- |
+| [0001](0001-record-architecture-decisions.md) | Record architecture decisions in `.context/docs/adr/` | Accepted |
+| [0002](0002-transactional-outbox-in-postgresql.md) | Transactional outbox in PostgreSQL instead of a message broker | Accepted |
+| [0003](0003-simulated-providers.md) | Simulated providers instead of real integrations | Accepted |
