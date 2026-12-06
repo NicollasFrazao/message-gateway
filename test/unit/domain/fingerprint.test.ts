@@ -1,0 +1,186 @@
+import { describe, expect, it } from 'vitest';
+import { messageFingerprint } from '../../../src/domain/fingerprint.js';
+import { Message, type MessageDraft } from '../../../src/domain/message.js';
+
+const NOW = new Date('2026-12-06T10:00:00.000Z');
+
+const smsDraft: MessageDraft = {
+  id: 'msg_1',
+  accountId: 'acct_1',
+  channel: 'sms',
+  recipient: '+5511987654321',
+  content: { text: 'Your code is 123456' },
+  scheduledAt: new Date('2026-12-06T12:00:00.000Z'),
+  metadata: {
+    campaign: 'otp',
+    locale: 'pt-BR',
+  },
+};
+
+const pushDraft: MessageDraft = {
+  id: 'msg_2',
+  accountId: 'acct_1',
+  channel: 'push',
+  recipient: 'a'.repeat(64),
+  content: {
+    title: 'Hi',
+    body: 'Hello',
+    data: {
+      screen: 'inbox',
+      id: '42',
+    },
+  },
+};
+
+const fingerprintOf = (draft: MessageDraft): string => messageFingerprint(Message.create(
+  draft,
+  NOW,
+));
+
+describe('messageFingerprint', () => {
+  it('is 32 hexadecimal digits, and the same every time', () => {
+    const fingerprint = fingerprintOf(smsDraft);
+
+    expect(fingerprint).toMatch(/^[0-9a-f]{32}$/);
+    expect(fingerprintOf(smsDraft)).toBe(fingerprint);
+  });
+
+  it('ignores the message id and the account', () => {
+    expect(fingerprintOf({
+      ...smsDraft,
+      id: 'msg_9',
+      accountId: 'acct_9',
+    })).toBe(fingerprintOf(smsDraft));
+  });
+
+  it('is equal for metadata and data written in another key order', () => {
+    expect(fingerprintOf({
+      ...smsDraft,
+      metadata: {
+        locale: 'pt-BR',
+        campaign: 'otp',
+      },
+    })).toBe(fingerprintOf(smsDraft));
+
+    expect(fingerprintOf({
+      ...pushDraft,
+      content: {
+        title: 'Hi',
+        body: 'Hello',
+        data: {
+          id: '42',
+          screen: 'inbox',
+        },
+      },
+    })).toBe(fingerprintOf(pushDraft));
+  });
+
+  it('is equal for a phone number written with separators', () => {
+    expect(fingerprintOf({
+      ...smsDraft,
+      recipient: '+55 (11) 98765-4321',
+    })).toBe(fingerprintOf(smsDraft));
+  });
+
+  it('is equal for an e-mail domain in another case', () => {
+    const email: MessageDraft = {
+      id: 'msg_3',
+      accountId: 'acct_1',
+      channel: 'email',
+      recipient: 'ana@example.com',
+      content: {
+        subject: 'Hi',
+        text: 'Hello',
+      },
+    };
+
+    expect(fingerprintOf({
+      ...email,
+      recipient: ' ana@EXAMPLE.com ',
+    })).toBe(fingerprintOf(email));
+
+    expect(fingerprintOf({
+      ...email,
+      content: {
+        subject: 'Hi',
+        text: 'Hello',
+        html: '<p>Hello</p>',
+      },
+    }))
+      .not.toBe(fingerprintOf(email));
+  });
+
+  it.each([
+    [
+      'another recipient',
+      { recipient: '+5511987654322' },
+    ],
+    [
+      'another text',
+      { content: { text: 'Your code is 654321' } },
+    ],
+    [
+      'another schedule',
+      { scheduledAt: new Date('2026-12-06T12:00:00.001Z') },
+    ],
+    [
+      'no schedule',
+      { scheduledAt: undefined },
+    ],
+    [
+      'another metadata value',
+      {
+        metadata: {
+          campaign: 'otp',
+          locale: 'en-US',
+        },
+      },
+    ],
+    [
+      'one metadata key fewer',
+      { metadata: { campaign: 'otp' } },
+    ],
+  ])('differs for %s', (
+    _case,
+    override,
+  ) => {
+    const {
+      scheduledAt,
+      ...rest
+    } = {
+      ...smsDraft,
+      ...override,
+    };
+
+    const draft: MessageDraft = scheduledAt === undefined ? rest : {
+      ...rest,
+      scheduledAt,
+    };
+
+    expect(fingerprintOf(draft)).not.toBe(fingerprintOf(smsDraft));
+  });
+
+  it('differs for another push body', () => {
+    expect(fingerprintOf(pushDraft)).not.toBe(fingerprintOf({
+      ...pushDraft,
+      content: {
+        title: 'Hi',
+        body: 'Hello!',
+      },
+    }));
+  });
+
+  it('does not run fields together', () => {
+    const first = fingerprintOf({
+      ...smsDraft,
+      metadata: { ab: 'c' },
+    });
+
+    const second = fingerprintOf({
+      ...smsDraft,
+      metadata: { aa: 'bc' },
+    });
+
+    expect(first).not.toBe(second);
+  });
+});

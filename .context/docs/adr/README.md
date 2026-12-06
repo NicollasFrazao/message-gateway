@@ -9,3 +9,4 @@ New records take the next number and today's date.
 | [0001](0001-record-architecture-decisions.md) | Record architecture decisions in `.context/docs/adr/` | Accepted |
 | [0002](0002-transactional-outbox-in-postgresql.md) | Transactional outbox in PostgreSQL instead of a message broker | Accepted |
 | [0003](0003-simulated-providers.md) | Simulated providers instead of real integrations | Accepted |
+| [0004](0004-delivery-state-machine-with-recorded-events.md) | Delivery state machine with recorded events | Accepted |

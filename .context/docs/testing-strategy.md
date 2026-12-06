@@ -14,7 +14,7 @@ Vitest 5, three projects in `vitest.config.ts`:
 
 | Project | Files | Needs | What it proves |
 | --- | --- | --- | --- |
-| `unit` | `test/unit/**/*.test.ts` | nothing | configuration parsing, the HTTP app with a fake database probe |
+| `unit` | `test/unit/**/*.test.ts` | nothing | configuration parsing, the HTTP app with a fake database probe, and every domain rule (`test/unit/domain/`) |
 | `tooling` | `eslint-rules/*.test.mjs`, `scripts/*.test.mjs` | nothing | the local ESLint rules (RuleTester) and the context-surface script |
 | `integration` | `test/integration/**/*.test.ts` | PostgreSQL | the migration runner and `GET /health` against a real database |
 
