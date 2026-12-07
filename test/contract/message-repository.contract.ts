@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { expect } from 'vitest';
-import type { MessageRepository } from '../../src/application/ports.js';
+import type { MessageListQuery, MessageRepository } from '../../src/application/ports.js';
 import { ACCEPTED_AT, newMessage } from '../support/messages.js';
 import type { ContractCase } from './contract-case.js';
 
@@ -9,6 +9,54 @@ export interface MessageRepositoryFixture {
   messages: MessageRepository;
   /** Makes an account the messages can belong to, and gives its id. */
   existingAccount: () => Promise<string>;
+}
+
+/** The ids `list` answers for `query`, in its order. */
+async function listedIds(
+  messages: MessageRepository,
+  query: MessageListQuery,
+): Promise<string[]> {
+  return (await messages.list(query)).map((message) => message.id);
+}
+
+/** Stores three messages of one account, one second apart from `ACCEPTED_AT`, and gives their ids, oldest first. */
+async function threeMessages(
+  messages: MessageRepository,
+  accountId: string,
+): Promise<string[]> {
+  const stored = [
+    newMessage(
+      accountId,
+      { acceptedAt: ACCEPTED_AT },
+    ),
+    newMessage(
+      accountId,
+      {
+        acceptedAt: new Date(ACCEPTED_AT.getTime() + 1000),
+        status: 'rejected',
+      },
+    ),
+    newMessage(
+      accountId,
+      {
+        acceptedAt: new Date(ACCEPTED_AT.getTime() + 2000),
+        draft: {
+          channel: 'email',
+          recipient: 'jane@example.com',
+          content: {
+            subject: 'Hello',
+            text: 'Hi Jane',
+          },
+        },
+      },
+    ),
+  ];
+
+  for (const message of stored) {
+    await messages.insert(message);
+  }
+
+  return stored.map((message) => message.id);
 }
 
 /** The behaviour every {@link MessageRepository} shares; each adapter's test file runs every case. */
@@ -29,6 +77,7 @@ export const messageRepositoryContract: readonly ContractCase<MessageRepositoryF
       )).toEqual({
         id: message.id,
         accountId: message.accountId,
+        batchId: null,
         channel: 'sms',
         recipient: '+5511987654321',
         content: {
@@ -179,6 +228,281 @@ export const messageRepositoryContract: readonly ContractCase<MessageRepositoryF
         message.accountId,
         { id: message.id },
       ))).rejects.toThrow();
+    },
+  },
+  {
+    name: 'lists the events of a message oldest first, by seq, a page at a time',
+    check: async ({
+      messages,
+      existingAccount,
+    }) => {
+      const message = newMessage(
+        await existingAccount(),
+        { status: 'rejected' },
+      );
+
+      await messages.insert(message);
+
+      expect(await messages.listEvents(
+        message.accountId,
+        message.id,
+        { limit: 10 },
+      )).toEqual([
+        {
+          seq: 1,
+          type: 'accepted',
+          at: ACCEPTED_AT,
+          attempt: null,
+          provider: null,
+          reason: null,
+        },
+        {
+          seq: 2,
+          type: 'rejected',
+          at: ACCEPTED_AT,
+          attempt: null,
+          provider: null,
+          reason: 'opted_out',
+        },
+      ]);
+
+      expect((await messages.listEvents(
+        message.accountId,
+        message.id,
+        { limit: 1 },
+      ))?.map((event) => event.seq)).toEqual([1]);
+
+      expect((await messages.listEvents(
+        message.accountId,
+        message.id,
+        {
+          after: 1,
+          limit: 10,
+        },
+      ))?.map((event) => event.type)).toEqual(['rejected']);
+
+      expect(await messages.listEvents(
+        message.accountId,
+        message.id,
+        {
+          after: 2,
+          limit: 10,
+        },
+      )).toEqual([]);
+    },
+  },
+  {
+    name: 'lists no events, but null, for an unknown message or another account’s',
+    check: async ({
+      messages,
+      existingAccount,
+    }) => {
+      const message = newMessage(await existingAccount());
+
+      await messages.insert(message);
+
+      expect(await messages.listEvents(
+        message.accountId,
+        `msg-${randomUUID()}`,
+        { limit: 10 },
+      )).toBeNull();
+
+      expect(await messages.listEvents(
+        await existingAccount(),
+        message.id,
+        { limit: 10 },
+      )).toBeNull();
+    },
+  },
+  {
+    name: 'lists the account’s messages newest first, without events, and resumes strictly before the cursor',
+    check: async ({
+      messages,
+      existingAccount,
+    }) => {
+      const accountId = await existingAccount();
+
+      const [
+        oldest = '',
+        middle = '',
+        newest = '',
+      ] = await threeMessages(
+        messages,
+        accountId,
+      );
+
+      await messages.insert(newMessage(await existingAccount()));
+
+      const all = await messages.list({
+        accountId,
+        limit: 10,
+      });
+
+      expect(all.map((message) => message.id)).toEqual([
+        newest,
+        middle,
+        oldest,
+      ]);
+
+      expect(all[2]).toEqual({
+        id: oldest,
+        accountId,
+        batchId: null,
+        channel: 'sms',
+        recipient: '+5511987654321',
+        content: {
+          text: 'Your code is 1234',
+          encoding: 'gsm7',
+          segments: 1,
+        },
+        metadata: { orderId: 'A-1' },
+        status: 'queued',
+        attempts: 0,
+        scheduledAt: null,
+        createdAt: ACCEPTED_AT,
+      });
+
+      expect(await listedIds(
+        messages,
+        {
+          accountId,
+          limit: 1,
+        },
+      )).toEqual([newest]);
+
+      expect(await listedIds(
+        messages,
+        {
+          accountId,
+          before: {
+            createdAt: new Date(ACCEPTED_AT.getTime() + 1000),
+            id: middle,
+          },
+          limit: 10,
+        },
+      )).toEqual([oldest]);
+    },
+  },
+  {
+    name: 'breaks a tie on the creation time by id, descending',
+    check: async ({
+      messages,
+      existingAccount,
+    }) => {
+      const accountId = await existingAccount();
+      const suffix = randomUUID();
+
+      for (const id of [
+        `msg-a-${suffix}`,
+        `msg-c-${suffix}`,
+        `msg-b-${suffix}`,
+      ]) {
+        await messages.insert(newMessage(
+          accountId,
+          { id },
+        ));
+      }
+
+      expect(await listedIds(
+        messages,
+        {
+          accountId,
+          limit: 10,
+        },
+      )).toEqual([
+        `msg-c-${suffix}`,
+        `msg-b-${suffix}`,
+        `msg-a-${suffix}`,
+      ]);
+
+      expect(await listedIds(
+        messages,
+        {
+          accountId,
+          before: {
+            createdAt: ACCEPTED_AT,
+            id: `msg-b-${suffix}`,
+          },
+          limit: 10,
+        },
+      )).toEqual([`msg-a-${suffix}`]);
+    },
+  },
+  {
+    name: 'narrows the list by status, channel, batch and creation time, from inclusive and to exclusive',
+    check: async ({
+      messages,
+      existingAccount,
+    }) => {
+      const accountId = await existingAccount();
+
+      const [
+        oldest = '',
+        middle = '',
+        newest = '',
+      ] = await threeMessages(
+        messages,
+        accountId,
+      );
+
+      const query = {
+        accountId,
+        limit: 10,
+      };
+
+      expect(await listedIds(
+        messages,
+        {
+          ...query,
+          status: 'rejected',
+        },
+      )).toEqual([middle]);
+
+      expect(await listedIds(
+        messages,
+        {
+          ...query,
+          channel: 'email',
+        },
+      )).toEqual([newest]);
+
+      expect(await listedIds(
+        messages,
+        {
+          ...query,
+          batchId: 'batch-1',
+        },
+      )).toEqual([]);
+
+      expect(await listedIds(
+        messages,
+        {
+          ...query,
+          createdFrom: new Date(ACCEPTED_AT.getTime() + 1000),
+        },
+      )).toEqual([
+        newest,
+        middle,
+      ]);
+
+      expect(await listedIds(
+        messages,
+        {
+          ...query,
+          createdTo: new Date(ACCEPTED_AT.getTime() + 1000),
+        },
+      )).toEqual([oldest]);
+
+      expect(await listedIds(
+        messages,
+        {
+          ...query,
+          createdFrom: ACCEPTED_AT,
+          createdTo: new Date(ACCEPTED_AT.getTime() + 2000),
+          channel: 'sms',
+          status: 'queued',
+        },
+      )).toEqual([oldest]);
     },
   },
 ];

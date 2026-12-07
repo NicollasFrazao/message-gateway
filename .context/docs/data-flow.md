@@ -66,6 +66,29 @@ auth hook -> account id -> getMessage(messages, account, id)
   -> 200 with a weak ETag (304 to a matching If-None-Match); 404 not_found for another account's id
 ```
 
+## Today: `GET /v1/messages/{id}/events`
+
+```
+auth hook -> account id
+validator compiler      limit (1..100, 50) and cursor (base64url ["seq", n]) -> or 422 + pointers
+listMessageEvents(messages, account, id, { after: seq, limit + 1 })
+  SELECT e.* FROM messages m LEFT JOIN LATERAL (events WHERE seq > after ORDER BY seq LIMIT n) e
+   WHERE m.id AND m.account_id         no row -> 404 not_found; one row of NULLs -> an empty page
+  -> 200 {data, next_cursor} (+ Link while more follow), weak ETag, 304 to a matching If-None-Match
+```
+
+## Today: `GET /v1/messages`
+
+```
+auth hook -> account id
+validator compiler      status, channel, batch_id, created_from / created_to (ISO, with offset;
+                        created_from >= created_to -> 422 /created_to), limit, cursor ([created_at, id])
+listMessages(messages, { account, filters, before: cursor, limit + 1 })
+  SELECT ... FROM messages WHERE account_id AND each filter given AND (created_at, id) < cursor
+   ORDER BY created_at DESC, id DESC LIMIT n      (the index (account_id, created_at DESC, id DESC))
+  -> 200 {data (no events), next_cursor} (+ Link while more follow), weak ETag, 304
+```
+
 ## Today: `GET /health/ready`
 
 ```

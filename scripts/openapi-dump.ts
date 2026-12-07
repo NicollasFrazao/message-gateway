@@ -27,6 +27,8 @@ const app = buildApp({
   messages: {
     submit: () => Promise.reject(new Error(NOT_CALLED)),
     get: () => Promise.reject(new Error(NOT_CALLED)),
+    listEvents: () => Promise.reject(new Error(NOT_CALLED)),
+    list: () => Promise.reject(new Error(NOT_CALLED)),
   },
   digest: () => new Uint8Array(),
   probes: {},

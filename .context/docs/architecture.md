@@ -84,14 +84,14 @@ through ports.
 
 | Module | What it holds |
 | --- | --- |
-| `ports.ts` | `AccountRepository` (`create`, `findById`), `ApiKeyRepository` (`create`, `findActiveByHash`, `revoke`), `OptOutRepository`, `MessageRepository` (`insert`, `findById` → the `StoredMessage` read model), `IdempotencyStore` (`tryLock`, `find`, `save`), `Outbox` (`add`; writer only), `SubmissionUnitOfWork` (`run(work)`, see [Transactions](#transactions)), `Clock`, `IdGenerator`, `KeyGenerator` (random secret, SHA-256) |
+| `ports.ts` | `AccountRepository` (`create`, `findById`), `ApiKeyRepository` (`create`, `findActiveByHash`, `revoke`), `OptOutRepository`, `MessageRepository` (`insert`, `findById` → the `StoredMessage` read model, `listEvents` by `seq`, `list` newest first → `MessageSummary`), `IdempotencyStore` (`tryLock`, `find`, `save`), `Outbox` (`add`; writer only), `SubmissionUnitOfWork` (`run(work)`, see [Transactions](#transactions)), `Clock`, `IdGenerator`, `KeyGenerator` (random secret, SHA-256) |
 | `errors.ts` | `ApplicationError` with a stable `code`: `unauthenticated`, `not_found`, `idempotency_key_in_flight` (`IdempotencyKeyInFlightError`), `idempotency_key_reused` (`IdempotencyKeyReusedError`) |
 | `api-key.ts` | The key format: `mgw_` and 32 random bytes in base64url; the 12-character display prefix |
 | `create-account.ts` | `createAccount`: the account, its first key, and the key in clear once |
 | `authenticate.ts` | `Authenticator`: key → account id, with the TTL cache (see [security.md](security.md)) |
 | `get-account.ts` | `getAccount`: the account by id, or `not_found` |
 | `opt-outs.ts` | The opt-out use cases: create (idempotent), get, list, delete |
-| `messages.ts` | `submitMessage` (idempotent submission in one transaction, [ADR 0005](adr/0005-idempotency-stored-with-the-response.md)) and `getMessage` |
+| `messages.ts` | `submitMessage` (idempotent submission in one transaction, [ADR 0005](adr/0005-idempotency-stored-with-the-response.md)), `getMessage`, `listMessageEvents` and `listMessages` (each reads `limit + 1` rows), bound in `messageUseCases` |
 
 ### The HTTP layer
 

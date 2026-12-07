@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ApplicationError, IdempotencyKeyInFlightError, IdempotencyKeyReusedError } from '../../../src/application/errors.js';
-import { getMessage, submitMessage, type MessageSubmission, type SubmitMessageInput } from '../../../src/application/messages.js';
+import { getMessage, listMessageEvents, listMessages, messageUseCases, submitMessage, type MessageSubmission, type SubmitMessageInput } from '../../../src/application/messages.js';
 import type { PreparedResponse, StoredMessage } from '../../../src/application/ports.js';
 import { InvalidIdempotencyKeyError, InvalidRecipientError } from '../../../src/domain/errors.js';
 import { OptOut } from '../../../src/domain/opt-out.js';
@@ -312,5 +312,129 @@ describe('getMessage', () => {
 
     await expect(refusal).rejects.toThrow(ApplicationError);
     await expect(refusal).rejects.toMatchObject({ code: 'not_found' });
+  });
+});
+
+describe('listMessageEvents', () => {
+  it('reads one more event than the page and gives the seq of its last as next', async () => {
+    const {
+      submit,
+      stores,
+    } = setup();
+
+    await submit();
+
+    const first = await listMessageEvents(
+      stores.messages,
+      'acct_1',
+      'msg-1',
+      { limit: 1 },
+    );
+
+    expect(first.events.map((event) => event.type)).toEqual(['accepted']);
+    expect(first.next).toBe(1);
+
+    const second = await listMessageEvents(
+      stores.messages,
+      'acct_1',
+      'msg-1',
+      {
+        after: 1,
+        limit: 1,
+      },
+    );
+
+    expect(second.events.map((event) => event.type)).toEqual(['queued']);
+    expect(second.next).toBeNull();
+  });
+
+  it('refuses another account’s message with not_found', async () => {
+    const {
+      submit,
+      stores,
+    } = setup();
+
+    await submit();
+
+    await expect(listMessageEvents(
+      stores.messages,
+      'acct_2',
+      'msg-1',
+      { limit: 10 },
+    )).rejects.toMatchObject({ code: 'not_found' });
+  });
+});
+
+describe('listMessages', () => {
+  it('pages newest first, with the cursor of the last message while more follow', async () => {
+    const {
+      submit,
+      stores,
+    } = setup();
+
+    await submit();
+    await submit({ idempotencyKey: 'key-2' });
+    await submit({ idempotencyKey: 'key-3' });
+
+    const first = await listMessages(
+      stores.messages,
+      {
+        accountId: 'acct_1',
+        limit: 2,
+      },
+    );
+
+    expect(first.messages.map((message) => message.id)).toEqual([
+      'msg-3',
+      'msg-2',
+    ]);
+
+    expect(first.next).toEqual({
+      createdAt: NOW,
+      id: 'msg-2',
+    });
+
+    const second = await listMessages(
+      stores.messages,
+      {
+        accountId: 'acct_1',
+        limit: 2,
+        ...(first.next === null ? {} : { before: first.next }),
+      },
+    );
+
+    expect(second.messages.map((message) => message.id)).toEqual(['msg-1']);
+    expect(second.next).toBeNull();
+  });
+});
+
+describe('messageUseCases', () => {
+  it('binds the lists to the repository', async () => {
+    const unitOfWork = new InMemorySubmissionUnitOfWork();
+
+    const useCases = messageUseCases({
+      unitOfWork,
+      messages: unitOfWork.stores.messages,
+      clock: new FakeClock(NOW),
+      ids: sequentialIds('msg'),
+    });
+
+    await useCases.submit({
+      accountId: 'acct_1',
+      idempotencyKey: 'key-1',
+      submission: SMS,
+      respond,
+    });
+
+    expect((await useCases.list({
+      accountId: 'acct_1',
+      limit: 10,
+    })).messages).toHaveLength(1);
+
+    expect((await useCases.listEvents(
+      'acct_1',
+      'msg-1',
+      { limit: 10 },
+    )).events).toHaveLength(2);
   });
 });

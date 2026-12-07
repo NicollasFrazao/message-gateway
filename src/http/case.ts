@@ -54,7 +54,14 @@ export function camelToSnake(key: string): string {
   );
 }
 
-/** Whether `value` is a plain object, the only kind whose keys are renamed. */
+/**
+ * Whether `value` is a plain object, the only kind whose keys are renamed.
+ *
+ * @remarks
+ * A dictionary whose prototype is an empty object with no prototype of its own counts too: Fastify's
+ * query string parser builds the query that way, and without it a query parameter such as
+ * `created_from` would never be renamed.
+ */
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (
     typeof value !== 'object'
@@ -65,7 +72,11 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
   const prototype: unknown = Object.getPrototypeOf(value);
 
-  return prototype === Object.prototype || prototype === null;
+  return prototype === Object.prototype
+    || prototype === null
+    || (typeof prototype === 'object'
+      && Object.getPrototypeOf(prototype) === null
+      && Object.keys(prototype).length === 0);
 }
 
 /** How keys are renamed: the new spelling, and the camelCase name a key is looked up by in a {@link FreeFormMaps} tree. */

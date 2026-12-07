@@ -59,6 +59,30 @@ describe('case mapping', () => {
     ))).toEqual({ aB: 1 });
   });
 
+  it('renames a query as Fastify parses it, whose prototype is an empty object without a prototype', () => {
+    const dictionary = Object.create(null) as object;
+
+    const query = Object.assign(
+      Object.create(dictionary) as object,
+      { created_from: '2026-12-07T10:00:00Z' },
+    );
+
+    expect(toCamelCase(query)).toEqual({ createdFrom: '2026-12-07T10:00:00Z' });
+
+    expect(nonSnakeCaseKeys(Object.assign(
+      Object.create(dictionary) as object,
+      { createdFrom: '' },
+    ))).toEqual([['createdFrom']]);
+  });
+
+  it('leaves an instance of a class as it is', () => {
+    class Point {
+      readonly x_axis = 1;
+    }
+
+    expect(toCamelCase(new Point())).toBeInstanceOf(Point);
+  });
+
   it('finds the keys that are not snake_case, with their paths', () => {
     expect(nonSnakeCaseKeys({
       good_key: [{ badKey: 1 }],

@@ -36,7 +36,8 @@ start the process.
   a strict body, a domain error, an unexpected error and a leaking response.
 - `test/contract/` — one list of cases per repository port (`account-repository.contract.ts`,
   `api-key-repository.contract.ts`, `opt-out-repository.contract.ts`,
-  `message-repository.contract.ts`, `idempotency-store.contract.ts`, `outbox.contract.ts`,
+  `message-repository.contract.ts` (including `listEvents` by `seq` and `list` newest first with
+  each filter and the cursor), `idempotency-store.contract.ts`, `outbox.contract.ts`,
   `submission-unit-of-work.contract.ts`: commit, rollback, the scope seeing its own writes, and a key
   held until the transaction ends). `test/unit/repositories.in-memory.test.ts` and
   `test/integration/repositories.postgres.test.ts` run every case with `it.each`, so the in-memory
@@ -88,6 +89,7 @@ cannot drift from the API.
 | `http/openapi.test.ts` | the document is served without a key, and its schemas compile as JSON Schema 2020-12 |
 | `http/opt-outs.test.ts` | the opt-out routes: idempotent creation, 404 across accounts, pagination, ETags |
 | `http/messages.test.ts` | 20 concurrent submissions with one key give one message and one outbox row, each answer a 201 with the same bytes or a 409 with `Retry-After`; a replay after the commit is byte for byte with the same `Location`; another body is 422 `idempotency_key_reused`; no key 400, a key over 255 characters 422; an unknown property 422 with its pointer; an opted-out recipient 201 `rejected` without an outbox row; a schedule sets `available_at`; metadata and push data keys unchanged; 304; 404 across accounts |
+| `http/message-lists.test.ts` | events oldest first (`accepted` then `queued`; `accepted` then `rejected` with `opted_out`), a page at a time with `Link`, 304, 404 across accounts, a message-list cursor refused at `/cursor`; the message list newest first across three pages with no message twice and none of another account, without events, 304; each filter (`status`, `channel`, `batch_id`, `created_from` inclusive, `created_to` exclusive); 422 for `created_from >= created_to` at `/created_to` and for each invalid parameter. A ticking clock makes the creation times one second apart |
 
 ## Writing a new test
 
