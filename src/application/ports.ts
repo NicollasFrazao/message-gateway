@@ -136,15 +136,17 @@ export interface OptOutRepository {
 }
 
 /**
- * A message as stored, the read model the API answers with.
+ * A message as stored, without its events: the read model of a list.
  *
  * @remarks
  * Plain data rather than a {@link Message}: reading a message never runs its rules again, and the
- * status and the events are those of the store, whatever the worker did since.
+ * status is that of the store, whatever the worker did since.
  */
-export interface StoredMessage {
+export interface MessageSummary {
   readonly id: string;
   readonly accountId: string;
+  /** The batch the message was submitted in; `null` for a single submission, the only kind today. */
+  readonly batchId: string | null;
   readonly channel: Channel;
   /** The normalised recipient: an e-mail address, an E.164 phone number or a device token. */
   readonly recipient: string;
@@ -155,8 +157,51 @@ export interface StoredMessage {
   readonly scheduledAt: Date | null;
   /** When the message was accepted. */
   readonly createdAt: Date;
+}
+
+/** A message as stored, with its events: the read model the API answers a single message with. */
+export interface StoredMessage extends MessageSummary {
   /** Every status change, oldest first. */
   readonly events: readonly MessageEvent[];
+}
+
+/** A recorded status change, with its place in the message's history. */
+export interface StoredMessageEvent extends MessageEvent {
+  /** The position of the event in the history, from 1; the events of a message are in `seq` order. */
+  readonly seq: number;
+}
+
+/** Which events of a message to list, in `seq` order. */
+export interface MessageEventListQuery {
+  /** Only the events after the one with this `seq`; from the first when left out. */
+  readonly after?: number;
+  /** The most events returned. */
+  readonly limit: number;
+}
+
+/** Where a page of messages resumes: just before the message created at `createdAt` with this id. */
+export interface MessageCursor {
+  readonly createdAt: Date;
+  readonly id: string;
+}
+
+/** Which messages of an account to list, newest first, in (`createdAt`, `id`) descending order. */
+export interface MessageListQuery {
+  readonly accountId: string;
+  /** Only the messages in this status; every status when left out. */
+  readonly status?: MessageStatus;
+  /** Only this channel's messages; every channel when left out. */
+  readonly channel?: Channel;
+  /** Only the messages of this batch; every message when left out. */
+  readonly batchId?: string;
+  /** Only the messages created at or after this time. */
+  readonly createdFrom?: Date;
+  /** Only the messages created strictly before this time. */
+  readonly createdTo?: Date;
+  /** Only the messages before this one in the order; from the newest when left out. */
+  readonly before?: MessageCursor;
+  /** The most messages returned. */
+  readonly limit: number;
 }
 
 /**
@@ -179,6 +224,19 @@ export interface MessageRepository {
     accountId: string,
     id: string,
   ): Promise<StoredMessage | null>;
+
+  /**
+   * At most `query.limit` events of the account's message, oldest first by `seq`, or `null` when the
+   * account has no message with this id.
+   */
+  listEvents(
+    accountId: string,
+    messageId: string,
+    query: MessageEventListQuery,
+  ): Promise<StoredMessageEvent[] | null>;
+
+  /** At most `limit` messages of the account, newest first, in (`createdAt`, `id`) descending order. */
+  list(query: MessageListQuery): Promise<MessageSummary[]>;
 }
 
 /** A response the HTTP layer serialized, kept so a retry gets the same bytes. */

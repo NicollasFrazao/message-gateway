@@ -61,7 +61,9 @@ process with the variable's name.
 | `GET` | `/v1/opt-outs/{id}` | Bearer | one opt-out, with `ETag`; `404` for another account's |
 | `DELETE` | `/v1/opt-outs/{id}` | Bearer | `204`, then `404` |
 | `POST` | `/v1/messages` | Bearer | submits a message; needs `Idempotency-Key`: `201` with `Location`, the same bytes on a retry, `409` + `Retry-After` while the key is in flight, `422` for the key reused with another body |
+| `GET` | `/v1/messages` | Bearer | the account's messages, newest first, paginated (`limit`, `cursor`, `status`, `channel`, `batch_id`, `created_from`, `created_to`), with `ETag` |
 | `GET` | `/v1/messages/{id}` | Bearer | one message with its status history, with `ETag`; `404` for another account's |
+| `GET` | `/v1/messages/{id}/events` | Bearer | the message's status history, oldest first, paginated (`limit`, `cursor`), with `ETag`; `404` for another account's |
 
 `GET /health` was replaced by `/health/live` and `/health/ready`. Errors are
 `application/problem+json` with a stable `code` and the `request_id`; bodies are snake_case JSON. The

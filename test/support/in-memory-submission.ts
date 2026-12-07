@@ -1,11 +1,15 @@
 import type {
   IdempotencyRecord,
   IdempotencyStore,
+  MessageEventListQuery,
+  MessageListQuery,
   MessageRepository,
+  MessageSummary,
   OptOutRepository,
   Outbox,
   OutboxEntry,
   StoredMessage,
+  StoredMessageEvent,
   SubmissionScope,
   SubmissionUnitOfWork,
 } from '../../src/application/ports.js';
@@ -36,6 +40,7 @@ function storedMessageOf(message: Message): StoredMessage {
   return {
     id: message.id,
     accountId: message.accountId,
+    batchId: null,
     channel: message.channel,
     recipient: message.recipient.value,
     content: message.content,
@@ -45,6 +50,64 @@ function storedMessageOf(message: Message): StoredMessage {
     scheduledAt: message.scheduledAt,
     createdAt: message.acceptedAt,
     events: message.events,
+  };
+}
+
+/** Compares two messages in the list order, newest first: (`createdAt`, `id`) descending. */
+function newestFirst(
+  left: MessageSummary,
+  right: MessageSummary,
+): number {
+  const difference = right.createdAt.getTime() - left.createdAt.getTime();
+
+  if (difference !== 0) {
+    return difference;
+  }
+
+  if (left.id === right.id) {
+    return 0;
+  }
+
+  return left.id < right.id ? 1 : -1;
+}
+
+/** Whether `message` passes every filter of `query`, its account and cursor included. */
+function matches(
+  message: MessageSummary,
+  query: MessageListQuery,
+): boolean {
+  const { before } = query;
+
+  return message.accountId === query.accountId
+    && (query.status === undefined || message.status === query.status)
+    && (query.channel === undefined || message.channel === query.channel)
+    && (query.batchId === undefined || message.batchId === query.batchId)
+    && (query.createdFrom === undefined || message.createdAt >= query.createdFrom)
+    && (query.createdTo === undefined || message.createdAt < query.createdTo)
+    && (before === undefined || newestFirst(
+      message,
+      {
+        ...message,
+        createdAt: before.createdAt,
+        id: before.id,
+      },
+    ) > 0);
+}
+
+/** The list read model of a stored message: everything but its events. */
+function summaryOf(message: StoredMessage): MessageSummary {
+  return {
+    id: message.id,
+    accountId: message.accountId,
+    batchId: message.batchId,
+    channel: message.channel,
+    recipient: message.recipient,
+    content: message.content,
+    metadata: message.metadata,
+    status: message.status,
+    attempts: message.attempts,
+    scheduledAt: message.scheduledAt,
+    createdAt: message.createdAt,
   };
 }
 
@@ -81,6 +144,51 @@ export class InMemoryMessageRepository implements MessageRepository {
       && message.id === id);
 
     return Promise.resolve(found ?? null);
+  }
+
+  /** {@inheritDoc MessageRepository.listEvents} */
+  async listEvents(
+    accountId: string,
+    messageId: string,
+    query: MessageEventListQuery,
+  ): Promise<StoredMessageEvent[] | null> {
+    const message = await this.findById(
+      accountId,
+      messageId,
+    );
+
+    if (message === null) {
+      return null;
+    }
+
+    return message.events
+      .map((
+        event,
+        index,
+      ): StoredMessageEvent => ({
+        ...event,
+        seq: index + 1,
+      }))
+      .filter((event) => query.after === undefined || event.seq > query.after)
+      .slice(
+        0,
+        query.limit,
+      );
+  }
+
+  /** {@inheritDoc MessageRepository.list} */
+  list(query: MessageListQuery): Promise<MessageSummary[]> {
+    return Promise.resolve([...this.messages.values()]
+      .filter((message) => matches(
+        message,
+        query,
+      ))
+      .toSorted(newestFirst)
+      .slice(
+        0,
+        query.limit,
+      )
+      .map(summaryOf));
   }
 }
 
@@ -264,6 +372,16 @@ export class InMemorySubmissionUnitOfWork implements SubmissionUnitOfWork {
           accountId,
           id,
         ),
+        listEvents: (
+          accountId,
+          messageId,
+          query,
+        ) => stores.messages.listEvents(
+          accountId,
+          messageId,
+          query,
+        ),
+        list: (query) => stores.messages.list(query),
       },
       idempotency: {
         tryLock: (

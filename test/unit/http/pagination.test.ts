@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { decodeCursor, encodeCursor, nextPageLink, pageSchema, paginationQuery } from '../../../src/http/pagination.js';
+import { decodeCursor, decodeEventCursor, encodeCursor, encodeEventCursor, eventPaginationQuery, nextPageLink, pageSchema, paginationQuery } from '../../../src/http/pagination.js';
 
 const position = {
   createdAt: new Date('2026-12-07T10:00:00.123Z'),
@@ -43,6 +43,54 @@ describe('the cursor', () => {
     cursor,
   ) => {
     expect(decodeCursor(cursor)).toBeNull();
+  });
+});
+
+describe('the event cursor', () => {
+  it('is base64url and decodes to the seq it encodes', () => {
+    const cursor = encodeEventCursor(7);
+
+    expect(cursor).toMatch(/^[A-Za-z0-9_-]+$/);
+    expect(decodeEventCursor(cursor)).toBe(7);
+  });
+
+  it.each([
+    [
+      'not base64url JSON',
+      '!!!',
+    ],
+    [
+      'the cursor of a list of messages',
+      encodeCursor(position),
+    ],
+    [
+      'a seq of 0',
+      Buffer.from('["seq",0]').toString('base64url'),
+    ],
+    [
+      'a fractional seq',
+      Buffer.from('["seq",1.5]').toString('base64url'),
+    ],
+    [
+      'a seq as text',
+      Buffer.from('["seq","1"]').toString('base64url'),
+    ],
+  ])('refuses %s', (
+    _case,
+    cursor,
+  ) => {
+    expect(decodeEventCursor(cursor)).toBeNull();
+  });
+
+  it('is what the event pagination query decodes, and refuses another list’s cursor at its path', () => {
+    const eventQuery = z.strictObject(eventPaginationQuery);
+
+    expect(eventQuery.parse({ cursor: encodeEventCursor(2) })).toEqual({
+      limit: 50,
+      cursor: 2,
+    });
+
+    expect(eventQuery.safeParse({ cursor: encodeCursor(position) }).error?.issues.map((issue) => issue.path)).toEqual([['cursor']]);
   });
 });
 

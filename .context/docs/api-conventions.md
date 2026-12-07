@@ -32,7 +32,9 @@ and every route inherits them by registering through the route registry (`RouteR
 | `GET` | `/v1/opt-outs/{id}` | Bearer | one opt-out of the account; `404` for an unknown id or another account's |
 | `DELETE` | `/v1/opt-outs/{id}` | Bearer | `204`; `404` for an unknown id or another account's |
 | `POST` | `/v1/messages` | Bearer | `201` with the message (`queued`, or `rejected` for an opted-out recipient) and `Location`; needs `Idempotency-Key` (see [Messages](#messages)) |
+| `GET` | `/v1/messages` | Bearer | a page of the account's messages, **newest first**, without their events; filters `status`, `channel`, `batch_id`, `created_from`, `created_to` (see [Messages](#messages)) |
 | `GET` | `/v1/messages/{id}` | Bearer | one message of the account with its events; `404` for an unknown id or another account's |
+| `GET` | `/v1/messages/{id}/events` | Bearer | a page of the message's events, oldest first; `404` for an unknown id or another account's |
 
 ## Authentication
 
@@ -94,8 +96,16 @@ A list answers one page at a time (`src/http/pagination.ts`):
 - The body is `{"data": [...], "next_cursor": "..."}`; `next_cursor` is `null` on the last page.
 - Every page but the last carries `Link: </v1/...?...&cursor=...>; rel="next"` (RFC 8288): the
   request's own path and query with `cursor` replaced, so following it keeps `limit` and the filters.
-- Items are in (`created_at`, `id`) order, oldest first, and a page resumes strictly after the cursor,
-  so an item created while a client pages appears on a later page, never twice.
+- Each list has one fixed order, and a page resumes strictly past the cursor in that order, so no
+  item appears twice across pages. The orders differ, on purpose:
+
+  | List | Order | Cursor holds | Why |
+  | --- | --- | --- | --- |
+  | `GET /v1/opt-outs` | (`created_at`, `id`), oldest first | `[created_at, id]` | a stable, complete export: an opt-out created while a client pages appears on a later page |
+  | `GET /v1/messages` | (`created_at`, `id`) **descending**, newest first | `[created_at, id]` | what a client looks for is its latest messages; the order is that of the index `(account_id, created_at DESC, id DESC)`. A message created while a client pages lands before the first page and is not seen until it starts again |
+  | `GET /v1/messages/{id}/events` | `seq`, oldest first | `["seq", seq]` | the history reads in the order it happened; `seq` alone orders the events of a message |
+
+  A cursor of one list is refused (422 `/cursor`) by a list whose cursor holds something else.
 
 ## Conditional requests
 
@@ -107,7 +117,8 @@ client receives, so any change to the resource, or to which items a page holds, 
   **304** with no body and the same `ETag`.
 - Only 200s are tagged; errors never carry an `ETag`.
 - The document lists `If-None-Match` as an optional header parameter of every conditional route.
-- Today: `GET /v1/opt-outs`, `GET /v1/opt-outs/{id}` and `GET /v1/messages/{id}`.
+- Today: `GET /v1/opt-outs`, `GET /v1/opt-outs/{id}`, `GET /v1/messages`, `GET /v1/messages/{id}`
+  and `GET /v1/messages/{id}/events`.
 
 ## Opt-outs
 
@@ -150,6 +161,24 @@ An opt-out is a recipient an account must no longer send to on one channel.
 - A recipient the account opted out on that channel is still a **201**, with `status: "rejected"`
   and a last event whose `reason` is `opted_out`; it is never queued.
 - `GET /v1/messages/{id}` answers the same representation, as it is now, with a weak `ETag`.
+- `GET /v1/messages/{id}/events` answers the message's events a page at a time, oldest first by
+  their position in the history: a queued message shows `accepted` then `queued`, an opted-out one
+  `accepted` then `rejected` with `reason: "opted_out"`. Each event is `{type, at, attempt, provider,
+  reason}`. Another account's message is a **404**.
+- `GET /v1/messages` answers the account's messages a page at a time, **newest first** (see
+  [Pagination](#pagination)), each without `events` (read them from the events route). Its filters
+  combine:
+
+  | Parameter | Keeps the messages |
+  | --- | --- |
+  | `status` | in this status: `accepted`, `queued`, `sending`, `sent`, `delivered`, `failed`, `rejected` |
+  | `channel` | of this channel: `email`, `sms`, `push` |
+  | `batch_id` | of this batch, 1 to 128 characters; every message is a single submission today, so any value matches nothing |
+  | `created_from` | created at or after this ISO 8601 date-time with an offset (inclusive) |
+  | `created_to` | created before this date-time (exclusive) |
+
+  A `created_from` at or after `created_to` is a 422 pointing at `/created_to`; an unknown status or
+  channel, or a date-time without an offset, is a 422 pointing at its parameter.
 
 ## Idempotency
 

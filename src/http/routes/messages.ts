@@ -1,13 +1,15 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { MessageSubmission, MessageUseCases } from '../../application/messages.js';
-import type { PreparedResponse, StoredMessage } from '../../application/ports.js';
+import type { MessageSummary, PreparedResponse, StoredMessage } from '../../application/ports.js';
+import type { MessageEvent } from '../../domain/message.js';
 import { CHANNELS } from '../../domain/channel.js';
 import { IDEMPOTENCY_KEY_MAX_LENGTH } from '../../domain/idempotency-key.js';
 import { authenticatedAccountId } from '../auth.js';
 import { freeFormMap } from '../free-form.js';
 import { HttpHeader, HttpStatus, MediaType } from '../http-constants.js';
 import type { RouteRegistry } from '../openapi.js';
+import { encodeCursor, encodeEventCursor, eventPaginationQuery, nextPageLink, pageSchema, paginationQuery } from '../pagination.js';
 import { HttpProblem } from '../problem.js';
 import { serializerFor } from '../validation.js';
 
@@ -16,6 +18,13 @@ const TAG = 'messages';
 const COLLECTION_URL = '/v1/messages';
 
 const ITEM_URL = `${COLLECTION_URL}/:id`;
+
+const EVENTS_URL = `${ITEM_URL}/events`;
+
+/** The longest batch id, as the `messages.batch_id` CHECK allows it. */
+const BATCH_ID_MAX_LENGTH = 128;
+
+const LINK_DESCRIPTION = 'The next page, as `<url>; rel="next"`; absent on the last page.';
 
 /** The header a submission must carry, as the document names it. */
 const IDEMPOTENCY_KEY_HEADER = 'Idempotency-Key';
@@ -107,7 +116,7 @@ const contentSchema = z.union([
   }).describe('Push content.'),
 ]);
 
-const messageSchema = z.strictObject({
+const messageSummarySchema = z.strictObject({
   id: z.string(),
   status: z.enum(MESSAGE_STATUSES).describe('Where the message is in its delivery; `rejected` when the recipient opted out.'),
   channel: z.enum(CHANNELS),
@@ -117,13 +126,53 @@ const messageSchema = z.strictObject({
   scheduledAt: z.iso.datetime().nullable(),
   attempts: z.int(),
   createdAt: z.iso.datetime().describe('When the message was accepted.'),
-  events: z.array(eventSchema).describe('Every status change, oldest first.'),
 });
+
+const messageSchema = messageSummarySchema.extend({ events: z.array(eventSchema).describe('Every status change, oldest first.') });
 
 const itemParamsSchema = z.strictObject({ id: z.string().describe('The id of the message.') });
 
-/** A message as the routes answer it, in camelCase. */
-function toBody(message: StoredMessage): z.input<typeof messageSchema> {
+const eventsQuerySchema = z.strictObject(eventPaginationQuery);
+
+const listQuerySchema = z
+  .strictObject({
+    ...paginationQuery,
+    status: z.enum(MESSAGE_STATUSES).optional().describe('Only the messages in this status.'),
+    channel: z.enum(CHANNELS).optional().describe('Only the messages of this channel.'),
+    batchId: z.string().min(1).max(BATCH_ID_MAX_LENGTH).optional().describe('Only the messages of this batch.'),
+    createdFrom: z.iso.datetime({ offset: true }).optional().describe('Only the messages created at or after this time.'),
+    createdTo: z.iso.datetime({ offset: true }).optional().describe('Only the messages created before this time; it must be after `created_from`.'),
+  })
+  .superRefine((
+    query,
+    context,
+  ) => {
+    if (
+      query.createdFrom !== undefined
+      && query.createdTo !== undefined
+      && Date.parse(query.createdFrom) >= Date.parse(query.createdTo)
+    ) {
+      context.addIssue({
+        code: 'custom',
+        path: ['createdTo'],
+        message: 'must be after created_from',
+      });
+    }
+  });
+
+/** An event as the routes answer it, in camelCase. */
+function toEventBody(event: MessageEvent): z.input<typeof eventSchema> {
+  return {
+    type: event.type,
+    at: event.at.toISOString(),
+    attempt: event.attempt,
+    provider: event.provider,
+    reason: event.reason,
+  };
+}
+
+/** A message without its events, as the list answers it, in camelCase. */
+function toSummaryBody(message: MessageSummary): z.input<typeof messageSummarySchema> {
   return {
     id: message.id,
     status: message.status,
@@ -134,14 +183,135 @@ function toBody(message: StoredMessage): z.input<typeof messageSchema> {
     scheduledAt: message.scheduledAt?.toISOString() ?? null,
     attempts: message.attempts,
     createdAt: message.createdAt.toISOString(),
-    events: message.events.map((event) => ({
-      type: event.type,
-      at: event.at.toISOString(),
-      attempt: event.attempt,
-      provider: event.provider,
-      reason: event.reason,
-    })),
   };
+}
+
+/** A message as the routes answer it, in camelCase. */
+function toBody(message: StoredMessage): z.input<typeof messageSchema> {
+  return {
+    ...toSummaryBody(message),
+    events: message.events.map(toEventBody),
+  };
+}
+
+/** The `Link` header of a page whose next cursor is `nextCursor`; none on the last page. */
+function linkHeaders(
+  requestUrl: string,
+  nextCursor: string | null,
+): Record<string, string> {
+  return nextCursor === null
+    ? {}
+    : {
+        [HttpHeader.link]: nextPageLink(
+          requestUrl,
+          nextCursor,
+        ),
+      };
+}
+
+/** Registers `GET /v1/messages`, newest first, with its filters. */
+function registerListRoute(
+  app: FastifyInstance,
+  routes: RouteRegistry,
+  operations: MessageUseCases,
+): void {
+  routes.add(
+    app,
+    {
+      method: 'GET',
+      url: COLLECTION_URL,
+      operationId: 'listMessages',
+      summary: 'List the messages of the account, newest first',
+      tag: TAG,
+      query: listQuerySchema,
+      result: pageSchema(messageSummarySchema),
+      statuses: { [HttpStatus.ok]: 'A page of messages, without their events.' },
+      headers: { Link: LINK_DESCRIPTION },
+      isConditional: true,
+      handler: async ({
+        request,
+        query,
+      }) => {
+        const page = await operations.list({
+          accountId: authenticatedAccountId(request),
+          limit: query.limit,
+          ...(query.status === undefined ? {} : { status: query.status }),
+          ...(query.channel === undefined ? {} : { channel: query.channel }),
+          ...(query.batchId === undefined ? {} : { batchId: query.batchId }),
+          ...(query.createdFrom === undefined ? {} : { createdFrom: new Date(query.createdFrom) }),
+          ...(query.createdTo === undefined ? {} : { createdTo: new Date(query.createdTo) }),
+          ...(query.cursor === undefined ? {} : { before: query.cursor }),
+        });
+
+        const nextCursor = page.next === null ? null : encodeCursor(page.next);
+
+        return {
+          status: HttpStatus.ok,
+          body: {
+            data: page.messages.map(toSummaryBody),
+            nextCursor,
+          },
+          headers: linkHeaders(
+            request.url,
+            nextCursor,
+          ),
+        };
+      },
+    },
+  );
+}
+
+/** Registers `GET /v1/messages/{id}/events`, oldest first. */
+function registerEventsRoute(
+  app: FastifyInstance,
+  routes: RouteRegistry,
+  operations: MessageUseCases,
+): void {
+  routes.add(
+    app,
+    {
+      method: 'GET',
+      url: EVENTS_URL,
+      operationId: 'listMessageEvents',
+      summary: 'List the status changes of one message of the account, oldest first',
+      tag: TAG,
+      params: itemParamsSchema,
+      query: eventsQuerySchema,
+      result: pageSchema(eventSchema),
+      statuses: { [HttpStatus.ok]: 'A page of events.' },
+      headers: { Link: LINK_DESCRIPTION },
+      problems: [HttpStatus.notFound],
+      isConditional: true,
+      handler: async ({
+        request,
+        params,
+        query,
+      }) => {
+        const page = await operations.listEvents(
+          authenticatedAccountId(request),
+          params.id,
+          {
+            limit: query.limit,
+            ...(query.cursor === undefined ? {} : { after: query.cursor }),
+          },
+        );
+
+        const nextCursor = page.next === null ? null : encodeEventCursor(page.next);
+
+        return {
+          status: HttpStatus.ok,
+          body: {
+            data: page.events.map(toEventBody),
+            nextCursor,
+          },
+          headers: linkHeaders(
+            request.url,
+            nextCursor,
+          ),
+        };
+      },
+    },
+  );
 }
 
 /** A validated body as the use case takes it: dates parsed, absent fields left out. */
@@ -249,13 +419,15 @@ function registerSubmitRoute(
 }
 
 /**
- * Registers the message routes: `POST /v1/messages` and `GET /v1/messages/{id}`.
+ * Registers the message routes: `POST` and `GET /v1/messages`, `GET /v1/messages/{id}` and
+ * `GET /v1/messages/{id}/events`.
  *
  * @remarks
  * A submission needs an `Idempotency-Key`. Its response is serialized before the transaction commits
  * and stored with the key, so a retry gets the same status, `Location` and bytes. Every route acts for
  * the account the API key authenticated as; another account's message id is a 404, the same answer
- * as an id that does not exist.
+ * as an id that does not exist, and the list never holds another account's messages. The list is
+ * newest first, unlike the opt-outs, and its events oldest first.
  *
  * @param app - Where the routes are registered.
  * @param routes - Where they are documented.
@@ -267,6 +439,18 @@ export function registerMessageRoutes(
   operations: MessageUseCases,
 ): void {
   registerSubmitRoute(
+    app,
+    routes,
+    operations,
+  );
+
+  registerListRoute(
+    app,
+    routes,
+    operations,
+  );
+
+  registerEventsRoute(
     app,
     routes,
     operations,

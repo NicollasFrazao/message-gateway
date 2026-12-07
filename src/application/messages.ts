@@ -5,9 +5,14 @@ import { ApplicationError, IdempotencyKeyInFlightError, IdempotencyKeyReusedErro
 import type {
   Clock,
   IdGenerator,
+  MessageCursor,
+  MessageEventListQuery,
+  MessageListQuery,
   MessageRepository,
+  MessageSummary,
   PreparedResponse,
   StoredMessage,
+  StoredMessageEvent,
   SubmissionScope,
   SubmissionUnitOfWork,
 } from './ports.js';
@@ -51,6 +56,7 @@ function storedMessageOf(message: Message): StoredMessage {
   return {
     id: message.id,
     accountId: message.accountId,
+    batchId: null,
     channel: message.channel,
     recipient: message.recipient.value,
     content: message.content,
@@ -193,13 +199,127 @@ export async function getMessage(
   );
 
   if (message === null) {
-    throw new ApplicationError(
-      'not_found',
-      'the message does not exist',
-    );
+    throw messageNotFound();
   }
 
   return message;
+}
+
+function messageNotFound(): ApplicationError {
+  return new ApplicationError(
+    'not_found',
+    'the message does not exist',
+  );
+}
+
+/** A page of a message's events and where the next one starts. */
+export interface MessageEventPage {
+  events: StoredMessageEvent[];
+  /** The `seq` of the last event of the page when more follow, or `null` when this is the last page. */
+  next: number | null;
+}
+
+/** A page of messages and where the next one starts. */
+export interface MessagePage {
+  messages: MessageSummary[];
+  /** Where the next page starts, or `null` when this is the last one. */
+  next: MessageCursor | null;
+}
+
+/** The first `limit` items found, and the last of them when one more was found, so a page follows. */
+function pageOf<Item>(
+  found: Item[],
+  limit: number,
+): {
+  items: Item[];
+  last: Item | undefined;
+} {
+  const items = found.slice(
+    0,
+    limit,
+  );
+
+  return {
+    items,
+    last: found.length > limit ? items.at(-1) : undefined,
+  };
+}
+
+/**
+ * A page of the events of the account's message, oldest first.
+ *
+ * @remarks
+ * One more event than the page holds is read, as for every list, so `next` is `null` exactly when
+ * nothing follows.
+ *
+ * @throws {@link ApplicationError} `not_found` when the account has no such message, including when another account does.
+ */
+export async function listMessageEvents(
+  messages: MessageRepository,
+  accountId: string,
+  messageId: string,
+  query: MessageEventListQuery,
+): Promise<MessageEventPage> {
+  const found = await messages.listEvents(
+    accountId,
+    messageId,
+    {
+      ...query,
+      limit: query.limit + 1,
+    },
+  );
+
+  if (found === null) {
+    throw messageNotFound();
+  }
+
+  const {
+    items,
+    last,
+  } = pageOf(
+    found,
+    query.limit,
+  );
+
+  return {
+    events: items,
+    next: last?.seq ?? null,
+  };
+}
+
+/**
+ * A page of the account's messages, newest first, narrowed by the query's filters.
+ *
+ * @remarks
+ * One more message than the page holds is read, as for every list, so `next` is `null` exactly when
+ * nothing follows.
+ */
+export async function listMessages(
+  messages: MessageRepository,
+  query: MessageListQuery,
+): Promise<MessagePage> {
+  const found = await messages.list({
+    ...query,
+    limit: query.limit + 1,
+  });
+
+  const {
+    items,
+    last,
+  } = pageOf(
+    found,
+    query.limit,
+  );
+
+  return {
+    messages: items,
+    next: last === undefined
+      ? null
+      : {
+          createdAt: last.createdAt,
+          id: last.id,
+        },
+  };
 }
 
 /** The message use cases, bound to their dependencies. */
@@ -212,6 +332,16 @@ export interface MessageUseCases {
     accountId: string,
     id: string,
   ): Promise<StoredMessage>;
+
+  /** {@inheritDoc listMessageEvents} */
+  listEvents(
+    accountId: string,
+    messageId: string,
+    query: MessageEventListQuery,
+  ): Promise<MessageEventPage>;
+
+  /** {@inheritDoc listMessages} */
+  list(query: MessageListQuery): Promise<MessagePage>;
 }
 
 /** What the message use cases need, as a composition root hands it out. */
@@ -234,6 +364,20 @@ export function messageUseCases(dependencies: MessageUseCaseDependencies): Messa
       dependencies.messages,
       accountId,
       id,
+    ),
+    listEvents: (
+      accountId,
+      messageId,
+      query,
+    ) => listMessageEvents(
+      dependencies.messages,
+      accountId,
+      messageId,
+      query,
+    ),
+    list: (query) => listMessages(
+      dependencies.messages,
+      query,
     ),
   };
 }

@@ -12,7 +12,10 @@ const DEFAULT_PAGE_LIMIT = 50;
 /** The query parameter that carries the cursor. */
 const CURSOR_PARAMETER = 'cursor';
 
-/** Where a page resumes: just after the item created at `createdAt` with this id. */
+/** The first element of an event cursor, which tells it apart from a `[created_at, id]` one. */
+const EVENT_CURSOR_TAG = 'seq';
+
+/** Where a page resumes: just past the item created at `createdAt` with this id, in the order of its list. */
 export interface PageCursor {
   readonly createdAt: Date;
   readonly id: string;
@@ -39,18 +42,21 @@ function isCursorPair(value: unknown): value is [string, string] {
     && value.every((part) => typeof part === 'string');
 }
 
-/** The position a cursor holds, or `null` when it is not one {@link encodeCursor} wrote. */
-export function decodeCursor(cursor: string): PageCursor | null {
-  let decoded: unknown;
-
+/** The JSON a cursor holds, decoded from base64url, or `undefined` when it holds none. */
+function parseCursorJson(cursor: string): unknown {
   try {
-    decoded = JSON.parse(Buffer.from(
+    return JSON.parse(Buffer.from(
       cursor,
       'base64url',
     ).toString('utf8'));
   } catch {
-    return null;
+    return undefined;
   }
+}
+
+/** The position a cursor holds, or `null` when it is not one {@link encodeCursor} wrote. */
+export function decodeCursor(cursor: string): PageCursor | null {
+  const decoded = parseCursorJson(cursor);
 
   if (!isCursorPair(decoded)) {
     return null;
@@ -77,6 +83,68 @@ export function decodeCursor(cursor: string): PageCursor | null {
 }
 
 /**
+ * The opaque cursor of the event with this `seq`: base64url of the JSON `["seq", seq]`.
+ *
+ * @remarks
+ * Events are ordered by their `seq` alone, so their cursor holds nothing else; the tag keeps a cursor
+ * of another list from decoding as one of events.
+ */
+export function encodeEventCursor(seq: number): string {
+  return Buffer.from(JSON.stringify([
+    EVENT_CURSOR_TAG,
+    seq,
+  ])).toString('base64url');
+}
+
+/** The `seq` an event cursor holds, or `null` when it is not one {@link encodeEventCursor} wrote. */
+export function decodeEventCursor(cursor: string): number | null {
+  const decoded = parseCursorJson(cursor);
+
+  if (
+    !Array.isArray(decoded)
+    || decoded.length !== 2
+    || decoded[0] !== EVENT_CURSOR_TAG
+  ) {
+    return null;
+  }
+
+  const seq: unknown = decoded[1];
+
+  if (
+    typeof seq !== 'number'
+    || !Number.isSafeInteger(seq)
+    || seq < 1
+  ) {
+    return null;
+  }
+
+  return seq;
+}
+
+/** The `limit` query parameter of a paginated list: 1 to 100, 50 by default. */
+const limitParameter = z.coerce
+  .number()
+  .int()
+  .min(MIN_PAGE_LIMIT)
+  .max(MAX_PAGE_LIMIT)
+  .default(DEFAULT_PAGE_LIMIT)
+  .describe(`The most items in the page, ${MIN_PAGE_LIMIT} to ${MAX_PAGE_LIMIT}; ${DEFAULT_PAGE_LIMIT} by default.`);
+
+/** The `cursor` query parameter, decoded by `decode`; a cursor it refuses is an issue at `/cursor`. */
+function cursorParameter<Position>(decode: (cursor: string) => Position | null) {
+  return z
+    .string()
+    .refine(
+      (cursor) => decode(cursor) !== null,
+      { error: 'not a cursor this API issued; use the next_cursor of the page before' },
+    )
+    // The refinement has refused every cursor that does not decode, so NEVER is never reached.
+    .transform((cursor) => decode(cursor) ?? z.NEVER)
+    .optional()
+    .describe('Where the page starts: the `next_cursor` of the page before. The first page when left out.');
+}
+
+/**
  * The query parameters of a paginated list: `limit` (1 to 100, 50 by default) and `cursor`, the
  * `next_cursor` of the page before.
  *
@@ -84,34 +152,14 @@ export function decodeCursor(cursor: string): PageCursor | null {
  * A cursor that does not decode is a 422 pointing at `/cursor`, like any other invalid parameter.
  */
 export const paginationQuery = {
-  limit: z.coerce
-    .number()
-    .int()
-    .min(MIN_PAGE_LIMIT)
-    .max(MAX_PAGE_LIMIT)
-    .default(DEFAULT_PAGE_LIMIT)
-    .describe(`The most items in the page, ${MIN_PAGE_LIMIT} to ${MAX_PAGE_LIMIT}; ${DEFAULT_PAGE_LIMIT} by default.`),
-  cursor: z
-    .string()
-    .transform((
-      cursor,
-      context,
-    ) => {
-      const position = decodeCursor(cursor);
+  limit: limitParameter,
+  cursor: cursorParameter(decodeCursor),
+};
 
-      if (position === null) {
-        context.addIssue({
-          code: 'custom',
-          message: 'not a cursor this API issued; use the next_cursor of the page before',
-        });
-
-        return z.NEVER;
-      }
-
-      return position;
-    })
-    .optional()
-    .describe('Where the page starts: the `next_cursor` of the page before. The first page when left out.'),
+/** The query parameters of the list of a message's events: {@link paginationQuery}, with an event cursor. */
+export const eventPaginationQuery = {
+  limit: limitParameter,
+  cursor: cursorParameter(decodeEventCursor),
 };
 
 /** The body of a page: the items, and the cursor of the next page, `null` on the last one. */
