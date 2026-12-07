@@ -36,8 +36,8 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@commitlint/cli": "21.2.4",
-    "@commitlint/config-conventional": "21.2.4",
+    "@commitlint/cli": "21.3.0",
+    "@commitlint/config-conventional": "21.3.0",
     "@eslint/js": "10.0.1",
     "@redocly/cli": "2.87.0",
     "@stylistic/eslint-plugin": "5.10.0",
