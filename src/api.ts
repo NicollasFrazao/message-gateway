@@ -4,6 +4,7 @@
 // through what this file hands it.
 import { Authenticator } from './application/authenticate.js';
 import { getAccount } from './application/get-account.js';
+import { messageUseCases } from './application/messages.js';
 import { optOutUseCases } from './application/opt-outs.js';
 import { loadConfig } from './config.js';
 import { buildApp } from './http/app.js';
@@ -11,7 +12,9 @@ import { cryptoKeyGenerator, uuidIdGenerator } from './infrastructure/crypto-key
 import { createPool, pingDatabase } from './infrastructure/database.js';
 import { PostgresAccountRepository } from './infrastructure/postgres-account-repository.js';
 import { PostgresApiKeyRepository } from './infrastructure/postgres-api-key-repository.js';
+import { PostgresMessageRepository } from './infrastructure/postgres-message-repository.js';
 import { PostgresOptOutRepository } from './infrastructure/postgres-opt-out-repository.js';
+import { PostgresSubmissionUnitOfWork } from './infrastructure/postgres-submission-unit-of-work.js';
 import { systemClock } from './infrastructure/system-clock.js';
 
 const MS_PER_SECOND = 1000;
@@ -36,6 +39,12 @@ const app = buildApp({
   ),
   optOuts: optOutUseCases({
     optOuts,
+    clock: systemClock,
+    ids: uuidIdGenerator,
+  }),
+  messages: messageUseCases({
+    unitOfWork: new PostgresSubmissionUnitOfWork(pool),
+    messages: new PostgresMessageRepository(pool),
     clock: systemClock,
     ids: uuidIdGenerator,
   }),

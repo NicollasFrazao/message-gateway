@@ -1,7 +1,9 @@
 /** The machine-readable reason a use case refused a request. */
 export type ApplicationErrorCode =
   | 'unauthenticated'
-  | 'not_found';
+  | 'not_found'
+  | 'idempotency_key_in_flight'
+  | 'idempotency_key_reused';
 
 /**
  * An error a use case throws for a request it refuses, as opposed to a broken domain rule or a bug.
@@ -20,5 +22,25 @@ export class ApplicationError extends Error {
     super(message);
     this.name = new.target.name;
     this.code = code;
+  }
+}
+
+/** Another request with the same idempotency key is still being processed; retrying shortly is safe. */
+export class IdempotencyKeyInFlightError extends ApplicationError {
+  constructor() {
+    super(
+      'idempotency_key_in_flight',
+      'a request with this idempotency key is in progress; retry shortly',
+    );
+  }
+}
+
+/** An idempotency key used again for a request that asks for something else. */
+export class IdempotencyKeyReusedError extends ApplicationError {
+  constructor() {
+    super(
+      'idempotency_key_reused',
+      'this idempotency key was used for a different request',
+    );
   }
 }

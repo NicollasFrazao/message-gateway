@@ -9,6 +9,7 @@ export const HttpStatus = {
   notFound: 404,
   methodNotAllowed: 405,
   notAcceptable: 406,
+  conflict: 409,
   payloadTooLarge: 413,
   unsupportedMediaType: 415,
   unprocessableContent: 422,
@@ -23,9 +24,12 @@ export const HttpHeader = {
   authorization: 'authorization',
   contentType: 'content-type',
   etag: 'etag',
+  idempotencyKey: 'idempotency-key',
   ifNoneMatch: 'if-none-match',
   link: 'link',
+  location: 'location',
   requestId: 'x-request-id',
+  retryAfter: 'retry-after',
   wwwAuthenticate: 'www-authenticate',
 } as const;
 
@@ -40,3 +44,6 @@ export const API_PREFIX = '/v1/';
 
 /** The authentication scheme of the API, as `WWW-Authenticate` names it. */
 export const BEARER_SCHEME = 'Bearer';
+
+/** How many seconds `Retry-After` asks a client to wait while its idempotency key is in flight. */
+export const IN_FLIGHT_RETRY_AFTER_SECONDS = 1;

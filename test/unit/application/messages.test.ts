@@ -1,0 +1,316 @@
+import { describe, expect, it } from 'vitest';
+import { ApplicationError, IdempotencyKeyInFlightError, IdempotencyKeyReusedError } from '../../../src/application/errors.js';
+import { getMessage, submitMessage, type MessageSubmission, type SubmitMessageInput } from '../../../src/application/messages.js';
+import type { PreparedResponse, StoredMessage } from '../../../src/application/ports.js';
+import { InvalidIdempotencyKeyError, InvalidRecipientError } from '../../../src/domain/errors.js';
+import { OptOut } from '../../../src/domain/opt-out.js';
+import { FakeClock, sequentialIds } from '../../support/fakes.js';
+import { InMemorySubmissionUnitOfWork } from '../../support/in-memory-submission.js';
+
+const NOW = new Date('2026-12-07T10:00:00.000Z');
+
+const SMS: MessageSubmission = {
+  channel: 'sms',
+  recipient: '+55 11 98765-4321',
+  content: { text: 'Your code is 1234' },
+  metadata: { orderId: 'A-1' },
+};
+
+/** A response that names the message and its status, as the HTTP layer would serialize it. */
+function respond(message: StoredMessage): PreparedResponse {
+  return {
+    status: 201,
+    headers: { location: `/v1/messages/${message.id}` },
+    body: JSON.stringify({
+      id: message.id,
+      status: message.status,
+    }),
+  };
+}
+
+function setup() {
+  const unitOfWork = new InMemorySubmissionUnitOfWork();
+
+  const dependencies = {
+    unitOfWork,
+    clock: new FakeClock(NOW),
+    ids: sequentialIds('msg'),
+  };
+
+  return {
+    unitOfWork,
+    stores: unitOfWork.stores,
+    submit: (input: Partial<SubmitMessageInput> = {}) => submitMessage(
+      dependencies,
+      {
+        accountId: 'acct_1',
+        idempotencyKey: 'key-1',
+        submission: SMS,
+        respond,
+        ...input,
+      },
+    ),
+  };
+}
+
+describe('submitMessage', () => {
+  it('queues the message, adds its outbox entry and keeps the response under the key', async () => {
+    const {
+      submit,
+      stores,
+    } = setup();
+
+    const result = await submit();
+
+    expect(result).toEqual({
+      replayed: false,
+      response: {
+        status: 201,
+        headers: { location: '/v1/messages/msg-1' },
+        body: '{"id":"msg-1","status":"queued"}',
+      },
+    });
+
+    expect(await stores.messages.findById(
+      'acct_1',
+      'msg-1',
+    )).toMatchObject({
+      status: 'queued',
+      recipient: '+5511987654321',
+      createdAt: NOW,
+      events: [
+        { type: 'accepted' },
+        { type: 'queued' },
+      ],
+    });
+
+    expect(stores.outbox.entries).toEqual([
+      {
+        messageId: 'msg-1',
+        messageCreatedAt: NOW,
+        partitionKey: 'acct_1',
+        availableAt: NOW,
+      },
+    ]);
+
+    const record = await stores.idempotency.find(
+      'acct_1',
+      'key-1',
+    );
+
+    expect(record).toMatchObject({
+      response: result.response,
+      createdAt: NOW,
+    });
+
+    expect(record?.fingerprint).toMatch(/^[0-9a-f]{32}$/u);
+  });
+
+  it('makes a scheduled message due at its schedule', async () => {
+    const {
+      submit,
+      stores,
+    } = setup();
+
+    const scheduledAt = new Date('2026-12-08T09:30:00.000Z');
+
+    await submit({
+      submission: {
+        ...SMS,
+        scheduledAt,
+      },
+    });
+
+    expect(stores.outbox.entries[0]?.availableAt).toEqual(scheduledAt);
+  });
+
+  it('replays the stored response for the same key and the same request, writing nothing more', async () => {
+    const {
+      submit,
+      stores,
+    } = setup();
+
+    const first = await submit();
+
+    const again = await submit({
+      submission: {
+        ...SMS,
+        recipient: '+5511987654321',
+      },
+    });
+
+    expect(again).toEqual({
+      replayed: true,
+      response: first.response,
+    });
+
+    expect(stores.messages.messages.size).toBe(1);
+    expect(stores.outbox.entries).toHaveLength(1);
+  });
+
+  it('refuses the same key for another request', async () => {
+    const {
+      submit,
+      stores,
+    } = setup();
+
+    await submit();
+
+    await expect(submit({
+      submission: {
+        ...SMS,
+        content: { text: 'Another text' },
+      },
+    })).rejects.toThrow(IdempotencyKeyReusedError);
+
+    expect(stores.messages.messages.size).toBe(1);
+  });
+
+  it('keeps keys apart per account', async () => {
+    const { submit } = setup();
+
+    await submit();
+
+    const otherAccount = await submit({ accountId: 'acct_2' });
+
+    expect(otherAccount.replayed).toBe(false);
+  });
+
+  it('refuses a key another transaction holds, writing nothing', async () => {
+    const {
+      submit,
+      unitOfWork,
+      stores,
+    } = setup();
+
+    let inFlight: Promise<unknown> = Promise.resolve();
+
+    await unitOfWork.run(async (scope) => {
+      await scope.idempotency.tryLock(
+        'acct_1',
+        'key-1',
+      );
+
+      inFlight = submit();
+
+      await inFlight.catch(() => undefined);
+    });
+
+    await expect(inFlight).rejects.toThrow(IdempotencyKeyInFlightError);
+    await expect(inFlight).rejects.toMatchObject({ code: 'idempotency_key_in_flight' });
+    expect(stores.messages.messages.size).toBe(0);
+  });
+
+  it('rejects a message to an opted-out recipient, with no outbox entry', async () => {
+    const {
+      submit,
+      stores,
+    } = setup();
+
+    await stores.optOuts.insertOrGet(OptOut.create({
+      id: 'opt-1',
+      accountId: 'acct_1',
+      channel: 'sms',
+      recipient: '+5511987654321',
+      createdAt: NOW,
+    }));
+
+    const result = await submit();
+
+    expect(result.response.body).toBe('{"id":"msg-1","status":"rejected"}');
+
+    expect((await stores.messages.findById(
+      'acct_1',
+      'msg-1',
+    ))?.events.at(-1)).toEqual({
+      type: 'rejected',
+      at: NOW,
+      attempt: null,
+      provider: null,
+      reason: 'opted_out',
+    });
+
+    expect(stores.outbox.entries).toEqual([]);
+  });
+
+  it('rolls everything back when the response cannot be prepared', async () => {
+    const {
+      submit,
+      unitOfWork,
+      stores,
+    } = setup();
+
+    await expect(submit({
+      respond: () => {
+        throw new Error('serialization failed');
+      },
+    })).rejects.toThrow('serialization failed');
+
+    expect(unitOfWork.commits).toBe(0);
+    expect(stores.messages.messages.size).toBe(0);
+    expect(stores.outbox.entries).toEqual([]);
+
+    expect(await stores.idempotency.find(
+      'acct_1',
+      'key-1',
+    )).toBeNull();
+
+    expect((await submit()).replayed).toBe(false);
+  });
+
+  it.each([
+    [
+      'an empty key',
+      { idempotencyKey: '' },
+      InvalidIdempotencyKeyError,
+    ],
+    [
+      'a recipient that does not parse',
+      {
+        submission: {
+          ...SMS,
+          recipient: 'not a number',
+        },
+      },
+      InvalidRecipientError,
+    ],
+  ])('refuses %s before opening a transaction', async (
+    _case,
+    input: Partial<SubmitMessageInput>,
+    error,
+  ) => {
+    const {
+      submit,
+      stores,
+    } = setup();
+
+    await expect(submit(input)).rejects.toThrow(error);
+    expect(stores.messages.messages.size).toBe(0);
+  });
+});
+
+describe('getMessage', () => {
+  it('finds the account’s message and refuses another account’s with not_found', async () => {
+    const {
+      submit,
+      stores,
+    } = setup();
+
+    await submit();
+
+    expect(await getMessage(
+      stores.messages,
+      'acct_1',
+      'msg-1',
+    )).toMatchObject({ id: 'msg-1' });
+
+    const refusal = getMessage(
+      stores.messages,
+      'acct_2',
+      'msg-1',
+    );
+
+    await expect(refusal).rejects.toThrow(ApplicationError);
+    await expect(refusal).rejects.toMatchObject({ code: 'not_found' });
+  });
+});

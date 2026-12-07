@@ -2,6 +2,15 @@ import pg from 'pg';
 
 const DEFAULT_POOL_SIZE = 10;
 
+/**
+ * What a repository runs its statements on: the pool, or the client of an open transaction.
+ *
+ * @remarks
+ * A repository built on the pool runs each statement on its own; one built on a transaction's client
+ * runs them in that transaction (see `PostgresSubmissionUnitOfWork`).
+ */
+export type Queryable = Pick<pg.ClientBase, 'query'>;
+
 /** How long a checkout waits for a new connection before failing, so an unreachable database fails fast. */
 const CONNECTION_TIMEOUT_MS = 5000;
 

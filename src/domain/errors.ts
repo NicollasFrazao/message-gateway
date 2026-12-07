@@ -6,7 +6,8 @@ type DomainErrorCode =
   | 'invalid_route_plan'
   | 'illegal_transition'
   | 'invalid_account'
-  | 'invalid_opt_out';
+  | 'invalid_opt_out'
+  | 'invalid_idempotency_key';
 
 /**
  * Base class of every error the domain throws, so a caller can tell a broken rule from a bug.
@@ -106,6 +107,16 @@ export class InvalidOptOutError extends DomainError {
   constructor(message: string) {
     super(
       'invalid_opt_out',
+      message,
+    );
+  }
+}
+
+/** An idempotency key that is empty or longer than its limit. */
+export class InvalidIdempotencyKeyError extends DomainError {
+  constructor(message: string) {
+    super(
+      'invalid_idempotency_key',
       message,
     );
   }

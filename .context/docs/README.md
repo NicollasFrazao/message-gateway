@@ -40,7 +40,7 @@ Two more readings, each with the moment it applies:
 | [Security](/.context/docs/security.md) | Threat model, what is out of scope, how to report a vulnerability |
 | [Tooling](/.context/docs/tooling.md) | Every npm script, hook and CI job, and what each one catches |
 | [Technical debt](/.context/docs/tech-debt.md) | Known gaps, with the reason they are still open |
-| [Decision records](/.context/docs/adr/README.md) | Why decision records, why a PostgreSQL outbox, why simulated providers |
+| [Decision records](/.context/docs/adr/README.md) | Why decision records, why a PostgreSQL outbox, why simulated providers, why recorded delivery events, why idempotency is stored with the response |
 
 ## Agents and skills
 
@@ -59,7 +59,7 @@ Playbooks tailored to this repository, for agents that support them:
 - `src/http/` — Fastify app, the API conventions (problem details, request id, case mapping, zod validation, auth, OpenAPI) and the routes
 - `src/infrastructure/` — `pg` pool, database probe, migration runner, PostgreSQL repositories, `node:crypto` adapters
 - `src/domain/` — the message model, accounts and the delivery rules
-- `src/application/` — the ports and the use cases (create an account, authenticate, read an account)
+- `src/application/` — the ports (repositories, the outbox, the submission unit of work) and the use cases (accounts, authentication, opt-outs, message submission)
 - `migrations/` — `NNN_description.sql`, applied in name order and recorded in `schema_migrations`
 - `test/unit/`, `test/integration/` — Vitest; integration runs against a real PostgreSQL; `test/contract/` holds the suites both run against each repository
 - `eslint-rules/` — local readability rules, with RuleTester tests

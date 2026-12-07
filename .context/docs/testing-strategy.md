@@ -27,16 +27,23 @@ start the process.
 
 - `test/support/` — fakes shared by unit tests: `FakeClock`, `sequentialIds`, `predictableKeys`
   (`fakes.ts`); `InMemoryAccountRepository` and `InMemoryApiKeyRepository`, which count their lookups,
-  and `InMemoryOptOutRepository` (`in-memory-repositories.ts`); and `testApp()` (`http.ts`), the app
-  over fakes, with the opt-out routes over the in-memory repository and test-only routes
-  that exercise a strict body, a domain error, an unexpected error and a leaking response.
+  and `InMemoryOptOutRepository` (`in-memory-repositories.ts`); `InMemoryMessageRepository`,
+  `InMemoryIdempotencyStore`, `InMemoryOutbox` and `InMemorySubmissionUnitOfWork`, which stages a
+  run's writes, applies them on success and holds idempotency locks per run, so a test can keep a key
+  in flight in one run while it submits in another (`in-memory-submission.ts`); `newMessage` and
+  `preparedResponse` (`messages.ts`); and `testApp({ unitOfWork? })` (`http.ts`), the app over fakes,
+  with the opt-out and message routes over the in-memory adapters and test-only routes that exercise
+  a strict body, a domain error, an unexpected error and a leaking response.
 - `test/contract/` — one list of cases per repository port (`account-repository.contract.ts`,
-  `api-key-repository.contract.ts`, `opt-out-repository.contract.ts`). `test/unit/repositories.in-memory.test.ts` and
+  `api-key-repository.contract.ts`, `opt-out-repository.contract.ts`,
+  `message-repository.contract.ts`, `idempotency-store.contract.ts`, `outbox.contract.ts`,
+  `submission-unit-of-work.contract.ts`: commit, rollback, the scope seeing its own writes, and a key
+  held until the transaction ends). `test/unit/repositories.in-memory.test.ts` and
   `test/integration/repositories.postgres.test.ts` run every case with `it.each`, so the in-memory
   fakes the unit tests trust behave like PostgreSQL.
 - `test/integration/http/setup.ts` — `integrationApp(pool, { cacheTtlMs?, clock? })` builds the app
-  as `src/api.ts` does, with a `ConformantClient`; `clock` sets when opt-outs are created, so a
-  pagination test controls their order. The client accepts a documented response without a body
+  as `src/api.ts` does, with a `ConformantClient`; `clock` sets when opt-outs and messages are
+  created, so a pagination test controls their order. The client accepts a documented response without a body
   (204, 304) only when the body is empty.
 
 ## Integration tests
@@ -51,6 +58,10 @@ start the process.
   migration runner's).
 - The migration runner takes its folder as a parameter, so tests feed it temporary folders with
   ordered, failing or misnamed files instead of touching `migrations/`.
+- A transaction's client runs one statement at a time: inside a unit of work, await each call in
+  turn rather than `Promise.all` (pg deprecates concurrent queries on one client).
+- Concurrency is tested for real: `Promise.all` over requests through the app, each on its own pool
+  client, then assertions on the rows (`http/messages.test.ts`, 20 submissions with one key).
 
 ## OpenAPI conformance
 
@@ -67,12 +78,16 @@ cannot drift from the API.
 | --- | --- |
 | `migrate.test.ts` | the repository's migrations on an empty database; nothing applied twice; three concurrent runs; name order and incremental runs; a failing file rolled back whole; a misnamed file refused |
 | `schema-accounts.test.ts` | raw SQL against each constraint of `accounts` and `api_keys`: burst below the rate, rate 0, id and name lengths, a hash of 31 or 33 bytes, a duplicate hash, a key for an unknown account, a revocation before the creation |
+| `schema-opt-outs.test.ts` | raw SQL against each constraint of `opt_outs` |
+| `schema-messages.test.ts` | raw SQL against every CHECK, foreign key and primary key of `messages`, `message_events`, `outbox` and `idempotency_keys`, the indexes, and the trigger that refuses `UPDATE` and `DELETE` on `message_events` |
 | `repositories.postgres.test.ts` | the repository contracts against PostgreSQL |
 | `create-account.test.ts` | the stored `key_hash` is the SHA-256 of the key, and the key is nowhere in the table |
 | `http/auth.test.ts` | a created key authenticates; missing, malformed and unknown keys get 401 + `WWW-Authenticate: Bearer`; a revoked key works until the 1 s TTL, then 401 |
 | `http/account.test.ts` | `GET /v1/account` in snake_case; two keys see two accounts; a query parameter cannot name another account |
 | `http/health.test.ts` | `/health/ready` 200 with the test database, 503 with a database that does not exist; `/health/live` 200 either way |
 | `http/openapi.test.ts` | the document is served without a key, and its schemas compile as JSON Schema 2020-12 |
+| `http/opt-outs.test.ts` | the opt-out routes: idempotent creation, 404 across accounts, pagination, ETags |
+| `http/messages.test.ts` | 20 concurrent submissions with one key give one message and one outbox row, each answer a 201 with the same bytes or a 409 with `Retry-After`; a replay after the commit is byte for byte with the same `Location`; another body is 422 `idempotency_key_reused`; no key 400, a key over 255 characters 422; an unknown property 422 with its pointer; an opted-out recipient 201 `rejected` without an outbox row; a schedule sets `available_at`; metadata and push data keys unchanged; 304; 404 across accounts |
 
 ## Writing a new test
 

@@ -3,7 +3,7 @@ import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from
 import { z } from 'zod';
 import { ApplicationError, type ApplicationErrorCode } from '../application/errors.js';
 import { DomainError } from '../domain/errors.js';
-import { BEARER_SCHEME, HttpHeader, HttpStatus, MediaType } from './http-constants.js';
+import { BEARER_SCHEME, HttpHeader, HttpStatus, IN_FLIGHT_RETRY_AFTER_SECONDS, MediaType } from './http-constants.js';
 
 /** Where the `type` of every problem starts; the code completes it. */
 const PROBLEM_TYPE_PREFIX = 'urn:message-gateway:problem:';
@@ -74,6 +74,14 @@ export class HttpProblem extends Error {
 const APPLICATION_ERROR_STATUS: Readonly<Record<ApplicationErrorCode, number>> = {
   unauthenticated: HttpStatus.unauthorized,
   not_found: HttpStatus.notFound,
+  idempotency_key_in_flight: HttpStatus.conflict,
+  idempotency_key_reused: HttpStatus.unprocessableContent,
+};
+
+/** The headers each application error code answers with, on top of the problem. */
+const APPLICATION_ERROR_HEADERS: Readonly<Partial<Record<ApplicationErrorCode, Readonly<Record<string, string>>>>> = {
+  unauthenticated: { [HttpHeader.wwwAuthenticate]: BEARER_SCHEME },
+  idempotency_key_in_flight: { [HttpHeader.retryAfter]: String(IN_FLIGHT_RETRY_AFTER_SECONDS) },
 };
 
 /** The code of a problem raised by Fastify itself, from its status. */
@@ -89,13 +97,13 @@ function problemFor(error: unknown): HttpProblem {
   }
 
   if (error instanceof ApplicationError) {
-    const status = APPLICATION_ERROR_STATUS[error.code];
+    const headers = APPLICATION_ERROR_HEADERS[error.code];
 
     return new HttpProblem({
-      status,
+      status: APPLICATION_ERROR_STATUS[error.code],
       code: error.code,
       detail: error.message,
-      ...(status === HttpStatus.unauthorized ? { headers: { [HttpHeader.wwwAuthenticate]: BEARER_SCHEME } } : {}),
+      ...(headers === undefined ? {} : { headers }),
     });
   }
 

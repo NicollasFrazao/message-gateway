@@ -31,6 +31,8 @@ and every route inherits them by registering through the route registry (`RouteR
 | `GET` | `/v1/opt-outs` | Bearer | a page of the account's opt-outs, oldest first (see [Pagination](#pagination)) |
 | `GET` | `/v1/opt-outs/{id}` | Bearer | one opt-out of the account; `404` for an unknown id or another account's |
 | `DELETE` | `/v1/opt-outs/{id}` | Bearer | `204`; `404` for an unknown id or another account's |
+| `POST` | `/v1/messages` | Bearer | `201` with the message (`queued`, or `rejected` for an opted-out recipient) and `Location`; needs `Idempotency-Key` (see [Messages](#messages)) |
+| `GET` | `/v1/messages/{id}` | Bearer | one message of the account with its events; `404` for an unknown id or another account's |
 
 ## Authentication
 
@@ -50,8 +52,12 @@ and every route inherits them by registering through the route registry (`RouteR
   (`rateLimitPerSecond`). The mapping happens in exactly two places: the validator compiler for
   input (body, query and path parameters) and the serializer compiler for output (`src/http/validation.ts`, using `src/http/case.ts`). Handlers and schemas never
   see snake_case.
-- The renaming is deep: it walks nested objects and arrays. A future route with a free-form map
-  (metadata, push data) must exempt that map, or its keys would be renamed too.
+- The renaming is deep: it walks nested objects and arrays, **except inside a free-form map**: a
+  map whose keys are the client's data (a message's `metadata`, push `content.data`). Its schema is
+  wrapped in `freeFormMap(...)` (`src/http/free-form.ts`); the validator and the serializer find the
+  marked maps in the route's schema and leave their keys exactly as written, both ways, and a
+  validation pointer into one keeps the key's spelling (`/metadata/orderId`). A new free-form map
+  must be marked the same way.
 - A request property that is not snake_case (`rateLimit`) is refused as unknown instead of being
   read as the property it would rename to.
 
@@ -100,7 +106,8 @@ client receives, so any change to the resource, or to which items a page holds, 
 - A request whose `If-None-Match` holds the current tag (weak comparison; `*` matches anything) gets
   **304** with no body and the same `ETag`.
 - Only 200s are tagged; errors never carry an `ETag`.
-- Today: `GET /v1/opt-outs` and `GET /v1/opt-outs/{id}`.
+- The document lists `If-None-Match` as an optional header parameter of every conditional route.
+- Today: `GET /v1/opt-outs`, `GET /v1/opt-outs/{id}` and `GET /v1/messages/{id}`.
 
 ## Opt-outs
 
@@ -119,6 +126,50 @@ An opt-out is a recipient an account must no longer send to on one channel.
 - Another account's opt-out id is a **404**, the same as an id that does not exist, for `GET` and
   `DELETE` alike: ids reveal nothing across accounts.
 - `DELETE` answers **204** with no body; deleting again is a 404.
+
+## Messages
+
+- `POST /v1/messages` takes one message, its shape chosen by `channel`:
+
+  ```json
+  {
+    "channel": "sms",
+    "recipient": "+55 11 98765-4321",
+    "content": { "text": "Your code is 1234" },
+    "metadata": { "orderId": "A-1" },
+    "scheduled_at": "2026-12-08T09:30:00Z"
+  }
+  ```
+
+  `content` is `{subject, text, html?}` for `email`, `{text}` for `sms`, `{title, body, data?}` for
+  `push`. `metadata` and `scheduled_at` are optional. The recipient is normalised as for opt-outs.
+- The answer is **201** with `Location: /v1/messages/{id}` and the message: `id`, `status`,
+  `channel`, `recipient`, `content` (an SMS adds `encoding` and `segments`; `html` is `null` when
+  absent; push `data` is `{}`), `metadata`, `scheduled_at`, `attempts`, `created_at` and `events`
+  (each `type`, `at`, `attempt`, `provider`, `reason`, oldest first).
+- A recipient the account opted out on that channel is still a **201**, with `status: "rejected"`
+  and a last event whose `reason` is `opted_out`; it is never queued.
+- `GET /v1/messages/{id}` answers the same representation, as it is now, with a weak `ETag`.
+
+## Idempotency
+
+Every `POST /v1/messages` needs an `Idempotency-Key` header: any text of 1 to 255 characters the
+client chooses, such as a UUID per logical message ([ADR 0005](adr/0005-idempotency-stored-with-the-response.md)).
+
+| Case | Answer |
+| --- | --- |
+| No `Idempotency-Key` | **400** `idempotency_key_missing` |
+| An empty key, or one over 255 characters | **422** `invalid_idempotency_key` |
+| A key the account has not used | the submission runs; its response is stored with the key in the same transaction |
+| The same key again, with the same request | the **stored response, byte for byte**: same status, same `Location`, same body |
+| The same key with a different request | **422** `idempotency_key_reused` |
+| The same key while the first request is still running | **409** `idempotency_key_in_flight` with `Retry-After: 1` |
+
+- "The same request" is compared by fingerprint, after normalisation: the phone number written with
+  separators, or metadata keys in another order, are the same request.
+- Keys are per account: two accounts may use the same key.
+- A request refused before the transaction (validation, a domain rule) stores nothing, so the key
+  can be used again once the request is fixed.
 
 ## Errors: problem details
 
@@ -140,20 +191,24 @@ not-found handler:
 | Status | `code` | When |
 | --- | --- | --- |
 | 400 | `malformed_request` | the body is not valid JSON, or another client error Fastify raises |
+| 400 | `idempotency_key_missing` | a submission without `Idempotency-Key` |
 | 401 | `unauthenticated` | no valid API key (with `WWW-Authenticate: Bearer`) |
 | 404 | `not_found` | no route answers the path, or the resource does not exist |
 | 405 | `method_not_allowed` | the path exists with other methods (listed in `Allow`) |
 | 406 | `not_acceptable` | the client does not accept JSON |
+| 409 | `idempotency_key_in_flight` | another request with the same idempotency key is running (with `Retry-After: 1`) |
 | 413 | `payload_too_large` | the body is over Fastify's limit |
 | 415 | `unsupported_media_type` | the body is not `application/json` |
-| 422 | `validation_failed` or a domain code | the request does not match its schema, or breaks a domain rule |
+| 422 | `validation_failed` or a domain code | the request does not match its schema, or breaks a domain rule (such as `invalid_idempotency_key`) |
+| 422 | `idempotency_key_reused` | an idempotency key used again for a different request |
 | 500 | `internal_error` | anything unexpected; the body says nothing about the cause, the log has it |
 
 - `code` is stable and meant for clients to branch on; `title` and `detail` are for people and may
   change. `type` is `urn:message-gateway:problem:<code>`.
 - `errors[]` is present only when there are field errors (422).
 - Application errors (`ApplicationError` in `src/application/errors.ts`) carry a `code` that maps to a
-  status: `unauthenticated` → 401, `not_found` → 404.
+  status: `unauthenticated` → 401, `not_found` → 404, `idempotency_key_in_flight` → 409 (with
+  `Retry-After`), `idempotency_key_reused` → 422.
 
 Successes are 200, **201** when a request created the resource, **204** when there is no body
 (`DELETE`), and **304** for a conditional `GET` whose tag still matches.
@@ -172,7 +227,9 @@ Successes are 200, **201** when a request created the resource, **204** when the
   `z.toJSONSchema`, with property names renamed to snake_case. The document adds the problem schema
   (`#/components/schemas/Problem`), the `apiKey` Bearer security scheme, and the problem responses
   each operation may answer (406 and 500 everywhere, 401 behind authentication, 400/415/422 with a
-  body, plus the route's own).
+  body, plus the route's own). A 401 documents `WWW-Authenticate`, a 409 `Retry-After`.
+- Request headers are parameters `in: header`: those a route lists in `requestHeaders`
+  (`Idempotency-Key`, required, 1 to 255 characters) and `If-None-Match` on conditional routes.
 - `npm run lint:openapi` dumps the document (`scripts/openapi-dump.ts`) and lints it with Redocly's
   recommended rules; it is part of `npm run gate`.
 - Every HTTP integration test calls through `ConformantClient`
@@ -186,9 +243,14 @@ Successes are 200, **201** when a request created the resource, **204** when the
    body?, result?, statuses, headers?, isConditional?, problems?, handler })` in a module under
    `src/http/routes/`, called from `buildApp`. `params` and `query` are strict `z.strictObject`s and are
    documented as OpenAPI parameters; leave `result` out for a route that answers no body (204);
-   `headers` documents the response headers; `isConditional` adds the `ETag` and the 304.
+   `headers` documents the response headers, `requestHeaders` the request headers it reads;
+   `isConditional` adds the `ETag`, `If-None-Match` and the 304. A free-form map in a schema is
+   wrapped in `freeFormMap`.
 3. The handler receives the validated camelCase `body`, `params` and `query`, and returns
    `{ status, body, headers? }` with a status listed in `statuses` (`body: undefined` without a
    `result`). A list uses `paginationQuery`, `pageSchema` and `nextPageLink` from `pagination.ts`.
 4. Throw a `DomainError` or an `ApplicationError` for refusals; never build an error response by hand.
+   A route that must send bytes prepared elsewhere (the stored response of an idempotent submission)
+   documents itself with `routes.describe`, registers with `app.route` and the same zod body schema,
+   and serializes with `serializerFor(resultSchema)` so its bytes are what the serializer would write.
 5. Test it in `test/integration/http/` through the conformance client, and list it in the README.

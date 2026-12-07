@@ -3,7 +3,7 @@ import type { FastifyInstance, FastifyRequest, FastifySchema } from 'fastify';
 import { z } from 'zod';
 import { camelToSnake } from './case.js';
 import { conditionalResponses, type Digest } from './etag.js';
-import { API_PREFIX, BEARER_SCHEME, HttpStatus, MediaType } from './http-constants.js';
+import { API_PREFIX, BEARER_SCHEME, HttpStatus, IN_FLIGHT_RETRY_AFTER_SECONDS, MediaType } from './http-constants.js';
 import { problemSchema } from './problem.js';
 
 /** The methods a route may answer. */
@@ -34,6 +34,7 @@ const TAGS = {
   health: 'Liveness and readiness, for orchestrators and load balancers.',
   account: 'The account the API key belongs to.',
   'opt-outs': 'Recipients an account must no longer send to, per channel.',
+  messages: 'Messages submitted for delivery, and where each one is in it.',
   meta: 'About the API itself.',
 } as const;
 
@@ -49,6 +50,21 @@ const PROBLEMS_OF_A_BODY: readonly number[] = [
   HttpStatus.unsupportedMediaType,
   HttpStatus.unprocessableContent,
 ];
+
+/** A request header a route reads, as the OpenAPI document lists it. */
+interface RequestHeader {
+  description: string;
+  /** Whether a request without it is refused. */
+  required: boolean;
+  /** The JSON Schema of its value; a string when left out. */
+  schema?: JsonObject;
+}
+
+/** The headers of the problem statuses that carry one, each with its description. */
+const PROBLEM_HEADERS: Readonly<Partial<Record<number, Readonly<Record<string, string>>>>> = {
+  [HttpStatus.unauthorized]: { 'WWW-Authenticate': `Always \`${BEARER_SCHEME}\`.` },
+  [HttpStatus.conflict]: { 'Retry-After': `Seconds to wait before retrying; always \`${IN_FLIGHT_RETRY_AFTER_SECONDS}\`.` },
+};
 
 /** What the OpenAPI document says about a route. */
 export interface RouteDocumentation {
@@ -72,6 +88,8 @@ export interface RouteDocumentation {
   statuses: Readonly<Partial<Record<number, string>>>;
   /** The headers a success response may carry, each with its description, such as `Link` on a page. */
   headers?: Readonly<Record<string, string>>;
+  /** The request headers the route reads, by name, such as `Idempotency-Key`; `If-None-Match` is added for a conditional route. */
+  requestHeaders?: Readonly<Record<string, RequestHeader>>;
   /**
    * Whether a 200 carries a weak `ETag` and the route answers 304 to an `If-None-Match` that holds it.
    *
@@ -245,22 +263,55 @@ function wireSchema(
   return snakeCaseProperties(jsonSchema) as JsonObject;
 }
 
+/** The OpenAPI headers object of a map of header names to descriptions, every value a string. */
+function headersObject(headers: Readonly<Record<string, string>>): JsonObject {
+  return Object.fromEntries(Object.entries(headers).map(([
+    name,
+    description,
+  ]) => [
+    name,
+    {
+      description,
+      schema: { type: 'string' },
+    },
+  ]));
+}
+
 /** The response of a problem status, pointing at the shared problem schema. */
 function problemResponse(status: number): JsonObject {
+  const headers = PROBLEM_HEADERS[status];
+
   return {
     description: STATUS_CODES[status] ?? 'Error',
-    ...(status === HttpStatus.unauthorized
+    ...(headers === undefined ? {} : { headers: headersObject(headers) }),
+    content: { [MediaType.problem]: { schema: { $ref: PROBLEM_REFERENCE } } },
+  };
+}
+
+/** The header parameters of a route: those it lists, and `If-None-Match` when it is conditional. */
+function headerParameters(route: RouteDocumentation): JsonObject[] {
+  const requestHeaders: Record<string, RequestHeader> = {
+    ...route.requestHeaders,
+    ...(route.isConditional === true
       ? {
-          headers: {
-            'WWW-Authenticate': {
-              description: `Always \`${BEARER_SCHEME}\`.`,
-              schema: { type: 'string' },
-            },
+          'If-None-Match': {
+            description: 'The `ETag` of a representation the client holds; a 304 with no body answers when it is still current.',
+            required: false,
           },
         }
       : {}),
-    content: { [MediaType.problem]: { schema: { $ref: PROBLEM_REFERENCE } } },
   };
+
+  return Object.entries(requestHeaders).map(([
+    name,
+    header,
+  ]) => ({
+    name,
+    in: 'header',
+    required: header.required,
+    description: header.description,
+    schema: header.schema ?? { type: 'string' },
+  }));
 }
 
 /**
@@ -395,6 +446,7 @@ export class RouteRegistry {
         route.query,
         'query',
       ),
+      ...headerParameters(route),
     ];
 
     return parameters.length === 0 ? {} : { parameters };
@@ -413,19 +465,10 @@ export class RouteRegistry {
 
     const responses: Record<string, JsonObject> = {};
 
-    const headers = Object.fromEntries(Object.entries({
+    const headers = headersObject({
       ...route.headers,
       ...(route.isConditional === true ? { ETag: 'The weak entity tag of the body, to send back as `If-None-Match`.' } : {}),
-    }).map(([
-      name,
-      description,
-    ]) => [
-      name,
-      {
-        description,
-        schema: { type: 'string' },
-      },
-    ]));
+    });
 
     const { result } = route;
 
