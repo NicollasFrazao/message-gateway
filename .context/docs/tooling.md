@@ -18,12 +18,14 @@ scaffoldVersion: "2.0.0"
 | `typecheck` | `tsc --noEmit` | type errors, strict mode, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes` |
 | `check:architecture` | `depcruise src test` | layer violations, cycles, orphans, unresolvable imports |
 | `check:unused` | `knip` | unused files, exports, types and dependencies |
+| `lint:openapi` | `tsx scripts/openapi-dump.ts tmp/openapi.json`, then `redocly lint` (recommended rules, `redocly.yaml`, telemetry off) | an OpenAPI document that is not valid 3.1, or breaks Redocly's recommended rules |
 | `test` / `test:coverage` | Vitest, all projects (with the 80% gate) | behaviour |
 | `test:unit`, `test:integration`, `test:tooling` | one Vitest project | — |
 | `audit` | `npm audit --omit=dev --audit-level=high` | known vulnerabilities in the production dependencies |
 | `check:context` / `export:context` | `scripts/check-context-surfaces.mjs` | agent surfaces drifting from `.context/docs/README.md`; a template placeholder or fill note left under `.context/` |
 | `gate` | every check above, in the CI order, stopping at the first failure | — |
 | `migrate`, `start:api`, `start:worker` | `tsx` on `src/migrate.ts`, `src/api.ts`, `src/worker.ts` | — |
+| `account:create` | `tsx src/create-account.ts --name <name>` | — |
 
 ## ESLint (`eslint.config.js`)
 
@@ -54,6 +56,7 @@ scaffoldVersion: "2.0.0"
 
 One job per check: `lint`, `typecheck`, `architecture`, `unused`, `test` (with coverage, against a
 `postgres:16-alpine` service), `audit` (`npm audit --omit=dev --audit-level=high`), `context`, and
-`commitlint` (pull requests only, every commit of the PR). CodeQL runs in its own workflow
+`commitlint` (pull requests only, every commit of the PR). `lint:openapi` runs in `npm run gate` but
+has no CI job yet ([tech-debt.md](tech-debt.md), TD-08). CodeQL runs in its own workflow
 (`codeql.yml`), the board sync and the delivery agent in `pipeline.yml`, and Dependabot opens weekly
 updates for npm (grouped), GitHub Actions and the docker compose image.

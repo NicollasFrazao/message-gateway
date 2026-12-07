@@ -3,6 +3,7 @@ import { z } from 'zod';
 const DEFAULT_DATABASE_URL = 'postgres://gateway:gateway@localhost:5432/gateway';
 const DEFAULT_PORT = 3000;
 const MAX_PORT = 65_535;
+const DEFAULT_API_KEY_CACHE_TTL_SECONDS = 30;
 
 /** The log levels Fastify's logger (pino) accepts, from the most to the least verbose. */
 const LOG_LEVELS = [
@@ -31,6 +32,10 @@ const schema = z.object({
     unsetWhenEmpty,
     z.enum(LOG_LEVELS).default('info'),
   ),
+  API_KEY_CACHE_TTL_SECONDS: z.preprocess(
+    unsetWhenEmpty,
+    z.coerce.number().int().min(0).default(DEFAULT_API_KEY_CACHE_TTL_SECONDS),
+  ),
 });
 
 /** A level the logger accepts. */
@@ -41,6 +46,8 @@ export interface Config {
   databaseUrl: string;
   port: number;
   logLevel: LogLevel;
+  /** How long an API key lookup, found or not, is reused; 0 turns the cache off. */
+  apiKeyCacheTtlSeconds: number;
 }
 
 /**
@@ -65,5 +72,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     databaseUrl: parsed.data.DATABASE_URL,
     port: parsed.data.PORT,
     logLevel: parsed.data.LOG_LEVEL,
+    apiKeyCacheTtlSeconds: parsed.data.API_KEY_CACHE_TTL_SECONDS,
   };
 }

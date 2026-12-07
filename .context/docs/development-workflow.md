@@ -20,12 +20,14 @@ Requirements: Node.js 22 and Docker.
 npm ci                         # also installs the git hooks (husky, via "prepare")
 docker compose up -d --wait    # PostgreSQL 16 on localhost:5432 (user/password/db: gateway)
 npm run migrate                # applies migrations/ to the development database
-npm run start:api              # http://localhost:3000/health
+npm run account:create -- --name "Acme"   # prints an API key, once
+npm run start:api              # http://localhost:3000/health/ready
 npm run start:worker           # the worker process, in another terminal
 ```
 
 Configuration comes from the environment, read once by `loadConfig` (`src/config.ts`):
-`DATABASE_URL`, `PORT`, `LOG_LEVEL`. An invalid value fails at startup, naming the variable.
+`DATABASE_URL`, `PORT`, `LOG_LEVEL`, `API_KEY_CACHE_TTL_SECONDS`. An invalid value fails at startup,
+naming the variable.
 
 ## Day to day
 
@@ -40,6 +42,7 @@ Configuration comes from the environment, read once by `loadConfig` (`src/config
 | Fix what ESLint can fix | `npx eslint . --fix` |
 | Layer rules | `npm run check:architecture` |
 | Unused files, exports, dependencies | `npm run check:unused` |
+| Lint the OpenAPI document | `npm run lint:openapi` |
 | Regenerate the agent surfaces | `npm run export:context` |
 
 Before committing, the full gate in [development-conventions.md](development-conventions.md#quality-gate).
@@ -57,8 +60,10 @@ Before committing, the full gate in [development-conventions.md](development-con
 1. Domain rules first, with unit tests in `test/unit/`.
 2. A use case in `src/application/`, with the ports it needs.
 3. The adapter in `src/infrastructure/`, wired in `src/api.ts` (or `src/worker.ts`).
-4. The route in `src/http/` with a zod schema; it receives the use case, never the pool.
-5. Integration tests through `app.inject`, then the endpoint in the README.
+4. The route in `src/http/routes/`, registered with `routes.add` and strict camelCase zod schemas
+   ([api-conventions.md](api-conventions.md#adding-a-route)); it receives the use case, never the pool.
+5. Integration tests through the `ConformantClient`, `npm run lint:openapi`, then the endpoint in
+   the README.
 
 ## Recipe: a pull request
 

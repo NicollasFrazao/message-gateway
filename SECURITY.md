@@ -20,7 +20,7 @@ Only the latest commit on `master` is supported.
 
 ## Scope
 
-Providers are simulated and client authentication is not built yet (see
-`.context/docs/tech-debt.md`); reports that amount to "anyone can call the API" are known.
-Everything that breaks the documented guarantees — idempotent submission, delivery through the
-outbox, opt-out, rate limits, webhook signatures — is in scope.
+Providers are simulated (see `.context/docs/tech-debt.md`). Everything that breaks the documented
+guarantees — API key authentication and account isolation, idempotent submission, delivery through
+the outbox, opt-out, rate limits, webhook signatures — is in scope. The revocation lag of the API key
+cache (`.context/docs/security.md`) is documented behaviour, not a vulnerability.

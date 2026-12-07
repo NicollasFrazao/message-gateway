@@ -1,0 +1,4 @@
+# `npm run lint:openapi` lints the document the API serves with Redocly's
+# recommended rules. The document is kept free of warnings as well as errors.
+extends:
+  - recommended

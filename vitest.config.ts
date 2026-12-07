@@ -13,6 +13,7 @@ export default defineConfig({
         'src/api.ts',
         'src/worker.ts',
         'src/migrate.ts',
+        'src/create-account.ts',
       ],
       reporter: [
         'text',

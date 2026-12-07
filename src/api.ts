@@ -1,15 +1,38 @@
 // Composition root of the API process: reads the configuration, opens the
-// pool, builds the HTTP app and listens. The HTTP layer reaches the
-// infrastructure only through what this file hands it.
+// pool, wires the repositories, the authenticator and the probes into the
+// HTTP app, and listens. The HTTP layer reaches the infrastructure only
+// through what this file hands it.
+import { Authenticator } from './application/authenticate.js';
+import { getAccount } from './application/get-account.js';
 import { loadConfig } from './config.js';
 import { buildApp } from './http/app.js';
+import { cryptoKeyGenerator, uuidIdGenerator } from './infrastructure/crypto-key-generator.js';
 import { createPool, pingDatabase } from './infrastructure/database.js';
+import { PostgresAccountRepository } from './infrastructure/postgres-account-repository.js';
+import { PostgresApiKeyRepository } from './infrastructure/postgres-api-key-repository.js';
+import { systemClock } from './infrastructure/system-clock.js';
+
+const MS_PER_SECOND = 1000;
 
 const config = loadConfig();
 const pool = createPool(config.databaseUrl);
+const accounts = new PostgresAccountRepository(pool);
+
+const authenticator = new Authenticator({
+  apiKeys: new PostgresApiKeyRepository(pool),
+  keys: cryptoKeyGenerator,
+  clock: systemClock,
+  cacheTtlMs: config.apiKeyCacheTtlSeconds * MS_PER_SECOND,
+});
 
 const app = buildApp({
-  probeDatabase: () => pingDatabase(pool),
+  authenticator,
+  getAccount: (accountId) => getAccount(
+    accounts,
+    accountId,
+  ),
+  probes: { database: () => pingDatabase(pool) },
+  requestIds: uuidIdGenerator,
   logger: { level: config.logLevel },
 });
 

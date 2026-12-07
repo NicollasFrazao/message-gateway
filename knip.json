@@ -1,12 +1,14 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema.json",
   "entry": [
-    "scripts/*.mjs"
+    "scripts/*.mjs",
+    "scripts/*.ts"
   ],
   "project": [
     "src/**/*.ts",
     "test/**/*.ts",
     "eslint-rules/**/*.mjs",
-    "scripts/**/*.mjs"
+    "scripts/**/*.mjs",
+    "scripts/**/*.ts"
   ]
 }

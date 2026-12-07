@@ -31,6 +31,7 @@ Two more readings, each with the moment it applies:
 | --- | --- |
 | [Project overview](/.context/docs/project-overview.md) | What the service does, for whom, what it deliberately does not do, and the delivery phases |
 | [Architecture](/.context/docs/architecture.md) | Layers and their import rules, composition roots, configuration, database |
+| [API conventions](/.context/docs/api-conventions.md) | The HTTP contract of every route: auth, snake_case, validation, problem details, request id, OpenAPI |
 | [Development conventions](/.context/docs/development-conventions.md) | **Normative.** Quality gate, code rules, commits, branches, PRs, language |
 | [Development workflow](/.context/docs/development-workflow.md) | Setup, day-to-day commands, recipes (new migration, new route) |
 | [Testing strategy](/.context/docs/testing-strategy.md) | Test layers, the integration database, coverage |
@@ -50,15 +51,17 @@ Playbooks tailored to this repository, for agents that support them:
 
 ## Repository map
 
-- `src/config.ts` — the only module that reads the environment (`DATABASE_URL`, `PORT`, `LOG_LEVEL`), validated with zod
+- `src/config.ts` — the only module that reads the environment (`DATABASE_URL`, `PORT`, `LOG_LEVEL`, `API_KEY_CACHE_TTL_SECONDS`), validated with zod
 - `src/api.ts` — composition root of the API process: config, pool, HTTP app, listen
 - `src/worker.ts` — composition root of the worker process (drains the outbox in a later phase)
 - `src/migrate.ts` — entry point of `npm run migrate`
-- `src/http/` — Fastify app and routes (`GET /health` today)
-- `src/infrastructure/` — `pg` pool, database probe, migration runner
-- `src/domain/`, `src/application/` — the message model and the use cases, from the next phases on
+- `src/create-account.ts` — entry point of `npm run account:create -- --name <name>`
+- `src/http/` — Fastify app, the API conventions (problem details, request id, case mapping, zod validation, auth, OpenAPI) and the routes
+- `src/infrastructure/` — `pg` pool, database probe, migration runner, PostgreSQL repositories, `node:crypto` adapters
+- `src/domain/` — the message model, accounts and the delivery rules
+- `src/application/` — the ports and the use cases (create an account, authenticate, read an account)
 - `migrations/` — `NNN_description.sql`, applied in name order and recorded in `schema_migrations`
-- `test/unit/`, `test/integration/` — Vitest; integration runs against a real PostgreSQL
+- `test/unit/`, `test/integration/` — Vitest; integration runs against a real PostgreSQL; `test/contract/` holds the suites both run against each repository
 - `eslint-rules/` — local readability rules, with RuleTester tests
-- `scripts/` — `check-context-surfaces.mjs` (export and check of the agent surfaces and template gaps)
+- `scripts/` — `check-context-surfaces.mjs` (export and check of the agent surfaces and template gaps), `openapi-dump.ts` (the document `lint:openapi` lints)
 - `.github/` — CI, CodeQL, Dependabot, PR and issue templates, CODEOWNERS

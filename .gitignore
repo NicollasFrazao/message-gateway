@@ -1,5 +1,7 @@
 node_modules/
 coverage/
+# Written by `npm run lint:openapi`.
+tmp/
 *.log
 .env
 

@@ -15,10 +15,13 @@ goes here.
 
 | Id | Gap | Why it is open | What closes it |
 | --- | --- | --- | --- |
-| TD-01 | No client authentication | Not part of the foundation; the delivery guarantees come first | An API key per account, checked by a Fastify hook |
+| ~~TD-01~~ | ~~No client authentication~~ | Closed by #29: an API key per account, checked by an `onRequest` hook on `/v1/` | — |
 | TD-02 | Providers are simulated | Accepted in ADR 0003 | A real adapter behind the same provider port |
 | TD-03 | The queue is a PostgreSQL table | Accepted in ADR 0002 | A broker fed by the outbox, if throughput ever needs it |
 | TD-04 | Runs from source with `tsx`, no build or image | Out of scope for a portfolio service | `tsc` build to `dist/` and a container image |
 | TD-05 | The worker only checks the database; it drains nothing yet | The outbox arrives in a later phase (umbrella issue #1) | The outbox phase wires the drain loop into `src/worker.ts` |
 | TD-06 | The worker logs with `console`, not with the API's structured logger | One logger dependency (Fastify's) for now | A shared logger once the worker has real work |
 | TD-07 | Dependabot ignores TypeScript majors | typescript-eslint does not support TypeScript 7 yet | Remove the `typescript` ignore rule in `.github/dependabot.yml` once typescript-eslint supports 7.x |
+| TD-08 | `lint:openapi` runs in `npm run gate` but is not a CI job yet | The change that added it (#29) was made by the delivery agent, which may not edit `.github/workflows/` | A maintainer adds an `openapi` job running `npm run lint:openapi` to `ci.yml` and makes it a required check |
+| TD-09 | `account:create` writes the account and its first key in two statements, not one transaction | The repository ports have no unit of work yet; a failure between them leaves an account without a key, which is harmless and visible | A transaction port, when the submission path needs one for the outbox |
+| TD-10 | API keys can be revoked only in SQL (`UPDATE api_keys SET revoked_at = now() WHERE id = ...`) | No key-management route is in the plan yet | A key-management route or script |

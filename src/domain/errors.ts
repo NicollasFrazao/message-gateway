@@ -4,7 +4,8 @@ type DomainErrorCode =
   | 'invalid_content'
   | 'invalid_message'
   | 'invalid_route_plan'
-  | 'illegal_transition';
+  | 'illegal_transition'
+  | 'invalid_account';
 
 /**
  * Base class of every error the domain throws, so a caller can tell a broken rule from a bug.
@@ -86,5 +87,15 @@ export class IllegalTransitionError extends DomainError {
 
     this.from = from;
     this.to = to;
+  }
+}
+
+/** An account whose id, name or rate limit breaks its rules. */
+export class InvalidAccountError extends DomainError {
+  constructor(message: string) {
+    super(
+      'invalid_account',
+      message,
+    );
   }
 }

@@ -36,7 +36,9 @@ Node.js 22, TypeScript 5.9 (strict), Fastify 5, zod 4, `pg` 8 (no ORM), PostgreS
 
 ## Interfaces
 
-HTTP only. Today: `GET /health`, which answers 200 when the database answers and 503 otherwise.
+HTTP only, following [api-conventions.md](api-conventions.md). Today: `GET /health/live`,
+`GET /health/ready`, `GET /v1/openapi.json` and `GET /v1/account`, authenticated with an API key per
+account created by `npm run account:create`.
 The message endpoints arrive with their phases; each one is documented in the repository `README.md`
 when it lands.
 

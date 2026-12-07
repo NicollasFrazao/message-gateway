@@ -17,8 +17,9 @@ projects and the integration database.
 ## Unit tests (`test/unit/`)
 
 No database, no network. Configuration: call `loadConfig` with a literal environment object, never
-`process.env`. HTTP: `buildApp({ probeDatabase })` with a probe that resolves or rejects, then
-`app.inject`; close every app after the test.
+`process.env`. HTTP: `testApp({ probes?, authenticate? })` from `test/support/http.ts`, then
+`app.inject`; it closes every app after the test. Use cases: the in-memory repositories and the fakes
+in `test/support/`. HTTP integration tests go through `ConformantClient`, never `app.inject` directly.
 
 ## Integration tests (`test/integration/`)
 
