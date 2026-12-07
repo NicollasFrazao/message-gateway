@@ -2,8 +2,10 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, describe, it } from 'vitest';
 import { PostgresAccountRepository } from '../../src/infrastructure/postgres-account-repository.js';
 import { PostgresApiKeyRepository } from '../../src/infrastructure/postgres-api-key-repository.js';
+import { PostgresOptOutRepository } from '../../src/infrastructure/postgres-opt-out-repository.js';
 import { accountRepositoryContract } from '../contract/account-repository.contract.js';
 import { apiKeyRepositoryContract } from '../contract/api-key-repository.contract.js';
+import { optOutRepositoryContract } from '../contract/opt-out-repository.contract.js';
 import { testPool } from './helpers.js';
 
 const pool = testPool();
@@ -12,7 +14,7 @@ afterAll(async () => {
   await pool.end();
 });
 
-/** A row in `accounts` for keys to belong to, inserted with raw SQL so the test depends on no adapter. */
+/** A row in `accounts` for keys and opt-outs to belong to, inserted with raw SQL so the test depends on no adapter. */
 async function existingAccount(): Promise<string> {
   const id = `acct-${randomUUID()}`;
 
@@ -34,6 +36,15 @@ describe('ApiKeyRepository in PostgreSQL', () => {
   it.each(apiKeyRepositoryContract)('$name', async ({ check }) => {
     await check({
       keys: new PostgresApiKeyRepository(pool),
+      existingAccount,
+    });
+  });
+});
+
+describe('OptOutRepository in PostgreSQL', () => {
+  it.each(optOutRepositoryContract)('$name', async ({ check }) => {
+    await check({
+      optOuts: new PostgresOptOutRepository(pool),
       existingAccount,
     });
   });

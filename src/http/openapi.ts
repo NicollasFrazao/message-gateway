@@ -2,6 +2,7 @@ import { STATUS_CODES } from 'node:http';
 import type { FastifyInstance, FastifyRequest, FastifySchema } from 'fastify';
 import { z } from 'zod';
 import { camelToSnake } from './case.js';
+import { conditionalResponses, type Digest } from './etag.js';
 import { API_PREFIX, BEARER_SCHEME, HttpStatus, MediaType } from './http-constants.js';
 import { problemSchema } from './problem.js';
 
@@ -32,6 +33,7 @@ const DOCUMENT_INFO = {
 const TAGS = {
   health: 'Liveness and readiness, for orchestrators and load balancers.',
   account: 'The account the API key belongs to.',
+  'opt-outs': 'Recipients an account must no longer send to, per channel.',
   meta: 'About the API itself.',
 } as const;
 
@@ -58,30 +60,92 @@ export interface RouteDocumentation {
   tag: keyof typeof TAGS;
   /** A route under `/v1/` that needs no API key, such as the document itself. */
   isPublic?: boolean;
+  /** The path parameters, in camelCase as the handler reads them; strict. */
+  params?: z.ZodObject;
+  /** The query parameters, in camelCase as the handler reads them; strict. */
+  query?: z.ZodObject;
   /** The request body, in camelCase as the handler reads it; strict. */
   body?: z.ZodType;
-  /** The body of every success status, in camelCase as the handler returns it. */
-  result: z.ZodType;
+  /** The body of every success status, in camelCase as the handler returns it; none when left out, as for a 204. */
+  result?: z.ZodType;
   /** Each success status, with its description. */
   statuses: Readonly<Partial<Record<number, string>>>;
+  /** The headers a success response may carry, each with its description, such as `Link` on a page. */
+  headers?: Readonly<Record<string, string>>;
+  /**
+   * Whether a 200 carries a weak `ETag` and the route answers 304 to an `If-None-Match` that holds it.
+   *
+   * @see {@link conditionalResponses}
+   */
+  isConditional?: boolean;
   /** The problem statuses particular to this route, beyond those every route or every body may answer. */
   problems?: readonly number[];
 }
 
-/** What a handler answers: a status listed in its route's `statuses`, and the body. */
+/** What a handler answers: a status listed in its route's `statuses`, the body, and any headers. */
 interface RouteResult<Result extends z.ZodType> {
   status: number;
+  /** `undefined` for a route without a `result`. */
   body: z.input<Result>;
+  headers?: Readonly<Record<string, string>>;
 }
 
-/** A route: its documentation and its handler, which receives the validated body in camelCase. */
-export interface RouteSpec<Body extends z.ZodType, Result extends z.ZodType> extends RouteDocumentation {
+/** What a handler receives: the request, and its validated parts in camelCase. */
+interface RouteInput<Body extends z.ZodType, Params extends z.ZodType, Query extends z.ZodType> {
+  request: FastifyRequest;
+  body: z.output<Body>;
+  params: z.output<Params>;
+  query: z.output<Query>;
+}
+
+/** A route: its documentation and its handler, which receives the validated input in camelCase. */
+export interface RouteSpec<
+  Body extends z.ZodType,
+  Result extends z.ZodType,
+  Params extends z.ZodObject = z.ZodObject,
+  Query extends z.ZodObject = z.ZodObject,
+> extends RouteDocumentation {
+  params?: Params;
+  query?: Query;
   body?: Body;
-  result: Result;
-  handler: (input: {
-    request: FastifyRequest;
-    body: z.output<Body>;
-  }) => Promise<RouteResult<Result>>;
+  result?: Result;
+  handler: (input: RouteInput<Body, Params, Query>) => Promise<RouteResult<Result>>;
+}
+
+/** The OpenAPI parameters an object schema lists, `in` the path or the query, with their names in snake_case. */
+function parametersOf(
+  schema: z.ZodObject | undefined,
+  location: 'path' | 'query',
+): JsonObject[] {
+  if (schema === undefined) {
+    return [];
+  }
+
+  const jsonSchema = wireSchema(
+    schema,
+    'input',
+  );
+
+  const properties = isJsonObject(jsonSchema.properties) ? jsonSchema.properties : {};
+  const required = new Set(Array.isArray(jsonSchema.required) ? jsonSchema.required : []);
+
+  return Object.entries(properties).map(([
+    name,
+    property,
+  ]) => {
+    const {
+      description,
+      ...propertySchema
+    } = isJsonObject(property) ? property : {};
+
+    return {
+      name,
+      in: location,
+      required: location === 'path' || required.has(name),
+      ...(typeof description === 'string' ? { description } : {}),
+      schema: propertySchema,
+    };
+  });
 }
 
 /** `/v1/messages/:id` as OpenAPI writes it: `/v1/messages/{id}`. */
@@ -206,35 +270,53 @@ function problemResponse(status: number): JsonObject {
 export class RouteRegistry {
   readonly #routes: RouteDocumentation[] = [];
 
+  readonly #digest: Digest;
+
+  /** @param digest - The hash the `ETag` of a conditional route is made from. */
+  constructor(digest: Digest) {
+    this.#digest = digest;
+  }
+
   /** Registers a route with Fastify and documents it. */
-  add<Body extends z.ZodType, Result extends z.ZodType>(
+  add<Body extends z.ZodType, Result extends z.ZodType, Params extends z.ZodObject, Query extends z.ZodObject>(
     app: FastifyInstance,
-    spec: RouteSpec<Body, Result>,
+    spec: RouteSpec<Body, Result, Params, Query>,
   ): void {
     this.describe(spec);
 
+    const { result } = spec;
+
     const schema: FastifySchema = {
+      ...(spec.params === undefined ? {} : { params: spec.params }),
+      ...(spec.query === undefined ? {} : { querystring: spec.query }),
       ...(spec.body === undefined ? {} : { body: spec.body }),
-      response: Object.fromEntries(Object.keys(spec.statuses).map((status) => [
-        status,
-        spec.result,
-      ])),
+      ...(result === undefined
+        ? {}
+        : {
+            response: Object.fromEntries(Object.keys(spec.statuses).map((status) => [
+              status,
+              result,
+            ])),
+          }),
     };
 
     app.route({
       method: spec.method,
       url: spec.url,
       schema,
+      ...(spec.isConditional === true ? { onSend: conditionalResponses(this.#digest) } : {}),
       handler: async (
         request,
         reply,
       ) => {
-        const result = await spec.handler({
+        const answer = await spec.handler({
           request,
           body: request.body as z.output<Body>,
+          params: request.params as z.output<Params>,
+          query: request.query as z.output<Query>,
         });
 
-        return reply.code(result.status).send(result.body);
+        return reply.code(answer.status).headers(answer.headers ?? {}).send(answer.body);
       },
     });
   }
@@ -303,6 +385,21 @@ export class RouteRegistry {
     };
   }
 
+  #parameters(route: RouteDocumentation): JsonObject {
+    const parameters = [
+      ...parametersOf(
+        route.params,
+        'path',
+      ),
+      ...parametersOf(
+        route.query,
+        'query',
+      ),
+    ];
+
+    return parameters.length === 0 ? {} : { parameters };
+  }
+
   #operation(route: RouteDocumentation): JsonObject {
     const isAuthenticated = route.url.startsWith(API_PREFIX) && route.isPublic !== true;
 
@@ -310,10 +407,27 @@ export class RouteRegistry {
       ...PROBLEMS_OF_EVERY_ROUTE,
       ...(isAuthenticated ? [HttpStatus.unauthorized] : []),
       ...(route.body === undefined ? [] : PROBLEMS_OF_A_BODY),
+      ...(route.query === undefined ? [] : [HttpStatus.unprocessableContent]),
       ...route.problems ?? [],
     ]);
 
     const responses: Record<string, JsonObject> = {};
+
+    const headers = Object.fromEntries(Object.entries({
+      ...route.headers,
+      ...(route.isConditional === true ? { ETag: 'The weak entity tag of the body, to send back as `If-None-Match`.' } : {}),
+    }).map(([
+      name,
+      description,
+    ]) => [
+      name,
+      {
+        description,
+        schema: { type: 'string' },
+      },
+    ]));
+
+    const { result } = route;
 
     for (const [
       status,
@@ -321,14 +435,26 @@ export class RouteRegistry {
     ] of Object.entries(route.statuses)) {
       responses[status] = {
         description,
-        content: {
-          [MediaType.json]: {
-            schema: wireSchema(
-              route.result,
-              'output',
-            ),
-          },
-        },
+        ...(Object.keys(headers).length === 0 ? {} : { headers }),
+        ...(result === undefined
+          ? {}
+          : {
+              content: {
+                [MediaType.json]: {
+                  schema: wireSchema(
+                    result,
+                    'output',
+                  ),
+                },
+              },
+            }),
+      };
+    }
+
+    if (route.isConditional === true) {
+      responses[String(HttpStatus.notModified)] = {
+        description: 'The representation the `If-None-Match` names is still current; no body.',
+        headers: { ETag: headers.ETag },
       };
     }
 
@@ -344,6 +470,7 @@ export class RouteRegistry {
       summary: route.summary,
       tags: [route.tag],
       security: isAuthenticated ? [{ [SECURITY_SCHEME]: [] }] : [],
+      ...this.#parameters(route),
       ...(route.body === undefined
         ? {}
         : {

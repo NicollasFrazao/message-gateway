@@ -5,7 +5,8 @@ type DomainErrorCode =
   | 'invalid_message'
   | 'invalid_route_plan'
   | 'illegal_transition'
-  | 'invalid_account';
+  | 'invalid_account'
+  | 'invalid_opt_out';
 
 /**
  * Base class of every error the domain throws, so a caller can tell a broken rule from a bug.
@@ -95,6 +96,16 @@ export class InvalidAccountError extends DomainError {
   constructor(message: string) {
     super(
       'invalid_account',
+      message,
+    );
+  }
+}
+
+/** An opt-out whose id or account id breaks its rules. */
+export class InvalidOptOutError extends DomainError {
+  constructor(message: string) {
+    super(
+      'invalid_opt_out',
       message,
     );
   }

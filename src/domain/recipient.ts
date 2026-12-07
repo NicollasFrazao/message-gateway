@@ -1,3 +1,4 @@
+import type { Channel } from './channel.js';
 import { InvalidRecipientError } from './errors.js';
 
 /** The longest e-mail address a mail server must accept (RFC 5321, a forward path less its brackets). */
@@ -127,3 +128,22 @@ export class DeviceToken {
 
 /** The address of a message on its channel. */
 export type Recipient = EmailAddress | PhoneNumber | DeviceToken;
+
+/**
+ * Parses and normalises a recipient for its channel: an e-mail address, a phone number or a device token.
+ *
+ * @throws {@link InvalidRecipientError} when it does not parse for the channel.
+ */
+export function parseRecipient(
+  channel: Channel,
+  input: string,
+): Recipient {
+  switch (channel) {
+    case 'email':
+      return EmailAddress.parse(input);
+    case 'sms':
+      return PhoneNumber.parse(input);
+    case 'push':
+      return DeviceToken.parse(input);
+  }
+}

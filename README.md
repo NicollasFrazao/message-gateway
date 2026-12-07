@@ -50,6 +50,10 @@ process with the variable's name.
 | `GET` | `/health/ready` | none | `200` when every dependency answers, `503` otherwise |
 | `GET` | `/v1/openapi.json` | none | the OpenAPI 3.1 document of the API |
 | `GET` | `/v1/account` | Bearer | the account of the key: `id`, `name`, `rate_limit_per_second`, `burst` |
+| `POST` | `/v1/opt-outs` | Bearer | opts a recipient out of a channel: `201`, or `200` with the existing opt-out |
+| `GET` | `/v1/opt-outs` | Bearer | the account's opt-outs, paginated (`limit`, `cursor`, `channel`), with `ETag` |
+| `GET` | `/v1/opt-outs/{id}` | Bearer | one opt-out, with `ETag`; `404` for another account's |
+| `DELETE` | `/v1/opt-outs/{id}` | Bearer | `204`, then `404` |
 
 `GET /health` was replaced by `/health/live` and `/health/ready`. Errors are
 `application/problem+json` with a stable `code` and the `request_id`; bodies are snake_case JSON. The

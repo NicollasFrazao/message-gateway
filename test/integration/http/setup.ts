@@ -3,11 +3,14 @@ import type pg from 'pg';
 import { Authenticator } from '../../../src/application/authenticate.js';
 import { createAccount, type CreatedAccount } from '../../../src/application/create-account.js';
 import { getAccount } from '../../../src/application/get-account.js';
+import { optOutUseCases } from '../../../src/application/opt-outs.js';
+import type { Clock } from '../../../src/application/ports.js';
 import { buildApp } from '../../../src/http/app.js';
 import { cryptoKeyGenerator, uuidIdGenerator } from '../../../src/infrastructure/crypto-key-generator.js';
 import { pingDatabase } from '../../../src/infrastructure/database.js';
 import { PostgresAccountRepository } from '../../../src/infrastructure/postgres-account-repository.js';
 import { PostgresApiKeyRepository } from '../../../src/infrastructure/postgres-api-key-repository.js';
+import { PostgresOptOutRepository } from '../../../src/infrastructure/postgres-opt-out-repository.js';
 import { systemClock } from '../../../src/infrastructure/system-clock.js';
 import { ConformantClient } from './openapi-conformance.js';
 
@@ -20,18 +23,28 @@ export interface IntegrationApp {
   apiKeys: PostgresApiKeyRepository;
 }
 
+/** What an integration test may replace in the app. */
+interface IntegrationAppOptions {
+  /** How long the authenticator reuses a lookup. */
+  cacheTtlMs?: number;
+  /** The clock opt-outs are created at; the system clock when left out. */
+  clock?: Clock;
+}
+
 /**
  * Builds the app over `pool` the way the composition root does.
  *
  * @param pool - The database the repositories and the readiness probe use.
- * @param cacheTtlMs - How long the authenticator reuses a lookup.
+ * @param options - What the test replaces.
  */
 export async function integrationApp(
   pool: pg.Pool,
-  cacheTtlMs = 30_000,
+  options: IntegrationAppOptions = {},
 ): Promise<IntegrationApp> {
   const accounts = new PostgresAccountRepository(pool);
   const apiKeys = new PostgresApiKeyRepository(pool);
+  const optOuts = new PostgresOptOutRepository(pool);
+  const cacheTtlMs = options.cacheTtlMs ?? 30_000;
 
   const app = buildApp({
     authenticator: new Authenticator({
@@ -44,6 +57,12 @@ export async function integrationApp(
       accounts,
       accountId,
     ),
+    optOuts: optOutUseCases({
+      optOuts,
+      clock: options.clock ?? systemClock,
+      ids: uuidIdGenerator,
+    }),
+    digest: (text) => cryptoKeyGenerator.sha256(text),
     probes: { database: () => pingDatabase(pool) },
     requestIds: uuidIdGenerator,
   });

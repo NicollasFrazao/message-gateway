@@ -26,15 +26,18 @@ start the process.
 ## Support code
 
 - `test/support/` — fakes shared by unit tests: `FakeClock`, `sequentialIds`, `predictableKeys`
-  (`fakes.ts`); `InMemoryAccountRepository` and `InMemoryApiKeyRepository`, which count their lookups
-  (`in-memory-repositories.ts`); and `testApp()` (`http.ts`), the app over fakes with test-only routes
+  (`fakes.ts`); `InMemoryAccountRepository` and `InMemoryApiKeyRepository`, which count their lookups,
+  and `InMemoryOptOutRepository` (`in-memory-repositories.ts`); and `testApp()` (`http.ts`), the app
+  over fakes, with the opt-out routes over the in-memory repository and test-only routes
   that exercise a strict body, a domain error, an unexpected error and a leaking response.
 - `test/contract/` — one list of cases per repository port (`account-repository.contract.ts`,
-  `api-key-repository.contract.ts`). `test/unit/repositories.in-memory.test.ts` and
+  `api-key-repository.contract.ts`, `opt-out-repository.contract.ts`). `test/unit/repositories.in-memory.test.ts` and
   `test/integration/repositories.postgres.test.ts` run every case with `it.each`, so the in-memory
   fakes the unit tests trust behave like PostgreSQL.
-- `test/integration/http/setup.ts` — `integrationApp(pool, cacheTtlMs?)` builds the app as
-  `src/api.ts` does, with a `ConformantClient`.
+- `test/integration/http/setup.ts` — `integrationApp(pool, { cacheTtlMs?, clock? })` builds the app
+  as `src/api.ts` does, with a `ConformantClient`; `clock` sets when opt-outs are created, so a
+  pagination test controls their order. The client accepts a documented response without a body
+  (204, 304) only when the body is empty.
 
 ## Integration tests
 

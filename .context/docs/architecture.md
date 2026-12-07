@@ -152,9 +152,11 @@ An empty variable counts as unset.
 | --- | --- | --- |
 | `accounts` | `002_accounts.sql` | `id` (1 to 128 characters), `name` (1 to 200 after trimming), `rate_limit_per_sec` > 0, `burst` ≥ `rate_limit_per_sec`, `created_at` |
 | `api_keys` | `003_api_keys.sql` | `id`, `account_id` → `accounts`, `key_hash` (32 bytes, unique), `key_prefix`, `created_at`, `revoked_at` (≥ `created_at`), indexed by `account_id` |
+| `opt_outs` | `004_opt_outs.sql` | `id` (1 to 128 characters), `account_id` → `accounts`, `channel` (`email`, `sms`, `push`), `recipient` (normalised, 1 to 4096 characters, trimmed), `created_at`; primary key (`id`, `created_at`), unique (`account_id`, `channel`, `recipient`), indexed by (`account_id`, `channel`, `created_at`, `id`) |
 
-Both are small, so they keep a plain primary key and are not partitioned. Ids are server-generated
-UUIDs stored as `text`.
+`accounts` and `api_keys` are small, so they keep a plain primary key and are not partitioned.
+`opt_outs` is a large table: `created_at` is in its primary key, ready for partitioning by it (#10).
+Ids are server-generated UUIDs stored as `text`.
 
 ## Health
 

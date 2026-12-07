@@ -118,8 +118,16 @@ export class ConformantClient {
       throw new Error(`${method} ${template} answered ${status}, which the document does not list`);
     }
 
+    if (documented.content === undefined) {
+      if (response.body !== '') {
+        throw new Error(`${method} ${template} answered ${status} with a body, which the document says it has none`);
+      }
+
+      return;
+    }
+
     const mediaType = (response.headers['content-type'] ?? '').split(';')[0]?.trim() ?? '';
-    const media = documented.content?.[mediaType];
+    const media = documented.content[mediaType];
 
     if (media === undefined) {
       throw new Error(`${method} ${template} ${status} answered ${mediaType}, which the document does not list`);

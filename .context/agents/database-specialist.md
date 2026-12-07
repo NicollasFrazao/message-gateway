@@ -19,10 +19,15 @@ scaffoldVersion: "2.0.0"
   `burst` ≥ `rate_limit_per_sec`, `created_at`.
 - `api_keys` (`003_api_keys.sql`): `id` text primary key, `account_id` → `accounts` (indexed),
   `key_hash` bytea, unique, exactly 32 bytes, `key_prefix`, `created_at`, `revoked_at` ≥ `created_at`.
+- `opt_outs` (`004_opt_outs.sql`): `id` text (1 to 128 characters), `account_id` → `accounts`,
+  `channel` in (`email`, `sms`, `push`), `recipient` normalised by the domain (1 to 4096 characters,
+  equal to its `btrim`), `created_at`. Primary key (`id`, `created_at`); unique
+  (`account_id`, `channel`, `recipient`), which `insertOrGet` relies on through
+  `ON CONFLICT ... DO NOTHING`; index (`account_id`, `channel`, `created_at`, `id`) for listing.
 
-Both are small and keep a plain primary key; the large tables (messages, events, outbox) carry
-`created_at` in theirs for partitioning. The message, outbox and provider tables arrive with their
-phases; the outbox design is in [ADR 0002](../docs/adr/0002-transactional-outbox-in-postgresql.md).
+`accounts` and `api_keys` are small and keep a plain primary key; the large tables (opt-outs,
+messages, events, outbox) carry `created_at` in theirs for partitioning. The message, outbox and
+provider tables arrive with their phases; the outbox design is in [ADR 0002](../docs/adr/0002-transactional-outbox-in-postgresql.md).
 
 ## Rules
 

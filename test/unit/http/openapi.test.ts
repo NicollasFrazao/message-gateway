@@ -5,10 +5,15 @@ import { testApp } from '../../support/http.js';
 interface Operation {
   operationId: string;
   security: unknown[];
+  parameters?: {
+    name: string;
+    in: string;
+    required: boolean;
+  }[];
   requestBody?: { content: Record<string, { schema: { required: string[] } }> };
   responses: Record<string, {
     headers?: Record<string, unknown>;
-    content: Record<string, { schema: { properties: Record<string, unknown> } }>;
+    content?: Record<string, { schema: { properties: Record<string, unknown> } }>;
   }>;
 }
 
@@ -77,7 +82,7 @@ describe('the OpenAPI document', () => {
 
     expect(account.operationId).toBe('getAccount');
 
-    expect(Object.keys(account.responses[200]?.content['application/json']?.schema.properties ?? {})).toEqual([
+    expect(Object.keys(account.responses[200]?.content?.['application/json']?.schema.properties ?? {})).toEqual([
       'id',
       'name',
       'rate_limit_per_second',
@@ -145,5 +150,69 @@ describe('the OpenAPI document', () => {
     ]);
 
     expect(account.responses[401]?.headers?.['WWW-Authenticate']).toBeDefined();
+  });
+
+  it('documents path and query parameters, the conditional 304 and a 204 without a body', async () => {
+    const document = await fetchDocument();
+
+    const list = operation(
+      document,
+      '/v1/opt-outs',
+      'get',
+    );
+
+    expect(list.parameters?.map((parameter) => [
+      parameter.name,
+      parameter.in,
+      parameter.required,
+    ])).toEqual([
+      [
+        'limit',
+        'query',
+        false,
+      ],
+      [
+        'cursor',
+        'query',
+        false,
+      ],
+      [
+        'channel',
+        'query',
+        false,
+      ],
+    ]);
+
+    expect(Object.keys(list.responses)).toEqual([
+      '200',
+      '304',
+      '401',
+      '406',
+      '422',
+      '500',
+    ]);
+
+    expect(Object.keys(list.responses[200]?.headers ?? {})).toEqual([
+      'Link',
+      'ETag',
+    ]);
+
+    expect(list.responses[304]?.content).toBeUndefined();
+
+    const remove = operation(
+      document,
+      '/v1/opt-outs/{id}',
+      'delete',
+    );
+
+    expect(remove.parameters).toEqual([
+      expect.objectContaining({
+        name: 'id',
+        in: 'path',
+        required: true,
+      }),
+    ]);
+
+    expect(remove.responses[204]).toEqual({ description: 'The opt-out is deleted.' });
   });
 });
