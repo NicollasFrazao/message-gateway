@@ -126,6 +126,8 @@ interface TestAppOptions {
   authenticate?: AppDependencies['authenticator']['authenticate'];
   /** The unit of work submissions run in; a new one over empty stores when left out. */
   unitOfWork?: InMemorySubmissionUnitOfWork;
+  /** How many requests one caller may make in a window; the default of the app when left out. */
+  requestLimit?: AppDependencies['requestLimit'];
 }
 
 /** The app over fakes, with the test-only routes mounted; closed after the test. */
@@ -165,6 +167,7 @@ export function testApp(options: TestAppOptions = {}): FastifyInstance {
     probes: options.probes ?? { database: () => Promise.resolve() },
     requestIds: sequentialIds('req'),
     extraRoutes: mountTestRoutes,
+    ...(options.requestLimit === undefined ? {} : { requestLimit: options.requestLimit }),
   });
 
   apps.push(app);

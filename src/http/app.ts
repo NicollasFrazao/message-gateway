@@ -7,6 +7,7 @@ import type { Digest } from './etag.js';
 import { RouteRegistry } from './openapi.js';
 import { installProblemHandling } from './problem.js';
 import { installRequestIdEcho, requestIdGenerator } from './request-id.js';
+import { DEFAULT_REQUEST_LIMIT, installRequestLimit, type RequestLimit } from './request-limit.js';
 import { registerAccountRoutes, type AccountLookup } from './routes/account.js';
 import { registerHealthRoutes, type Probe } from './routes/health.js';
 import { registerMessageRoutes } from './routes/messages.js';
@@ -32,6 +33,8 @@ export interface AppDependencies {
   requestIds: IdGenerator;
   /** Fastify's logger setting: `false` (the default) or the pino options, such as `{ level: 'info' }`. */
   logger?: boolean | { level: string };
+  /** How many requests one caller may make in a window; {@link DEFAULT_REQUEST_LIMIT} when left out. */
+  requestLimit?: RequestLimit;
   /** Registers more routes before the app starts; tests use it to mount routes of their own. */
   extraRoutes?: (
     app: FastifyInstance,
@@ -45,7 +48,7 @@ export interface AppDependencies {
  * @remarks
  * Everything the API conventions promise is set up here once, for every route: problem details for
  * every error, the request id, the snake_case wire format, strict zod validation, content negotiation,
- * Bearer authentication under `/v1/`, and the OpenAPI document at `/v1/openapi.json`. Fastify's own
+ * Bearer authentication under `/v1/`, a per-caller request limit, and the OpenAPI document at `/v1/openapi.json`. Fastify's own
  * schema compilers are replaced by the zod ones, so nothing is validated twice.
  */
 export function buildApp(dependencies: AppDependencies): FastifyInstance {
@@ -74,39 +77,53 @@ export function buildApp(dependencies: AppDependencies): FastifyInstance {
     (url) => routes.isPublic(url),
   );
 
-  registerHealthRoutes(
+  installRequestLimit(
     app,
-    routes,
-    dependencies.probes,
+    dependencies.requestLimit ?? DEFAULT_REQUEST_LIMIT,
   );
 
-  registerAccountRoutes(
-    app,
-    routes,
-    dependencies.getAccount,
-  );
+  // The routes load after the request limit, in a scope of their own, so its hook reaches every one.
+  void app.register((
+    scope,
+    _options,
+    done,
+  ) => {
+    registerHealthRoutes(
+      scope,
+      routes,
+      dependencies.probes,
+    );
 
-  registerOptOutRoutes(
-    app,
-    routes,
-    dependencies.optOuts,
-  );
+    registerAccountRoutes(
+      scope,
+      routes,
+      dependencies.getAccount,
+    );
 
-  registerMessageRoutes(
-    app,
-    routes,
-    dependencies.messages,
-  );
+    registerOptOutRoutes(
+      scope,
+      routes,
+      dependencies.optOuts,
+    );
 
-  registerOpenApiRoute(
-    app,
-    routes,
-  );
+    registerMessageRoutes(
+      scope,
+      routes,
+      dependencies.messages,
+    );
 
-  dependencies.extraRoutes?.(
-    app,
-    routes,
-  );
+    registerOpenApiRoute(
+      scope,
+      routes,
+    );
+
+    dependencies.extraRoutes?.(
+      scope,
+      routes,
+    );
+
+    done();
+  });
 
   return app;
 }
