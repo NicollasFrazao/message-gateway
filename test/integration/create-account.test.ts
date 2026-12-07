@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { afterAll, describe, expect, it } from 'vitest';
 import { createAccount } from '../../src/application/create-account.js';
 import { cryptoKeyGenerator, uuidIdGenerator } from '../../src/infrastructure/crypto-key-generator.js';
@@ -43,7 +42,16 @@ describe('createAccount against PostgreSQL', () => {
     });
 
     expect(keys).toHaveLength(1);
-    expect(keys[0]?.key_hash).toEqual(createHash('sha256').update(created.apiKey).digest());
+
+    const { rows: [hashCheck] } = await pool.query<{ matches: boolean }>(
+      "SELECT key_hash = sha256(convert_to($2, 'UTF8')) AS matches FROM api_keys WHERE account_id = $1",
+      [
+        created.account.id,
+        created.apiKey,
+      ],
+    );
+
+    expect(hashCheck?.matches).toBe(true);
 
     expect(keys[0]?.key_prefix).toBe(created.apiKey.slice(
       0,

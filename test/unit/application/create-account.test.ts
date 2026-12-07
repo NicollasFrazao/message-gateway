@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { createAccount } from '../../../src/application/create-account.js';
 import { InvalidAccountError } from '../../../src/domain/errors.js';
@@ -23,6 +22,9 @@ function setup() {
     },
   };
 }
+
+/** The SHA-256 of `predictableKeys()`'s first key, `mgw_` + 42 `A` + `1`, computed outside the code under test. */
+const FIRST_KEY_SHA256 = 'ca0172957ce1d24e6f2e7ec3ddcc3b8b983a4610e97ea475d5d900481f91363a';
 
 describe('createAccount', () => {
   it('stores the account with the default rate limit and returns its key once', async () => {
@@ -67,7 +69,10 @@ describe('createAccount', () => {
     expect(apiKeys.keys[0]?.record).toEqual({
       id: 'id-2',
       accountId: 'id-1',
-      keyHash: Uint8Array.from(createHash('sha256').update(created.apiKey).digest()),
+      keyHash: Uint8Array.from(Buffer.from(
+        FIRST_KEY_SHA256,
+        'hex',
+      )),
       keyPrefix: created.apiKey.slice(
         0,
         12,
