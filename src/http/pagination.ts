@@ -15,6 +15,12 @@ const CURSOR_PARAMETER = 'cursor';
 /** The first element of an event cursor, which tells it apart from a `[created_at, id]` one. */
 const EVENT_CURSOR_TAG = 'seq';
 
+/**
+ * The largest `seq` an event cursor may hold: the top of PostgreSQL's `integer`, the type of
+ * `message_events.seq`. A larger one would fail the query's cast instead of being a 422.
+ */
+const MAX_EVENT_SEQ = 2_147_483_647;
+
 /** Where a page resumes: just past the item created at `createdAt` with this id, in the order of its list. */
 export interface PageCursor {
   readonly createdAt: Date;
@@ -114,6 +120,7 @@ export function decodeEventCursor(cursor: string): number | null {
     typeof seq !== 'number'
     || !Number.isSafeInteger(seq)
     || seq < 1
+    || seq > MAX_EVENT_SEQ
   ) {
     return null;
   }

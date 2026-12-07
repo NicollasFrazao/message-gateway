@@ -54,6 +54,10 @@ describe('the event cursor', () => {
     expect(decodeEventCursor(cursor)).toBe(7);
   });
 
+  it('decodes the largest seq the column holds', () => {
+    expect(decodeEventCursor(encodeEventCursor(2_147_483_647))).toBe(2_147_483_647);
+  });
+
   it.each([
     [
       'not base64url JSON',
@@ -74,6 +78,14 @@ describe('the event cursor', () => {
     [
       'a seq as text',
       Buffer.from('["seq","1"]').toString('base64url'),
+    ],
+    [
+      'a seq past the PostgreSQL integer range',
+      Buffer.from('["seq",2147483648]').toString('base64url'),
+    ],
+    [
+      'a safe integer seq far past the PostgreSQL integer range',
+      Buffer.from('["seq",3000000000]').toString('base64url'),
     ],
   ])('refuses %s', (
     _case,
