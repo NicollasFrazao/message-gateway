@@ -39,6 +39,7 @@ const REPOSITORY_MIGRATIONS = [
   '001_init.sql',
   '002_accounts.sql',
   '003_api_keys.sql',
+  '004_opt_outs.sql',
 ];
 
 const INIT = 'CREATE TABLE schema_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now());';

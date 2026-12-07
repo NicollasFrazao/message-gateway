@@ -1,5 +1,15 @@
-import type { ActiveApiKey, AccountRepository, ApiKeyRecord, ApiKeyRepository } from '../../src/application/ports.js';
+import type {
+  ActiveApiKey,
+  AccountRepository,
+  ApiKeyRecord,
+  ApiKeyRepository,
+  OptOutListQuery,
+  OptOutRepository,
+  StoredOptOut,
+} from '../../src/application/ports.js';
 import type { Account } from '../../src/domain/account.js';
+import type { Channel } from '../../src/domain/channel.js';
+import type { OptOut } from '../../src/domain/opt-out.js';
 
 /** Accounts in a `Map`, refusing a duplicate id as the primary key does. */
 export class InMemoryAccountRepository implements AccountRepository {
@@ -98,5 +108,119 @@ export class InMemoryApiKeyRepository implements ApiKeyRepository {
     }
 
     return Promise.resolve();
+  }
+}
+
+/** Orders ids by code unit; the contract uses ids that every collation orders the same way. */
+function compareIds(
+  left: string,
+  right: string,
+): number {
+  if (left === right) {
+    return 0;
+  }
+
+  return left < right ? -1 : 1;
+}
+
+/** Whether `optOut` comes after the (`createdAt`, `id`) position, in the order the table's index keeps. */
+function isAfter(
+  optOut: OptOut,
+  position: {
+    createdAt: Date;
+    id: string;
+  },
+): boolean {
+  const difference = optOut.createdAt.getTime() - position.createdAt.getTime();
+
+  return difference > 0 || (difference === 0 && optOut.id > position.id);
+}
+
+/** Opt-outs in an array, unique per account, channel and recipient as the table's constraint makes them. */
+export class InMemoryOptOutRepository implements OptOutRepository {
+  /** Every stored opt-out, in the order it was stored. */
+  readonly optOuts: OptOut[] = [];
+
+  /** {@inheritDoc OptOutRepository.insertOrGet} */
+  insertOrGet(optOut: OptOut): Promise<StoredOptOut> {
+    const existing = this.optOuts.find((stored) => stored.accountId === optOut.accountId
+      && stored.channel === optOut.channel
+      && stored.recipient === optOut.recipient);
+
+    if (existing !== undefined) {
+      return Promise.resolve({
+        optOut: existing,
+        created: false,
+      });
+    }
+
+    this.optOuts.push(optOut);
+
+    return Promise.resolve({
+      optOut,
+      created: true,
+    });
+  }
+
+  /** {@inheritDoc OptOutRepository.findById} */
+  findById(
+    accountId: string,
+    id: string,
+  ): Promise<OptOut | null> {
+    return Promise.resolve(this.optOuts.find((stored) => stored.accountId === accountId && stored.id === id) ?? null);
+  }
+
+  /** {@inheritDoc OptOutRepository.list} */
+  list(query: OptOutListQuery): Promise<OptOut[]> {
+    const { after } = query;
+
+    return Promise.resolve(this.optOuts
+      .filter((stored) => stored.accountId === query.accountId
+        && (query.channel === undefined || stored.channel === query.channel)
+        && (after === undefined || isAfter(
+          stored,
+          after,
+        )))
+      .toSorted((
+        left,
+        right,
+      ) => left.createdAt.getTime() - right.createdAt.getTime() || compareIds(
+        left.id,
+        right.id,
+      ))
+      .slice(
+        0,
+        query.limit,
+      ));
+  }
+
+  /** {@inheritDoc OptOutRepository.delete} */
+  delete(
+    accountId: string,
+    id: string,
+  ): Promise<boolean> {
+    const index = this.optOuts.findIndex((stored) => stored.accountId === accountId && stored.id === id);
+
+    if (index === -1) {
+      return Promise.resolve(false);
+    }
+
+    this.optOuts.splice(
+      index,
+      1,
+    );
+
+    return Promise.resolve(true);
+  }
+
+  /** {@inheritDoc OptOutRepository.isOptedOut} */
+  isOptedOut(
+    accountId: string,
+    channel: Channel,
+    recipient: string,
+  ): Promise<boolean> {
+    return Promise.resolve(this.optOuts.some((stored) => stored.accountId === accountId
+      && stored.channel === channel
+      && stored.recipient === recipient));
   }
 }

@@ -1,6 +1,9 @@
 /** The status codes the API answers with, by name. */
 export const HttpStatus = {
   ok: 200,
+  created: 201,
+  noContent: 204,
+  notModified: 304,
   badRequest: 400,
   unauthorized: 401,
   notFound: 404,
@@ -18,6 +21,10 @@ export const HttpHeader = {
   accept: 'accept',
   allow: 'allow',
   authorization: 'authorization',
+  contentType: 'content-type',
+  etag: 'etag',
+  ifNoneMatch: 'if-none-match',
+  link: 'link',
   requestId: 'x-request-id',
   wwwAuthenticate: 'www-authenticate',
 } as const;

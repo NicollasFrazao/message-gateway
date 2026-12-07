@@ -4,12 +4,14 @@
 // through what this file hands it.
 import { Authenticator } from './application/authenticate.js';
 import { getAccount } from './application/get-account.js';
+import { optOutUseCases } from './application/opt-outs.js';
 import { loadConfig } from './config.js';
 import { buildApp } from './http/app.js';
 import { cryptoKeyGenerator, uuidIdGenerator } from './infrastructure/crypto-key-generator.js';
 import { createPool, pingDatabase } from './infrastructure/database.js';
 import { PostgresAccountRepository } from './infrastructure/postgres-account-repository.js';
 import { PostgresApiKeyRepository } from './infrastructure/postgres-api-key-repository.js';
+import { PostgresOptOutRepository } from './infrastructure/postgres-opt-out-repository.js';
 import { systemClock } from './infrastructure/system-clock.js';
 
 const MS_PER_SECOND = 1000;
@@ -17,6 +19,7 @@ const MS_PER_SECOND = 1000;
 const config = loadConfig();
 const pool = createPool(config.databaseUrl);
 const accounts = new PostgresAccountRepository(pool);
+const optOuts = new PostgresOptOutRepository(pool);
 
 const authenticator = new Authenticator({
   apiKeys: new PostgresApiKeyRepository(pool),
@@ -31,6 +34,12 @@ const app = buildApp({
     accounts,
     accountId,
   ),
+  optOuts: optOutUseCases({
+    optOuts,
+    clock: systemClock,
+    ids: uuidIdGenerator,
+  }),
+  digest: (text) => cryptoKeyGenerator.sha256(text),
   probes: { database: () => pingDatabase(pool) },
   requestIds: uuidIdGenerator,
   logger: { level: config.logLevel },

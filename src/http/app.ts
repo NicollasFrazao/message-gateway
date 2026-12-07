@@ -1,12 +1,15 @@
 import Fastify, { type FastifyInstance } from 'fastify';
+import type { OptOutUseCases } from '../application/opt-outs.js';
 import type { IdGenerator } from '../application/ports.js';
 import { installAuthentication, type RequestAuthenticator } from './auth.js';
+import type { Digest } from './etag.js';
 import { RouteRegistry } from './openapi.js';
 import { installProblemHandling } from './problem.js';
 import { installRequestIdEcho, requestIdGenerator } from './request-id.js';
 import { registerAccountRoutes, type AccountLookup } from './routes/account.js';
 import { registerHealthRoutes, type Probe } from './routes/health.js';
 import { registerOpenApiRoute } from './routes/openapi.js';
+import { registerOptOutRoutes } from './routes/opt-outs.js';
 import { installContentNegotiation, serializerCompiler, validatorCompiler } from './validation.js';
 
 /** What the HTTP app needs from the composition root. */
@@ -15,6 +18,10 @@ export interface AppDependencies {
   authenticator: RequestAuthenticator;
   /** Reads the authenticated account for `GET /v1/account`. */
   getAccount: AccountLookup;
+  /** The opt-out use cases behind `/v1/opt-outs`. */
+  optOuts: OptOutUseCases;
+  /** The hash the `ETag` of a conditional `GET` is made from, such as SHA-256. */
+  digest: Digest;
   /** Each dependency `GET /health/ready` asks, by name. */
   probes: Readonly<Record<string, Probe>>;
   /** Makes the id of a request that brings no valid `X-Request-Id`. */
@@ -38,7 +45,7 @@ export interface AppDependencies {
  * schema compilers are replaced by the zod ones, so nothing is validated twice.
  */
 export function buildApp(dependencies: AppDependencies): FastifyInstance {
-  const routes = new RouteRegistry();
+  const routes = new RouteRegistry(dependencies.digest);
 
   const app = Fastify({
     logger: dependencies.logger ?? false,
@@ -73,6 +80,12 @@ export function buildApp(dependencies: AppDependencies): FastifyInstance {
     app,
     routes,
     dependencies.getAccount,
+  );
+
+  registerOptOutRoutes(
+    app,
+    routes,
+    dependencies.optOuts,
   );
 
   registerOpenApiRoute(

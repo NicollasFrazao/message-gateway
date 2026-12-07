@@ -1,4 +1,6 @@
 import type { Account } from '../domain/account.js';
+import type { Channel } from '../domain/channel.js';
+import type { OptOut } from '../domain/opt-out.js';
 
 /** Where accounts are stored. */
 export interface AccountRepository {
@@ -67,4 +69,66 @@ export interface KeyGenerator {
 
   /** The SHA-256 of the UTF-8 bytes of `text`, 32 bytes. */
   sha256(text: string): Uint8Array;
+}
+
+/** Where a page of opt-outs resumes: just after the opt-out created at `createdAt` with this id. */
+export interface OptOutCursor {
+  readonly createdAt: Date;
+  readonly id: string;
+}
+
+/** Which opt-outs of an account to list, in (`createdAt`, `id`) order. */
+export interface OptOutListQuery {
+  readonly accountId: string;
+  /** Only this channel's opt-outs; every channel when left out. */
+  readonly channel?: Channel;
+  /** Only the opt-outs after this one; from the first when left out. */
+  readonly after?: OptOutCursor;
+  /** The most opt-outs returned. */
+  readonly limit: number;
+}
+
+/** An opt-out as {@link OptOutRepository.insertOrGet} found it, and whether this call stored it. */
+export interface StoredOptOut {
+  readonly optOut: OptOut;
+  /** `true` when this call stored it, `false` when the account had already opted the recipient out. */
+  readonly created: boolean;
+}
+
+/**
+ * Where opt-outs are stored.
+ *
+ * @remarks
+ * Every read and the delete take the account id, so an account never reaches another account's
+ * opt-outs, even with a valid id.
+ */
+export interface OptOutRepository {
+  /**
+   * Stores the opt-out, or finds the one the account already has for the same channel and recipient.
+   *
+   * @throws whatever the store throws when the account does not exist.
+   */
+  insertOrGet(optOut: OptOut): Promise<StoredOptOut>;
+
+  /** The account's opt-out with this id, or `null` when it has none. */
+  findById(
+    accountId: string,
+    id: string,
+  ): Promise<OptOut | null>;
+
+  /** At most `limit` opt-outs of the account, in (`createdAt`, `id`) order. */
+  list(query: OptOutListQuery): Promise<OptOut[]>;
+
+  /** Deletes the account's opt-out with this id; `false` when it has none. */
+  delete(
+    accountId: string,
+    id: string,
+  ): Promise<boolean>;
+
+  /** Whether the account has opted out the normalised `recipient` on `channel`. */
+  isOptedOut(
+    accountId: string,
+    channel: Channel,
+    recipient: string,
+  ): Promise<boolean>;
 }

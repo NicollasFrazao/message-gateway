@@ -8,7 +8,7 @@ const subject = await integrationApp(pool);
 
 const shortCache = await integrationApp(
   pool,
-  1000,
+  { cacheTtlMs: 1000 },
 );
 
 afterAll(async () => {
