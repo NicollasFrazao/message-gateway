@@ -27,6 +27,10 @@ and every route inherits them by registering through the route registry (`RouteR
 | `GET` | `/health/ready` | none | `200` when every probe answers, `503` otherwise, with `checks` per dependency |
 | `GET` | `/v1/openapi.json` | none | the OpenAPI 3.1 document |
 | `GET` | `/v1/account` | Bearer | the account of the key: `id`, `name`, `rate_limit_per_second`, `burst` |
+| `POST` | `/v1/opt-outs` | Bearer | `201` with the new opt-out, or `200` with the one the account already had |
+| `GET` | `/v1/opt-outs` | Bearer | a page of the account's opt-outs, oldest first (see [Pagination](#pagination)) |
+| `GET` | `/v1/opt-outs/{id}` | Bearer | one opt-out of the account; `404` for an unknown id or another account's |
+| `DELETE` | `/v1/opt-outs/{id}` | Bearer | `204`; `404` for an unknown id or another account's |
 
 ## Authentication
 
@@ -73,6 +77,49 @@ and every route inherits them by registering through the route registry (`RouteR
 - Responses are parsed by their strict schema before they are written, so a field the schema does not
   list is a 500 instead of a leak.
 
+## Pagination
+
+A list answers one page at a time (`src/http/pagination.ts`):
+
+- `limit`: 1 to 100 items, **50** by default. Anything else is a 422 pointing at `/limit`.
+- `cursor`: where the page starts. It is the `next_cursor` of the page before, and is **opaque**: today
+  it is base64url of the JSON `[created_at, id]` of the last item, but clients must only send it back.
+  A cursor the API did not issue is a 422 pointing at `/cursor`.
+- The body is `{"data": [...], "next_cursor": "..."}`; `next_cursor` is `null` on the last page.
+- Every page but the last carries `Link: </v1/...?...&cursor=...>; rel="next"` (RFC 8288): the
+  request's own path and query with `cursor` replaced, so following it keeps `limit` and the filters.
+- Items are in (`created_at`, `id`) order, oldest first, and a page resumes strictly after the cursor,
+  so an item created while a client pages appears on a later page, never twice.
+
+## Conditional requests
+
+A `GET` route that opts in (`isConditional` on the route) answers 200 with a **weak `ETag`**,
+`W/"<base64url SHA-256 of the serialized body>"` (`src/http/etag.ts`). The hash is of the JSON the
+client receives, so any change to the resource, or to which items a page holds, changes it.
+
+- A request whose `If-None-Match` holds the current tag (weak comparison; `*` matches anything) gets
+  **304** with no body and the same `ETag`.
+- Only 200s are tagged; errors never carry an `ETag`.
+- Today: `GET /v1/opt-outs` and `GET /v1/opt-outs/{id}`.
+
+## Opt-outs
+
+An opt-out is a recipient an account must no longer send to on one channel.
+
+- `POST /v1/opt-outs` takes `{"channel": "email" | "sms" | "push", "recipient": "..."}`. The recipient
+  is **normalised** with the same parsers a message uses: an e-mail address keeps its local part and
+  lower-cases its domain, a phone number becomes E.164 (`+55 11 98765-4321` → `+5511987654321`), a
+  device token is trimmed. A recipient that does not parse for its channel is a 422
+  `invalid_recipient`.
+- Creating is **idempotent**: an opt-out is unique per account, channel and normalised recipient.
+  The first request answers **201**; any later one, however the recipient is written, answers **200**
+  with the stored opt-out, its `id` and `created_at` unchanged.
+- An opt-out is `{"id", "channel", "recipient", "created_at"}`, with `recipient` normalised.
+- `GET /v1/opt-outs` is paginated and accepts `channel` to list one channel only.
+- Another account's opt-out id is a **404**, the same as an id that does not exist, for `GET` and
+  `DELETE` alike: ids reveal nothing across accounts.
+- `DELETE` answers **204** with no body; deleting again is a 404.
+
 ## Errors: problem details
 
 Every error is RFC 9457 problem details, built in `src/http/problem.ts` by one error handler and the
@@ -108,6 +155,9 @@ not-found handler:
 - Application errors (`ApplicationError` in `src/application/errors.ts`) carry a `code` that maps to a
   status: `unauthenticated` → 401, `not_found` → 404.
 
+Successes are 200, **201** when a request created the resource, **204** when there is no body
+(`DELETE`), and **304** for a conditional `GET` whose tag still matches.
+
 ## Request id
 
 - A client may send `X-Request-Id`; one matching `^[A-Za-z0-9._-]{1,128}$` is used as the request's
@@ -132,9 +182,13 @@ not-found handler:
 ## Adding a route
 
 1. Write the request and response schemas in camelCase with `z.strictObject`.
-2. Register it with `routes.add(app, { method, url, operationId, summary, tag, body?, result,
-   statuses, problems?, handler })` in a module under `src/http/routes/`, called from `buildApp`.
-3. The handler receives the validated camelCase body and returns `{ status, body }` with a status
-   listed in `statuses`.
+2. Register it with `routes.add(app, { method, url, operationId, summary, tag, params?, query?,
+   body?, result?, statuses, headers?, isConditional?, problems?, handler })` in a module under
+   `src/http/routes/`, called from `buildApp`. `params` and `query` are strict `z.strictObject`s and are
+   documented as OpenAPI parameters; leave `result` out for a route that answers no body (204);
+   `headers` documents the response headers; `isConditional` adds the `ETag` and the 304.
+3. The handler receives the validated camelCase `body`, `params` and `query`, and returns
+   `{ status, body, headers? }` with a status listed in `statuses` (`body: undefined` without a
+   `result`). A list uses `paginationQuery`, `pageSchema` and `nextPageLink` from `pagination.ts`.
 4. Throw a `DomainError` or an `ApplicationError` for refusals; never build an error response by hand.
 5. Test it in `test/integration/http/` through the conformance client, and list it in the README.
