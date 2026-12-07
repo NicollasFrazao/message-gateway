@@ -44,17 +44,6 @@ and every route inherits them by registering through the route registry (`RouteR
   reads or writes another account.
 - Keys, their storage and the cache in front of the lookup are described in [security.md](security.md).
 
-## Request limit
-
-- Every caller may make **600 requests a minute** (`DEFAULT_REQUEST_LIMIT` in
-  `src/http/request-limit.ts`); the next one is a **429** `rate_limited` with `Retry-After`, the
-  seconds until the window resets. An authenticated request counts against its account, any other
-  against its IP address.
-- It is a coarse guard against a runaway client, counted in the memory of each API process
-  (`@fastify/rate-limit`, as a `preHandler` after authentication). The per-account limits of
-  `accounts` (`rate_limit_per_sec`, `burst`), shared across processes, come with the rate-limit phase
-  ([tech-debt.md](tech-debt.md), TD-11).
-
 ## Wire format
 
 - Request and response bodies are JSON (`application/json`); errors are
@@ -212,7 +201,6 @@ not-found handler:
 | 415 | `unsupported_media_type` | the body is not `application/json` |
 | 422 | `validation_failed` or a domain code | the request does not match its schema, or breaks a domain rule (such as `invalid_idempotency_key`) |
 | 422 | `idempotency_key_reused` | an idempotency key used again for a different request |
-| 429 | `rate_limited` | the caller passed its request limit (with `Retry-After`) |
 | 500 | `internal_error` | anything unexpected; the body says nothing about the cause, the log has it |
 
 - `code` is stable and meant for clients to branch on; `title` and `detail` are for people and may
@@ -238,8 +226,8 @@ Successes are 200, **201** when a request created the resource, **204** when the
 - Written from the route registry: each route's zod schemas become JSON Schema 2020-12 through
   `z.toJSONSchema`, with property names renamed to snake_case. The document adds the problem schema
   (`#/components/schemas/Problem`), the `apiKey` Bearer security scheme, and the problem responses
-  each operation may answer (406, 429 and 500 everywhere, 401 behind authentication, 400/415/422 with
-  a body, plus the route's own). A 401 documents `WWW-Authenticate`, a 409 and a 429 `Retry-After`.
+  each operation may answer (406 and 500 everywhere, 401 behind authentication, 400/415/422 with a
+  body, plus the route's own). A 401 documents `WWW-Authenticate`, a 409 `Retry-After`.
 - Request headers are parameters `in: header`: those a route lists in `requestHeaders`
   (`Idempotency-Key`, required, 1 to 255 characters) and `If-None-Match` on conditional routes.
 - `npm run lint:openapi` dumps the document (`scripts/openapi-dump.ts`) and lints it with Redocly's

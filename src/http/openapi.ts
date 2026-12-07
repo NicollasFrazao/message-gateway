@@ -38,10 +38,9 @@ const TAGS = {
   meta: 'About the API itself.',
 } as const;
 
-/** Every operation may answer these: the `Accept` check runs first, every caller has a request limit, and anything unexpected is a 500. */
+/** Every operation may answer these: the `Accept` check runs first, and anything unexpected is a 500. */
 const PROBLEMS_OF_EVERY_ROUTE: readonly number[] = [
   HttpStatus.notAcceptable,
-  HttpStatus.tooManyRequests,
   HttpStatus.internalServerError,
 ];
 
@@ -65,7 +64,6 @@ interface RequestHeader {
 const PROBLEM_HEADERS: Readonly<Partial<Record<number, Readonly<Record<string, string>>>>> = {
   [HttpStatus.unauthorized]: { 'WWW-Authenticate': `Always \`${BEARER_SCHEME}\`.` },
   [HttpStatus.conflict]: { 'Retry-After': `Seconds to wait before retrying; always \`${IN_FLIGHT_RETRY_AFTER_SECONDS}\`.` },
-  [HttpStatus.tooManyRequests]: { 'Retry-After': 'Seconds until the request limit of the caller resets.' },
 };
 
 /** What the OpenAPI document says about a route. */

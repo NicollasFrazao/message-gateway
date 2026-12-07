@@ -107,7 +107,6 @@ The conventions every route inherits are in [api-conventions.md](api-conventions
 | `free-form.ts` | `freeFormMap` marks a zod schema whose keys are the client's data (metadata, push data); `freeFormMapsOf` finds them in a schema |
 | `validation.ts` | The zod validator and serializer compilers, the JSON-only body parser, the `Accept` check |
 | `auth.ts` | The Bearer `onRequest` hook on `/v1/` |
-| `request-limit.ts` | The per-caller request limit (`@fastify/rate-limit`, in memory) and its 429; the routes are registered in a scope that loads after it, so its hook reaches every one |
 | `openapi.ts` | `RouteRegistry`: registers routes and writes the OpenAPI 3.1 document |
 | `etag.ts` | Weak `ETag`s and the `If-None-Match` 304 |
 | `pagination.ts` | `limit`, the opaque cursor, the page body and the `Link` header |

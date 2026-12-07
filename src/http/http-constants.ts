@@ -13,7 +13,6 @@ export const HttpStatus = {
   payloadTooLarge: 413,
   unsupportedMediaType: 415,
   unprocessableContent: 422,
-  tooManyRequests: 429,
   internalServerError: 500,
   serviceUnavailable: 503,
 } as const;

@@ -22,7 +22,7 @@ scaffoldVersion: "2.0.0"
 | One account reading another's data | the account of a request is the one its key belongs to, never one named in the request |
 | Log or header injection through `X-Request-Id` | only `^[A-Za-z0-9._-]{1,128}$` is reused and echoed; anything else is replaced by a new UUID |
 | Forged status updates | status webhooks are signed, from the webhook phase on |
-| Abuse by one account | a per-caller request limit in each API process today (600 a minute, a 429 past it; see api-conventions.md, "Request limit"); the per-account rate limits, from the rate-limit phase on |
+| Abuse by one account | per-account rate limits, from the rate-limit phase on |
 | Vulnerable dependencies | `npm audit --omit=dev --audit-level=high` as a CI job and in `npm run gate`; Dependabot; CodeQL |
 | Secrets in code | `sonarjs/no-hardcoded-secrets` and `no-hardcoded-passwords`; configuration from the environment |
 

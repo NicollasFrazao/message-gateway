@@ -132,7 +132,6 @@ describe('the OpenAPI document', () => {
       '401',
       '404',
       '406',
-      '429',
       '500',
     ]);
 
@@ -147,7 +146,6 @@ describe('the OpenAPI document', () => {
       '406',
       '415',
       '422',
-      '429',
       '500',
     ]);
 
@@ -196,7 +194,6 @@ describe('the OpenAPI document', () => {
       '401',
       '406',
       '422',
-      '429',
       '500',
     ]);
 
@@ -224,7 +221,7 @@ describe('the OpenAPI document', () => {
     expect(remove.responses[204]).toEqual({ description: 'The opt-out is deleted.' });
   });
 
-  it('documents the Idempotency-Key, the Location of a submission and the Retry-After of a 409 and a 429', async () => {
+  it('documents the Idempotency-Key, the Location of a submission and the Retry-After of a 409', async () => {
     const document = await fetchDocument();
 
     const submit = operation(
@@ -254,13 +251,11 @@ describe('the OpenAPI document', () => {
       '409',
       '415',
       '422',
-      '429',
       '500',
     ]);
 
     expect(Object.keys(submit.responses[201]?.headers ?? {})).toEqual(['Location']);
     expect(Object.keys(submit.responses[409]?.headers ?? {})).toEqual(['Retry-After']);
-    expect(Object.keys(submit.responses[429]?.headers ?? {})).toEqual(['Retry-After']);
   });
 
   it('keeps the free-form maps of a message as maps of strings, without renaming their keys', async () => {

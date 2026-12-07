@@ -21,18 +21,13 @@ const BEARER_CREDENTIALS = new RegExp(
 /** The account each authenticated request acts for. */
 const accountIds = new WeakMap<FastifyRequest, string>();
 
-/** The account the request was authenticated as; `undefined` for a request that was not, such as a public route. */
-export function findAuthenticatedAccountId(request: FastifyRequest): string | undefined {
-  return accountIds.get(request);
-}
-
 /**
  * The account the request was authenticated as.
  *
  * @throws {@link Error} when the route is not behind authentication, which is a bug in the route.
  */
 export function authenticatedAccountId(request: FastifyRequest): string {
-  const accountId = findAuthenticatedAccountId(request);
+  const accountId = accountIds.get(request);
 
   if (accountId === undefined) {
     throw new Error(`${request.routeOptions.url ?? request.url} is not behind authentication`);
