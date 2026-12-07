@@ -133,17 +133,18 @@ describe('opt_outs constraints', () => {
     })).resolves.toBeUndefined();
   });
 
-  it('keys rows by id alone, since the table is not partitioned', async () => {
+  it('keys rows by (id, created_at), ready for partitioning by created_at', async () => {
     const id = `opt-${randomUUID()}`;
+    const createdAt = new Date('2026-12-07T10:00:00Z');
 
     await insertOptOut({
       id,
-      createdAt: new Date('2026-12-07T10:00:00Z'),
+      createdAt,
     });
 
     await expect(insertOptOut({
       id,
-      createdAt: new Date('2026-12-07T11:00:00Z'),
+      createdAt,
     })).rejects.toMatchObject({ constraint: 'opt_outs_pkey' });
 
     const { rows } = await pool.query<{ columns: string }>(
@@ -154,7 +155,7 @@ describe('opt_outs constraints', () => {
        WHERE index.indrelid = 'opt_outs'::regclass AND index.indisprimary`,
     );
 
-    expect(rows[0]?.columns).toBe('id');
+    expect(rows[0]?.columns).toBe('id,created_at');
   });
 
   it('indexes (account_id, channel, created_at, id) for listing', async () => {
