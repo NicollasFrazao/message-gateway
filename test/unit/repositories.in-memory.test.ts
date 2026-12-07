@@ -2,8 +2,21 @@ import { randomUUID } from 'node:crypto';
 import { describe, it } from 'vitest';
 import { accountRepositoryContract } from '../contract/account-repository.contract.js';
 import { apiKeyRepositoryContract } from '../contract/api-key-repository.contract.js';
+import { idempotencyStoreContract } from '../contract/idempotency-store.contract.js';
+import { messageRepositoryContract } from '../contract/message-repository.contract.js';
 import { optOutRepositoryContract } from '../contract/opt-out-repository.contract.js';
+import { outboxContract } from '../contract/outbox.contract.js';
+import { submissionUnitOfWorkContract } from '../contract/submission-unit-of-work.contract.js';
 import { InMemoryAccountRepository, InMemoryApiKeyRepository, InMemoryOptOutRepository } from '../support/in-memory-repositories.js';
+import {
+  InMemoryIdempotencyStore,
+  InMemoryMessageRepository,
+  InMemoryOutbox,
+  InMemorySubmissionUnitOfWork,
+} from '../support/in-memory-submission.js';
+
+/** A new account id; in memory, nothing needs to exist for a row to belong to it. */
+const existingAccount = (): Promise<string> => Promise.resolve(`acct-${randomUUID()}`);
 
 describe('AccountRepository in memory', () => {
   it.each(accountRepositoryContract)('$name', async ({ check }) => {
@@ -15,7 +28,7 @@ describe('ApiKeyRepository in memory', () => {
   it.each(apiKeyRepositoryContract)('$name', async ({ check }) => {
     await check({
       keys: new InMemoryApiKeyRepository(),
-      existingAccount: () => Promise.resolve(`acct-${randomUUID()}`),
+      existingAccount,
     });
   });
 });
@@ -24,7 +37,54 @@ describe('OptOutRepository in memory', () => {
   it.each(optOutRepositoryContract)('$name', async ({ check }) => {
     await check({
       optOuts: new InMemoryOptOutRepository(),
-      existingAccount: () => Promise.resolve(`acct-${randomUUID()}`),
+      existingAccount,
+    });
+  });
+});
+
+describe('MessageRepository in memory', () => {
+  it.each(messageRepositoryContract)('$name', async ({ check }) => {
+    await check({
+      messages: new InMemoryMessageRepository(),
+      existingAccount,
+    });
+  });
+});
+
+describe('IdempotencyStore in memory', () => {
+  it.each(idempotencyStoreContract)('$name', async ({ check }) => {
+    await check({
+      store: new InMemoryIdempotencyStore(),
+      existingAccount,
+    });
+  });
+});
+
+describe('Outbox in memory', () => {
+  it.each(outboxContract)('$name', async ({ check }) => {
+    const outbox = new InMemoryOutbox();
+
+    await check({
+      outbox,
+      messages: new InMemoryMessageRepository(),
+      existingAccount,
+      entriesOf: (messageId) => Promise.resolve(outbox.entries.filter((entry) => entry.messageId === messageId)),
+    });
+  });
+});
+
+describe('SubmissionUnitOfWork in memory', () => {
+  it.each(submissionUnitOfWorkContract)('$name', async ({ check }) => {
+    const unitOfWork = new InMemorySubmissionUnitOfWork();
+    const { stores } = unitOfWork;
+
+    await check({
+      unitOfWork,
+      existingAccount,
+      messages: stores.messages,
+      idempotency: stores.idempotency,
+      optOuts: stores.optOuts,
+      entriesOf: (messageId) => Promise.resolve(stores.outbox.entries.filter((entry) => entry.messageId === messageId)),
     });
   });
 });

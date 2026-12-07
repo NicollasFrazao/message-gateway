@@ -181,6 +181,11 @@ describe('the OpenAPI document', () => {
         'query',
         false,
       ],
+      [
+        'If-None-Match',
+        'header',
+        false,
+      ],
     ]);
 
     expect(Object.keys(list.responses)).toEqual([
@@ -214,5 +219,61 @@ describe('the OpenAPI document', () => {
     ]);
 
     expect(remove.responses[204]).toEqual({ description: 'The opt-out is deleted.' });
+  });
+
+  it('documents the Idempotency-Key, the Location of a submission and the Retry-After of a 409', async () => {
+    const document = await fetchDocument();
+
+    const submit = operation(
+      document,
+      '/v1/messages',
+      'post',
+    );
+
+    expect(submit.parameters).toEqual([
+      expect.objectContaining({
+        name: 'Idempotency-Key',
+        in: 'header',
+        required: true,
+        schema: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 255,
+        },
+      }),
+    ]);
+
+    expect(Object.keys(submit.responses)).toEqual([
+      '201',
+      '400',
+      '401',
+      '406',
+      '409',
+      '415',
+      '422',
+      '500',
+    ]);
+
+    expect(Object.keys(submit.responses[201]?.headers ?? {})).toEqual(['Location']);
+    expect(Object.keys(submit.responses[409]?.headers ?? {})).toEqual(['Retry-After']);
+  });
+
+  it('keeps the free-form maps of a message as maps of strings, without renaming their keys', async () => {
+    const document = await fetchDocument();
+
+    const read = operation(
+      document,
+      '/v1/messages/{id}',
+      'get',
+    );
+
+    const properties = read.responses[200]?.content?.['application/json']?.schema.properties ?? {};
+
+    expect(Object.keys(properties)).toContain('scheduled_at');
+
+    expect(properties.metadata).toMatchObject({
+      type: 'object',
+      additionalProperties: { type: 'string' },
+    });
   });
 });

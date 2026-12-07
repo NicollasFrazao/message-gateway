@@ -33,6 +33,39 @@ auth hook -> account id -> getAccount(accounts, id) -> SELECT ... FROM accounts 
   -> 200 {"id","name","rate_limit_per_second","burst"}       (404 not_found if the row is gone)
 ```
 
+## Today: `POST /v1/messages`
+
+```
+auth hook -> account id
+validator compiler      snake_case -> camelCase, except the keys of metadata and push content.data;
+                        strict per-channel schema (discriminated by channel) -> or 422 + pointers
+handler                 Idempotency-Key header missing -> 400 idempotency_key_missing
+submitMessage           parseIdempotencyKey (1..255, else 422), Message.create (domain rules, else 422),
+                        messageFingerprint -- all before the transaction
+  BEGIN ISOLATION LEVEL READ COMMITTED                  (PostgresSubmissionUnitOfWork, one pool client)
+    pg_try_advisory_xact_lock(hashtextextended(length(account) || ':' || account || key, 0))
+      false                    -> ROLLBACK; 409 idempotency_key_in_flight + Retry-After: 1
+    SELECT ... FROM idempotency_keys WHERE account_id, key
+      found, same fingerprint  -> COMMIT; replay the stored status, headers (Location) and body
+      found, other fingerprint -> ROLLBACK; 422 idempotency_key_reused
+    SELECT EXISTS (opt_outs)   -> opted out: message.reject(now, 'opted_out'), no outbox row
+                                  otherwise: message.enqueue(now)
+    INSERT INTO messages; INSERT INTO message_events (accepted, then queued or rejected)
+    INSERT INTO outbox (partition_key = account, available_at = scheduled_at ?? now)   only when queued
+    respond(message)           the HTTP layer serializes the 201 body (snake_case) and Location
+    INSERT INTO idempotency_keys (fingerprint, status, headers, body)
+  COMMIT
+  -> 201, the prepared body sent as is (no serializer), Location: /v1/messages/{id}
+```
+
+## Today: `GET /v1/messages/{id}`
+
+```
+auth hook -> account id -> getMessage(messages, account, id)
+  SELECT the message WHERE id AND account_id, with its events as json_agg ORDER BY seq
+  -> 200 with a weak ETag (304 to a matching If-None-Match); 404 not_found for another account's id
+```
+
 ## Today: `GET /health/ready`
 
 ```
@@ -64,13 +97,14 @@ src/migrate.ts -> loadConfig() -> createPool(DATABASE_URL, 1) -> migrate(pool)
 ## The message path the phases build
 
 The target design, recorded here so each phase fits into it; the details land with the phases
-(umbrella issue #1).
+(umbrella issue #1). The submission half exists (above); the rate limit and the worker do not yet,
+so outbox rows accumulate until the drain lands (TD-05 in [tech-debt.md](tech-debt.md)).
 
 ```
 POST (submit a message, Idempotency-Key)
   -> API: validate, check opt-out and rate limit
   -> one transaction: claim the idempotency key, INSERT the message, INSERT its outbox record
-  -> 202 with the message id
+  -> 201 with the message and its Location
 worker (any number of replicas)
   -> claim due outbox records (SELECT ... FOR UPDATE SKIP LOCKED)
   -> pick a provider whose circuit breaker is closed; call it

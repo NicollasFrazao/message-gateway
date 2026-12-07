@@ -1,11 +1,20 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, describe, it } from 'vitest';
 import { PostgresAccountRepository } from '../../src/infrastructure/postgres-account-repository.js';
+import type { OutboxEntry } from '../../src/application/ports.js';
 import { PostgresApiKeyRepository } from '../../src/infrastructure/postgres-api-key-repository.js';
+import { PostgresIdempotencyStore } from '../../src/infrastructure/postgres-idempotency-store.js';
+import { PostgresMessageRepository } from '../../src/infrastructure/postgres-message-repository.js';
 import { PostgresOptOutRepository } from '../../src/infrastructure/postgres-opt-out-repository.js';
+import { PostgresOutbox } from '../../src/infrastructure/postgres-outbox.js';
+import { PostgresSubmissionUnitOfWork } from '../../src/infrastructure/postgres-submission-unit-of-work.js';
 import { accountRepositoryContract } from '../contract/account-repository.contract.js';
 import { apiKeyRepositoryContract } from '../contract/api-key-repository.contract.js';
+import { idempotencyStoreContract } from '../contract/idempotency-store.contract.js';
+import { messageRepositoryContract } from '../contract/message-repository.contract.js';
 import { optOutRepositoryContract } from '../contract/opt-out-repository.contract.js';
+import { outboxContract } from '../contract/outbox.contract.js';
+import { submissionUnitOfWorkContract } from '../contract/submission-unit-of-work.contract.js';
 import { testPool } from './helpers.js';
 
 const pool = testPool();
@@ -24,6 +33,26 @@ async function existingAccount(): Promise<string> {
   );
 
   return id;
+}
+
+/** The outbox entries of a message, read with raw SQL, as the port has no reader. */
+async function entriesOf(messageId: string): Promise<OutboxEntry[]> {
+  const { rows } = await pool.query<{
+    message_id: string;
+    message_created_at: Date;
+    partition_key: string;
+    available_at: Date;
+  }>(
+    'SELECT message_id, message_created_at, partition_key, available_at FROM outbox WHERE message_id = $1',
+    [messageId],
+  );
+
+  return rows.map((row) => ({
+    messageId: row.message_id,
+    messageCreatedAt: row.message_created_at,
+    partitionKey: row.partition_key,
+    availableAt: row.available_at,
+  }));
 }
 
 describe('AccountRepository in PostgreSQL', () => {
@@ -46,6 +75,48 @@ describe('OptOutRepository in PostgreSQL', () => {
     await check({
       optOuts: new PostgresOptOutRepository(pool),
       existingAccount,
+    });
+  });
+});
+
+describe('MessageRepository in PostgreSQL', () => {
+  it.each(messageRepositoryContract)('$name', async ({ check }) => {
+    await check({
+      messages: new PostgresMessageRepository(pool),
+      existingAccount,
+    });
+  });
+});
+
+describe('IdempotencyStore in PostgreSQL', () => {
+  it.each(idempotencyStoreContract)('$name', async ({ check }) => {
+    await check({
+      store: new PostgresIdempotencyStore(pool),
+      existingAccount,
+    });
+  });
+});
+
+describe('Outbox in PostgreSQL', () => {
+  it.each(outboxContract)('$name', async ({ check }) => {
+    await check({
+      outbox: new PostgresOutbox(pool),
+      messages: new PostgresMessageRepository(pool),
+      existingAccount,
+      entriesOf,
+    });
+  });
+});
+
+describe('SubmissionUnitOfWork in PostgreSQL', () => {
+  it.each(submissionUnitOfWorkContract)('$name', async ({ check }) => {
+    await check({
+      unitOfWork: new PostgresSubmissionUnitOfWork(pool),
+      existingAccount,
+      messages: new PostgresMessageRepository(pool),
+      idempotency: new PostgresIdempotencyStore(pool),
+      optOuts: new PostgresOptOutRepository(pool),
+      entriesOf,
     });
   });
 });

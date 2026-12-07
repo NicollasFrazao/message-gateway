@@ -3,6 +3,7 @@ import type pg from 'pg';
 import { Authenticator } from '../../../src/application/authenticate.js';
 import { createAccount, type CreatedAccount } from '../../../src/application/create-account.js';
 import { getAccount } from '../../../src/application/get-account.js';
+import { messageUseCases } from '../../../src/application/messages.js';
 import { optOutUseCases } from '../../../src/application/opt-outs.js';
 import type { Clock } from '../../../src/application/ports.js';
 import { buildApp } from '../../../src/http/app.js';
@@ -10,7 +11,9 @@ import { cryptoKeyGenerator, uuidIdGenerator } from '../../../src/infrastructure
 import { pingDatabase } from '../../../src/infrastructure/database.js';
 import { PostgresAccountRepository } from '../../../src/infrastructure/postgres-account-repository.js';
 import { PostgresApiKeyRepository } from '../../../src/infrastructure/postgres-api-key-repository.js';
+import { PostgresMessageRepository } from '../../../src/infrastructure/postgres-message-repository.js';
 import { PostgresOptOutRepository } from '../../../src/infrastructure/postgres-opt-out-repository.js';
+import { PostgresSubmissionUnitOfWork } from '../../../src/infrastructure/postgres-submission-unit-of-work.js';
 import { systemClock } from '../../../src/infrastructure/system-clock.js';
 import { ConformantClient } from './openapi-conformance.js';
 
@@ -27,7 +30,7 @@ export interface IntegrationApp {
 interface IntegrationAppOptions {
   /** How long the authenticator reuses a lookup. */
   cacheTtlMs?: number;
-  /** The clock opt-outs are created at; the system clock when left out. */
+  /** The clock opt-outs and messages are created at; the system clock when left out. */
   clock?: Clock;
 }
 
@@ -59,6 +62,12 @@ export async function integrationApp(
     ),
     optOuts: optOutUseCases({
       optOuts,
+      clock: options.clock ?? systemClock,
+      ids: uuidIdGenerator,
+    }),
+    messages: messageUseCases({
+      unitOfWork: new PostgresSubmissionUnitOfWork(pool),
+      messages: new PostgresMessageRepository(pool),
       clock: options.clock ?? systemClock,
       ids: uuidIdGenerator,
     }),

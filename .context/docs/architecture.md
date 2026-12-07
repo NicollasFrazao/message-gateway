@@ -73,6 +73,7 @@ parameter), no package. Every refusal is a `DomainError` subclass with a stable 
 | `circuit-breaker.ts` | `CircuitBreaker`, an immutable value: closed, open, half-open |
 | `retry-policy.ts` | Result classification, exponential backoff with full jitter, attempts and the `expiresAt` deadline |
 | `fingerprint.ts` | `messageFingerprint`, the idempotency fingerprint of a normalised message |
+| `idempotency-key.ts` | `parseIdempotencyKey`: 1 to 255 characters (`IDEMPOTENCY_KEY_MAX_LENGTH`), or `InvalidIdempotencyKeyError` |
 | `account.ts` | `Account` (`id`, trimmed `name`, `rateLimit` with `perSecond` and `burst`) and `DEFAULT_RATE_LIMIT`; `Account.create` checks the same rules as the `accounts` CHECKs |
 | `errors.ts` | `DomainError` and its typed subclasses |
 
@@ -83,12 +84,14 @@ through ports.
 
 | Module | What it holds |
 | --- | --- |
-| `ports.ts` | `AccountRepository` (`create`, `findById`), `ApiKeyRepository` (`create`, `findActiveByHash`, `revoke`), `Clock`, `IdGenerator`, `KeyGenerator` (random secret, SHA-256) |
-| `errors.ts` | `ApplicationError` with a stable `code`: `unauthenticated`, `not_found` |
+| `ports.ts` | `AccountRepository` (`create`, `findById`), `ApiKeyRepository` (`create`, `findActiveByHash`, `revoke`), `OptOutRepository`, `MessageRepository` (`insert`, `findById` → the `StoredMessage` read model), `IdempotencyStore` (`tryLock`, `find`, `save`), `Outbox` (`add`; writer only), `SubmissionUnitOfWork` (`run(work)`, see [Transactions](#transactions)), `Clock`, `IdGenerator`, `KeyGenerator` (random secret, SHA-256) |
+| `errors.ts` | `ApplicationError` with a stable `code`: `unauthenticated`, `not_found`, `idempotency_key_in_flight` (`IdempotencyKeyInFlightError`), `idempotency_key_reused` (`IdempotencyKeyReusedError`) |
 | `api-key.ts` | The key format: `mgw_` and 32 random bytes in base64url; the 12-character display prefix |
 | `create-account.ts` | `createAccount`: the account, its first key, and the key in clear once |
 | `authenticate.ts` | `Authenticator`: key → account id, with the TTL cache (see [security.md](security.md)) |
 | `get-account.ts` | `getAccount`: the account by id, or `not_found` |
+| `opt-outs.ts` | The opt-out use cases: create (idempotent), get, list, delete |
+| `messages.ts` | `submitMessage` (idempotent submission in one transaction, [ADR 0005](adr/0005-idempotency-stored-with-the-response.md)) and `getMessage` |
 
 ### The HTTP layer
 
@@ -96,21 +99,24 @@ The conventions every route inherits are in [api-conventions.md](api-conventions
 
 | Module | What it holds |
 | --- | --- |
-| `app.ts` | `buildApp({ authenticator, getAccount, probes, requestIds, logger?, extraRoutes? })` |
+| `app.ts` | `buildApp({ authenticator, getAccount, optOuts, messages, digest, probes, requestIds, logger?, extraRoutes? })` |
 | `http-constants.ts` | Status codes, header names and media types, by name |
 | `problem.ts` | The problem schema, `HttpProblem`, and the error and not-found handlers |
 | `request-id.ts` | `genReqId` from `X-Request-Id` or a new id, and the echo on every response |
-| `case.ts` | Deep snake_case ⇄ camelCase, and JSON Pointers |
+| `case.ts` | Deep snake_case ⇄ camelCase except inside free-form maps, and JSON Pointers |
+| `free-form.ts` | `freeFormMap` marks a zod schema whose keys are the client's data (metadata, push data); `freeFormMapsOf` finds them in a schema |
 | `validation.ts` | The zod validator and serializer compilers, the JSON-only body parser, the `Accept` check |
 | `auth.ts` | The Bearer `onRequest` hook on `/v1/` |
 | `openapi.ts` | `RouteRegistry`: registers routes and writes the OpenAPI 3.1 document |
-| `routes/` | `health.ts`, `account.ts`, `openapi.ts` |
+| `etag.ts` | Weak `ETag`s and the `If-None-Match` 304 |
+| `pagination.ts` | `limit`, the opaque cursor, the page body and the `Link` header |
+| `routes/` | `health.ts`, `account.ts`, `opt-outs.ts`, `messages.ts`, `openapi.ts` |
 
 ## Composition roots
 
 - `src/api.ts` reads the configuration, opens the pool, builds the repositories, the
-  `Authenticator` (with `API_KEY_CACHE_TTL_SECONDS`) and the `database` probe, hands them to
-  `buildApp`, and listens on `PORT`. The HTTP layer never imports the pool or `node:crypto`: it
+  `PostgresSubmissionUnitOfWork`, the `Authenticator` (with `API_KEY_CACHE_TTL_SECONDS`) and the
+  `database` probe, hands them to `buildApp`, and listens on `PORT`. The HTTP layer never imports the pool or `node:crypto`: it
   receives functions and objects that implement the application's ports.
 - `src/create-account.ts` is the entry point of `npm run account:create -- --name <name>`: it parses
   `--name` with `node:util` `parseArgs`, wires the PostgreSQL repositories and the crypto adapters
@@ -121,6 +127,35 @@ The conventions every route inherits are in [api-conventions.md](api-conventions
 - `src/worker.ts` reads the configuration, opens the pool, checks the database and stays up until
   `SIGINT` / `SIGTERM`. The outbox drain is wired here when it lands.
 - Both close the pool on `SIGINT` and `SIGTERM`.
+
+## Transactions
+
+A use case that must write several things atomically asks for a **unit of work** port instead of
+the repositories themselves. `SubmissionUnitOfWork` is the first:
+
+```ts
+interface SubmissionUnitOfWork {
+  run<Result>(work: (scope: SubmissionScope) => Promise<Result>): Promise<Result>;
+}
+// SubmissionScope: { messages, idempotency, outbox, optOuts }, all bound to one transaction
+```
+
+- `run` opens a transaction, hands `work` a **scope** of repositories bound to it, commits when
+  `work` resolves, and rolls back and rethrows when it throws. The use case never sees `BEGIN`,
+  `COMMIT` or a connection, so the application still imports only the domain.
+- `work` uses only the scope's repositories. A repository taken from elsewhere would run on another
+  connection, outside the transaction.
+- Work that needs no database (parsing, domain rules, hashing) runs **before** `run`, so the
+  transaction stays short and holds its connection only for the statements.
+- The PostgreSQL adapter (`src/infrastructure/postgres-submission-unit-of-work.ts`) checks out one
+  client, runs `BEGIN ISOLATION LEVEL READ COMMITTED`, and builds the scope's repositories on that
+  client: every PostgreSQL repository takes a `Queryable` (the pool or a transaction's client). A
+  client whose `ROLLBACK` fails is destroyed instead of returned to the pool.
+- The in-memory adapter (`test/support/in-memory-submission.ts`) stages the writes and applies them
+  on success, and holds idempotency locks per run, so the unit tests see commit, rollback and a key
+  in flight. Both run the same contract (`test/contract/submission-unit-of-work.contract.ts`).
+- A new transactional use case declares its own unit of work port with the scope it needs, rather
+  than widening this one.
 
 ## Configuration
 
@@ -153,9 +188,14 @@ An empty variable counts as unset.
 | `accounts` | `002_accounts.sql` | `id` (1 to 128 characters), `name` (1 to 200 after trimming), `rate_limit_per_sec` > 0, `burst` ≥ `rate_limit_per_sec`, `created_at` |
 | `api_keys` | `003_api_keys.sql` | `id`, `account_id` → `accounts`, `key_hash` (32 bytes, unique), `key_prefix`, `created_at`, `revoked_at` (≥ `created_at`), indexed by `account_id` |
 | `opt_outs` | `004_opt_outs.sql` | `id` (1 to 128 characters), `account_id` → `accounts`, `channel` (`email`, `sms`, `push`), `recipient` (normalised, 1 to 4096 characters, trimmed), `created_at`; primary key (`id`, `created_at`), unique (`account_id`, `channel`, `recipient`), indexed by (`account_id`, `channel`, `created_at`, `id`) |
+| `messages` | `005_messages.sql` | `id` (1 to 128), `account_id` → `accounts`, `batch_id` (nullable, 1 to 128, no foreign key), `channel`, `recipient` (as in `opt_outs`), `content` and `metadata` (jsonb objects), `status` (the seven of `MessageStatus`), `attempts` ≥ 0, `last_provider`, `scheduled_at`, `created_at`; primary key (`id`, `created_at`), indexed by (`account_id`, `created_at DESC`, `id DESC`) |
+| `message_events` | `005_messages.sql` | (`message_id`, `message_created_at`) → `messages`, `seq` ≥ 1, `type` (a status), `at`, `attempt` (null or ≥ 1), `provider`, `reason`; primary key (`message_id`, `message_created_at`, `seq`); **append-only**: a trigger refuses `UPDATE` and `DELETE` |
+| `outbox` | `005_messages.sql` | (`message_id`, `message_created_at`) → `messages` and primary key, `partition_key` (the account id, 1 to 128), `available_at` (indexed), `attempts` ≥ 0 |
+| `idempotency_keys` | `005_messages.sql` | `account_id` → `accounts`, `key` (1 to 255), `fingerprint`, `response_status` (100 to 599), `response_headers` (jsonb object), `response_body` (text, the exact bytes), `created_at` (indexed); primary key (`account_id`, `key`) |
 
 `accounts` and `api_keys` are small, so they keep a plain primary key and are not partitioned.
-`opt_outs` is a large table: `created_at` is in its primary key, ready for partitioning by it (#10).
+`opt_outs`, `messages`, `message_events` and `outbox` are large tables: the (message's) `created_at`
+is in their primary key, ready for partitioning by it (#10).
 Ids are server-generated UUIDs stored as `text`.
 
 ## Health

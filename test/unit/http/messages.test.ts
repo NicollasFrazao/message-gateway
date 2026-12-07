@@ -1,0 +1,328 @@
+import { describe, expect, it } from 'vitest';
+import { ApplicationError } from '../../../src/application/errors.js';
+import { AUTHORIZED, GOOD_KEY, testApp } from '../../support/http.js';
+import { InMemorySubmissionUnitOfWork } from '../../support/in-memory-submission.js';
+
+const OTHER_KEY = `mgw_${'O'.repeat(43)}`;
+
+const SMS = {
+  channel: 'sms',
+  recipient: '+55 11 98765-4321',
+  content: { text: 'Your code is 1234' },
+  metadata: {
+    orderId: 'A-1',
+    'Customer-Ref': 'c 42',
+  },
+};
+
+/** An app whose authenticator knows two keys, of two accounts. */
+function twoAccountApp(unitOfWork?: InMemorySubmissionUnitOfWork) {
+  return testApp({
+    authenticate: (key) => {
+      if (key === GOOD_KEY) {
+        return Promise.resolve('acct_unit');
+      }
+
+      if (key === OTHER_KEY) {
+        return Promise.resolve('acct_other');
+      }
+
+      return Promise.reject(new ApplicationError(
+        'unauthenticated',
+        'a valid API key is required',
+      ));
+    },
+    ...(unitOfWork === undefined ? {} : { unitOfWork }),
+  });
+}
+
+describe('POST /v1/messages', () => {
+  it('answers 201 with the message, its Location, and the free-form keys as written', async () => {
+    const response = await testApp().inject({
+      method: 'POST',
+      url: '/v1/messages',
+      headers: {
+        ...AUTHORIZED,
+        'idempotency-key': 'key-1',
+      },
+      payload: SMS,
+    });
+
+    expect(response.statusCode).toBe(201);
+    expect(response.headers.location).toBe('/v1/messages/msg-1');
+    expect(response.headers['content-type']).toMatch(/^application\/json/);
+
+    expect(response.json()).toMatchObject({
+      id: 'msg-1',
+      status: 'queued',
+      channel: 'sms',
+      recipient: '+5511987654321',
+      content: {
+        text: 'Your code is 1234',
+        encoding: 'gsm7',
+        segments: 1,
+      },
+      metadata: SMS.metadata,
+      scheduled_at: null,
+      attempts: 0,
+      events: [
+        { type: 'accepted' },
+        { type: 'queued' },
+      ],
+    });
+  });
+
+  it('keeps push data keys and reads an e-mail with HTML and a schedule', async () => {
+    const app = testApp();
+
+    const push = await app.inject({
+      method: 'POST',
+      url: '/v1/messages',
+      headers: {
+        ...AUTHORIZED,
+        'idempotency-key': 'push',
+      },
+      payload: {
+        channel: 'push',
+        recipient: 'd'.repeat(64),
+        content: {
+          title: 'Hi',
+          body: 'There',
+          data: {
+            deepLink: 'app://orders/1',
+            snake_key: 'kept',
+          },
+        },
+      },
+    });
+
+    expect(push.json()).toMatchObject({
+      content: {
+        data: {
+          deepLink: 'app://orders/1',
+          snake_key: 'kept',
+        },
+      },
+      metadata: {},
+    });
+
+    const email = await app.inject({
+      method: 'POST',
+      url: '/v1/messages',
+      headers: {
+        ...AUTHORIZED,
+        'idempotency-key': 'email',
+      },
+      payload: {
+        channel: 'email',
+        recipient: 'jane@example.com',
+        content: {
+          subject: 'Hello',
+          text: 'Hi',
+          html: '<p>Hi</p>',
+        },
+        scheduled_at: '2026-12-08T09:30:00-03:00',
+      },
+    });
+
+    expect(email.json()).toMatchObject({
+      content: { html: '<p>Hi</p>' },
+      scheduled_at: '2026-12-08T12:30:00.000Z',
+    });
+  });
+
+  it('answers a retry with the same bytes, status and Location', async () => {
+    const app = testApp();
+
+    const send = () => app.inject({
+      method: 'POST',
+      url: '/v1/messages',
+      headers: {
+        ...AUTHORIZED,
+        'idempotency-key': 'retry',
+      },
+      payload: SMS,
+    });
+
+    const first = await send();
+    const second = await send();
+
+    expect(second.statusCode).toBe(201);
+    expect(second.headers.location).toBe(first.headers.location);
+    expect(second.body).toBe(first.body);
+  });
+
+  it.each([
+    {
+      name: 'no Idempotency-Key',
+      headers: {},
+      payload: SMS,
+      status: 400,
+      code: 'idempotency_key_missing',
+    },
+    {
+      name: 'an Idempotency-Key of 256 characters',
+      headers: { 'idempotency-key': 'k'.repeat(256) },
+      payload: SMS,
+      status: 422,
+      code: 'invalid_idempotency_key',
+    },
+    {
+      name: 'a recipient that does not parse',
+      headers: { 'idempotency-key': 'bad-recipient' },
+      payload: {
+        ...SMS,
+        recipient: 'nobody',
+      },
+      status: 422,
+      code: 'invalid_recipient',
+    },
+  ])('refuses $name', async ({
+    headers,
+    payload,
+    status,
+    code,
+  }) => {
+    const response = await testApp().inject({
+      method: 'POST',
+      url: '/v1/messages',
+      headers: {
+        ...AUTHORIZED,
+        ...headers,
+      },
+      payload,
+    });
+
+    expect(response.statusCode).toBe(status);
+    expect(response.json()).toMatchObject({ code });
+  });
+
+  it('refuses the same key with another body with 422 idempotency_key_reused', async () => {
+    const app = testApp();
+
+    await app.inject({
+      method: 'POST',
+      url: '/v1/messages',
+      headers: {
+        ...AUTHORIZED,
+        'idempotency-key': 'reused',
+      },
+      payload: SMS,
+    });
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/v1/messages',
+      headers: {
+        ...AUTHORIZED,
+        'idempotency-key': 'reused',
+      },
+      payload: {
+        ...SMS,
+        content: { text: 'Something else' },
+      },
+    });
+
+    expect(response.statusCode).toBe(422);
+    expect(response.json()).toMatchObject({ code: 'idempotency_key_reused' });
+  });
+
+  it('answers 409 with Retry-After while another request holds the key', async () => {
+    const unitOfWork = new InMemorySubmissionUnitOfWork();
+    const app = twoAccountApp(unitOfWork);
+
+    const response = await unitOfWork.run(async (scope) => {
+      await scope.idempotency.tryLock(
+        'acct_unit',
+        'busy',
+      );
+
+      return app.inject({
+        method: 'POST',
+        url: '/v1/messages',
+        headers: {
+          ...AUTHORIZED,
+          'idempotency-key': 'busy',
+        },
+        payload: SMS,
+      });
+    });
+
+    expect(response.statusCode).toBe(409);
+    expect(response.headers['retry-after']).toBe('1');
+    expect(response.json()).toMatchObject({ code: 'idempotency_key_in_flight' });
+  });
+
+  it('points at an unknown property, a camelCase one, and a metadata value by its own key', async () => {
+    const response = await testApp().inject({
+      method: 'POST',
+      url: '/v1/messages',
+      headers: {
+        ...AUTHORIZED,
+        'idempotency-key': 'strict',
+      },
+      payload: {
+        ...SMS,
+        scheduledAt: '2026-12-08T09:30:00Z',
+        content: {
+          text: 'Hi',
+          subject: 'not for an SMS',
+        },
+        metadata: { orderId: 7 },
+      },
+    });
+
+    expect(response.statusCode).toBe(422);
+
+    expect(response.json<{ errors: { pointer: string }[] }>().errors.map((error) => error.pointer)).toEqual([
+      '/content/subject',
+      '/metadata/orderId',
+      '/scheduledAt',
+    ]);
+  });
+});
+
+describe('GET /v1/messages/{id}', () => {
+  it('answers the message with an ETag and 304, and 404 to another account', async () => {
+    const app = twoAccountApp();
+
+    const created = await app.inject({
+      method: 'POST',
+      url: '/v1/messages',
+      headers: {
+        ...AUTHORIZED,
+        'idempotency-key': 'read',
+      },
+      payload: SMS,
+    });
+
+    const read = await app.inject({
+      method: 'GET',
+      url: '/v1/messages/msg-1',
+      headers: AUTHORIZED,
+    });
+
+    expect(read.statusCode).toBe(200);
+    expect(read.body).toBe(created.body);
+    expect(read.headers.etag).toMatch(/^W\/"/u);
+
+    const revalidated = await app.inject({
+      method: 'GET',
+      url: '/v1/messages/msg-1',
+      headers: {
+        ...AUTHORIZED,
+        'if-none-match': String(read.headers.etag),
+      },
+    });
+
+    expect(revalidated.statusCode).toBe(304);
+
+    const theirs = await app.inject({
+      method: 'GET',
+      url: '/v1/messages/msg-1',
+      headers: { authorization: `Bearer ${OTHER_KEY}` },
+    });
+
+    expect(theirs.statusCode).toBe(404);
+  });
+});

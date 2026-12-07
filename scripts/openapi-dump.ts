@@ -24,6 +24,10 @@ const app = buildApp({
     list: () => Promise.reject(new Error(NOT_CALLED)),
     delete: () => Promise.reject(new Error(NOT_CALLED)),
   },
+  messages: {
+    submit: () => Promise.reject(new Error(NOT_CALLED)),
+    get: () => Promise.reject(new Error(NOT_CALLED)),
+  },
   digest: () => new Uint8Array(),
   probes: {},
   requestIds: { next: () => 'openapi-dump' },

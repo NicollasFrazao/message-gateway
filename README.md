@@ -8,7 +8,9 @@ limits, and signed status webhooks.
 Work in progress; the plan is in the [issues](https://github.com/NicollasFrazao/message-gateway/issues).
 Today the service has its foundation and the HTTP baseline: accounts with API keys, Bearer
 authentication, problem details, request ids, snake_case JSON, strict validation, an OpenAPI 3.1
-document, liveness and readiness checks, and a worker process that the outbox phase will put to work.
+document, liveness and readiness checks, opt-outs, and idempotent message submission that stores
+each message with its outbox record in one transaction. The worker process does not drain the
+outbox yet.
 
 ## Run it
 
@@ -28,6 +30,10 @@ curl -i localhost:3000/health/ready
 # 200 {"status":"ok","checks":{"database":"up"}}, or 503 {"status":"unavailable","checks":{"database":"down"}}
 curl -H "Authorization: Bearer mgw_..." localhost:3000/v1/account
 # 200 {"id":"...","name":"Acme","rate_limit_per_second":10,"burst":20}
+curl -i -H "Authorization: Bearer mgw_..." -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" localhost:3000/v1/messages \
+  -d '{"channel":"sms","recipient":"+55 11 98765-4321","content":{"text":"Your code is 1234"}}'
+# 201, Location: /v1/messages/..., {"id":"...","status":"queued",...}; the same key again gets the same bytes
 ```
 
 ## Configuration
@@ -54,6 +60,8 @@ process with the variable's name.
 | `GET` | `/v1/opt-outs` | Bearer | the account's opt-outs, paginated (`limit`, `cursor`, `channel`), with `ETag` |
 | `GET` | `/v1/opt-outs/{id}` | Bearer | one opt-out, with `ETag`; `404` for another account's |
 | `DELETE` | `/v1/opt-outs/{id}` | Bearer | `204`, then `404` |
+| `POST` | `/v1/messages` | Bearer | submits a message; needs `Idempotency-Key`: `201` with `Location`, the same bytes on a retry, `409` + `Retry-After` while the key is in flight, `422` for the key reused with another body |
+| `GET` | `/v1/messages/{id}` | Bearer | one message with its status history, with `ETag`; `404` for another account's |
 
 `GET /health` was replaced by `/health/live` and `/health/ready`. Errors are
 `application/problem+json` with a stable `code` and the `request_id`; bodies are snake_case JSON. The

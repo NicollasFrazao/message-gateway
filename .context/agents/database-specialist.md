@@ -25,9 +25,42 @@ scaffoldVersion: "2.0.0"
   (`account_id`, `channel`, `recipient`), which `insertOrGet` relies on through
   `ON CONFLICT ... DO NOTHING`; index (`account_id`, `channel`, `created_at`, `id`) for listing.
 
+- `messages` (`005_messages.sql`): `id` (1 to 128), `account_id` → `accounts`, `batch_id` (nullable,
+  1 to 128, deliberately no foreign key), `channel`, `recipient` (as in `opt_outs`), `content` and
+  `metadata` (jsonb, `jsonb_typeof = 'object'`), `status` in the seven `MessageStatus` values,
+  `attempts` ≥ 0, `last_provider`, `scheduled_at`, `created_at`. Primary key (`id`, `created_at`);
+  index (`account_id`, `created_at DESC`, `id DESC`) for listing an account's messages newest first.
+- `message_events`: (`message_id`, `message_created_at`) → `messages(id, created_at)`, `seq` ≥ 1,
+  `type` (a status), `at`, `attempt` (null or ≥ 1), `provider`, `reason`. Primary key
+  (`message_id`, `message_created_at`, `seq`). **Append-only**: the `message_events_append_only`
+  trigger raises `restrict_violation` (23001) on any `UPDATE` or `DELETE`; history is only added to.
+- `outbox`: primary key and foreign key (`message_id`, `message_created_at`), `partition_key` (the
+  account id, 1 to 128), `available_at` (indexed; the schedule or the submission time), `attempts` ≥ 0.
+  One row per queued message; a rejected message has none.
+- `idempotency_keys`: primary key (`account_id`, `key`), `account_id` → `accounts`, `key` 1 to 255,
+  `fingerprint`, `response_status` 100 to 599, `response_headers` (jsonb object), `response_body`
+  (text, never re-encoded, so a replay is byte for byte), `created_at` (indexed, for expiry).
+
 `accounts` and `api_keys` are small and keep a plain primary key; the large tables (opt-outs,
-messages, events, outbox) carry `created_at` in theirs for partitioning. The message, outbox and
-provider tables arrive with their phases; the outbox design is in [ADR 0002](../docs/adr/0002-transactional-outbox-in-postgresql.md).
+messages, events, outbox) carry `created_at` (the message's, in events and outbox) in theirs for
+partitioning. The outbox design is in [ADR 0002](../docs/adr/0002-transactional-outbox-in-postgresql.md);
+the idempotency design in [ADR 0005](../docs/adr/0005-idempotency-stored-with-the-response.md).
+
+## The submission transaction
+
+`PostgresSubmissionUnitOfWork` runs it on one pool client, `READ COMMITTED`, in this order:
+
+1. `pg_try_advisory_xact_lock(hashtextextended(length(account) || ':' || account || key, 0))`: a
+   non-blocking transaction lock per (account, key); `false` is a 409. The length prefix keeps
+   (`ab`, `c`) and (`a`, `bc`) apart.
+2. `SELECT` the key: replay or 422 when found.
+3. `SELECT EXISTS` on `opt_outs` for the normalised recipient.
+4. `INSERT` the message, then its events, then the outbox row (queued only), then the key.
+
+READ COMMITTED matters: the lookup in step 2 runs after the lock is taken, so it sees the key a
+request that held the lock before committed. Every repository takes a `Queryable` (the pool or a
+transaction's client), so the same classes serve both. Anything written to the outbox goes through
+this transaction, never through the pool.
 
 ## Rules
 

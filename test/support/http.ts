@@ -3,6 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import { afterEach } from 'vitest';
 import { z } from 'zod';
 import { ApplicationError } from '../../src/application/errors.js';
+import { messageUseCases } from '../../src/application/messages.js';
 import { optOutUseCases } from '../../src/application/opt-outs.js';
 import { Account } from '../../src/domain/account.js';
 import { InvalidRecipientError } from '../../src/domain/errors.js';
@@ -11,6 +12,7 @@ import type { RouteRegistry } from '../../src/http/openapi.js';
 import type { Probe } from '../../src/http/routes/health.js';
 import { FakeClock, sequentialIds } from './fakes.js';
 import { InMemoryOptOutRepository } from './in-memory-repositories.js';
+import { InMemorySubmissionUnitOfWork } from './in-memory-submission.js';
 
 /** The key the fake authenticator accepts. */
 export const GOOD_KEY = `mgw_${'G'.repeat(43)}`;
@@ -122,11 +124,14 @@ afterEach(async () => {
 interface TestAppOptions {
   probes?: Record<string, Probe>;
   authenticate?: AppDependencies['authenticator']['authenticate'];
+  /** The unit of work submissions run in; a new one over empty stores when left out. */
+  unitOfWork?: InMemorySubmissionUnitOfWork;
 }
 
 /** The app over fakes, with the test-only routes mounted; closed after the test. */
 export function testApp(options: TestAppOptions = {}): FastifyInstance {
   const optOuts = new InMemoryOptOutRepository();
+  const unitOfWork = options.unitOfWork ?? new InMemorySubmissionUnitOfWork({ optOuts });
 
   const app = buildApp({
     authenticator: {
@@ -149,6 +154,12 @@ export function testApp(options: TestAppOptions = {}): FastifyInstance {
       optOuts,
       clock: new FakeClock(),
       ids: sequentialIds('opt'),
+    }),
+    messages: messageUseCases({
+      unitOfWork,
+      messages: unitOfWork.stores.messages,
+      clock: new FakeClock(),
+      ids: sequentialIds('msg'),
     }),
     digest: (text) => createHash('sha256').update(text).digest(),
     probes: options.probes ?? { database: () => Promise.resolve() },

@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifySchemaCompiler, FastifySerializerCompiler } from 'fastify';
 import type { z } from 'zod';
-import { nonSnakeCaseKeys, toCamelCase, toJsonPointer, toSnakeCase, toWirePath, type PathSegment } from './case.js';
+import { nonSnakeCaseKeys, toCamelCase, toJsonPointer, toSnakeCase, toWirePath, type FreeFormMaps, type PathSegment } from './case.js';
+import { freeFormMapsOf } from './free-form.js';
 import { HttpHeader, HttpStatus, MediaType } from './http-constants.js';
 import { HttpProblem, type InvalidField } from './problem.js';
 
@@ -21,22 +22,31 @@ function pathOf(issue: z.core.$ZodIssue): PathSegment[] {
 }
 
 /** The fields a zod issue is about: one per unknown key, or the one it names. */
-function fieldsOf(issue: z.core.$ZodIssue): InvalidField[] {
-  const path = toWirePath(pathOf(issue));
+function fieldsOf(
+  issue: z.core.$ZodIssue,
+  maps: FreeFormMaps | undefined,
+): InvalidField[] {
+  const path = pathOf(issue);
 
   if (issue.code === 'unrecognized_keys') {
     return issue.keys.map((key) => ({
-      pointer: toJsonPointer([
-        ...path,
-        ...toWirePath([key]),
-      ]),
+      pointer: toJsonPointer(toWirePath(
+        [
+          ...path,
+          key,
+        ],
+        maps,
+      )),
       detail: UNKNOWN_PROPERTY,
     }));
   }
 
   return [
     {
-      pointer: toJsonPointer(path),
+      pointer: toJsonPointer(toWirePath(
+        path,
+        maps,
+      )),
       detail: issue.message,
     },
   ];
@@ -49,50 +59,76 @@ function fieldsOf(issue: z.core.$ZodIssue): InvalidField[] {
  * @remarks
  * This is the only place input changes case. The schemas are written in camelCase and are strict, so
  * an unknown property is a 422 with its JSON Pointer, written as the client sent it. A key that is not
- * snake_case is reported as unknown too, so `rateLimit` is never accepted for `rate_limit`.
+ * snake_case is reported as unknown too, so `rateLimit` is never accepted for `rate_limit`. The keys
+ * of a free-form map (see `freeFormMap`) are left as the client wrote them.
  */
-export const validatorCompiler: FastifySchemaCompiler<z.ZodType> = ({ schema }) => (data: unknown) => {
-  const result = schema.safeParse(toCamelCase(data));
+export const validatorCompiler: FastifySchemaCompiler<z.ZodType> = ({ schema }) => {
+  const maps = freeFormMapsOf(schema);
 
-  const errors: InvalidField[] = [
-    ...nonSnakeCaseKeys(data).map((path) => ({
-      pointer: toJsonPointer(path),
-      detail: UNKNOWN_PROPERTY,
-    })),
-    ...(result.success ? [] : result.error.issues.flatMap(fieldsOf)),
-  ];
+  return (data: unknown) => {
+    const result = schema.safeParse(toCamelCase(
+      data,
+      maps,
+    ));
 
-  if (
-    !result.success
-    || errors.length > 0
-  ) {
-    return {
-      error: new HttpProblem({
-        status: HttpStatus.unprocessableContent,
-        code: 'validation_failed',
-        detail: 'the request does not match its schema; see errors',
-        errors: errors.toSorted((
-          left,
-          right,
-        ) => left.pointer.localeCompare(right.pointer)),
-      }),
-    };
-  }
+    const errors: InvalidField[] = [
+      ...nonSnakeCaseKeys(
+        data,
+        maps,
+      ).map((path) => ({
+        pointer: toJsonPointer(path),
+        detail: UNKNOWN_PROPERTY,
+      })),
+      ...(result.success
+        ? []
+        : result.error.issues.flatMap((issue) => fieldsOf(
+            issue,
+            maps,
+          ))),
+    ];
 
-  return { value: result.data };
+    if (
+      !result.success
+      || errors.length > 0
+    ) {
+      return {
+        error: new HttpProblem({
+          status: HttpStatus.unprocessableContent,
+          code: 'validation_failed',
+          detail: 'the request does not match its schema; see errors',
+          errors: errors.toSorted((
+            left,
+            right,
+          ) => left.pointer.localeCompare(right.pointer)),
+        }),
+      };
+    }
+
+    return { value: result.data };
+  };
 };
 
 /**
- * Fastify's serializer compiler for zod schemas: the handler's camelCase result is checked against the
- * response schema and written in snake_case.
+ * The function that writes a handler's camelCase result for `schema`: checked against it and written
+ * in snake_case, but for the keys of its free-form maps.
  *
  * @remarks
  * This is the only place output changes case. Parsing the result with the strict schema makes a field
- * the schema does not list fail the response (a 500) instead of leaking.
+ * the schema does not list fail the response (a 500) instead of leaking. A route that sends a
+ * prepared body serializes it with this function too, so its bytes are what the serializer would
+ * have written.
  */
-export const serializerCompiler: FastifySerializerCompiler<z.ZodType> = ({ schema }) => {
-  return (data: unknown) => JSON.stringify(toSnakeCase(schema.parse(data)));
-};
+export function serializerFor(schema: z.ZodType): (data: unknown) => string {
+  const maps = freeFormMapsOf(schema);
+
+  return (data) => JSON.stringify(toSnakeCase(
+    schema.parse(data),
+    maps,
+  ));
+}
+
+/** Fastify's serializer compiler for zod schemas; see {@link serializerFor}. */
+export const serializerCompiler: FastifySerializerCompiler<z.ZodType> = ({ schema }) => serializerFor(schema);
 
 /** Whether an `Accept` header lets the API answer in JSON; no header accepts anything. */
 function acceptsJson(accept: string | undefined): boolean {

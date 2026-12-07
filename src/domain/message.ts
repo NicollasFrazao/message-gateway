@@ -189,6 +189,9 @@ export class Message {
 
   readonly metadata: Readonly<Record<string, string>>;
 
+  /** When the message was accepted, which is when it was created. */
+  readonly acceptedAt: Date;
+
   #status: MessageStatus = 'accepted';
 
   #attempts = 0;
@@ -208,6 +211,7 @@ export class Message {
     this.content = properties.content;
     this.scheduledAt = properties.scheduledAt;
     this.metadata = properties.metadata;
+    this.acceptedAt = acceptedAt;
 
     this.#record(
       acceptedAt,

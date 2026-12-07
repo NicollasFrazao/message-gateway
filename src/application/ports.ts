@@ -1,5 +1,7 @@
 import type { Account } from '../domain/account.js';
 import type { Channel } from '../domain/channel.js';
+import type { EmailContent, PushContent, SmsContent } from '../domain/content.js';
+import type { Message, MessageEvent, MessageStatus } from '../domain/message.js';
 import type { OptOut } from '../domain/opt-out.js';
 
 /** Where accounts are stored. */
@@ -131,4 +133,146 @@ export interface OptOutRepository {
     channel: Channel,
     recipient: string,
   ): Promise<boolean>;
+}
+
+/**
+ * A message as stored, the read model the API answers with.
+ *
+ * @remarks
+ * Plain data rather than a {@link Message}: reading a message never runs its rules again, and the
+ * status and the events are those of the store, whatever the worker did since.
+ */
+export interface StoredMessage {
+  readonly id: string;
+  readonly accountId: string;
+  readonly channel: Channel;
+  /** The normalised recipient: an e-mail address, an E.164 phone number or a device token. */
+  readonly recipient: string;
+  readonly content: EmailContent | SmsContent | PushContent;
+  readonly metadata: Readonly<Record<string, string>>;
+  readonly status: MessageStatus;
+  readonly attempts: number;
+  readonly scheduledAt: Date | null;
+  /** When the message was accepted. */
+  readonly createdAt: Date;
+  /** Every status change, oldest first. */
+  readonly events: readonly MessageEvent[];
+}
+
+/**
+ * Where messages are stored.
+ *
+ * @remarks
+ * Every read takes the account id, so an account never reaches another account's messages, even
+ * with a valid id.
+ */
+export interface MessageRepository {
+  /**
+   * Stores a new message and every event it has recorded.
+   *
+   * @throws whatever the store throws when a message with the same id and creation time exists, or the account does not.
+   */
+  insert(message: Message): Promise<void>;
+
+  /** The account's message with this id, with its events, or `null` when it has none. */
+  findById(
+    accountId: string,
+    id: string,
+  ): Promise<StoredMessage | null>;
+}
+
+/** A response the HTTP layer serialized, kept so a retry gets the same bytes. */
+export interface PreparedResponse {
+  readonly status: number;
+  /** Header names in lower case, such as `location`. */
+  readonly headers: Readonly<Record<string, string>>;
+  /** The body, exactly as sent. */
+  readonly body: string;
+}
+
+/** The first request made under an idempotency key, and the response it got. */
+export interface IdempotencyRecord {
+  readonly accountId: string;
+  readonly key: string;
+  /** What the request asked for; see `messageFingerprint`. */
+  readonly fingerprint: string;
+  readonly response: PreparedResponse;
+  readonly createdAt: Date;
+}
+
+/**
+ * Where idempotency keys and their responses are stored.
+ *
+ * @remarks
+ * Keys are per account: two accounts may use the same key for unrelated requests.
+ */
+export interface IdempotencyStore {
+  /**
+   * Takes the key for the rest of the current transaction, without waiting.
+   *
+   * @returns `true` when this transaction holds it now, `false` when another transaction does.
+   */
+  tryLock(
+    accountId: string,
+    key: string,
+  ): Promise<boolean>;
+
+  /** The record stored under the account's key, or `null` when there is none. */
+  find(
+    accountId: string,
+    key: string,
+  ): Promise<IdempotencyRecord | null>;
+
+  /**
+   * Stores the record.
+   *
+   * @throws whatever the store throws when the account already has the key, or the account does not exist.
+   */
+  save(record: IdempotencyRecord): Promise<void>;
+}
+
+/** The delivery work of a queued message, as the outbox stores it. */
+export interface OutboxEntry {
+  readonly messageId: string;
+  /** The creation time of the message, which is part of its key. */
+  readonly messageCreatedAt: Date;
+  /** What the drain spreads and orders work by; the account id. */
+  readonly partitionKey: string;
+  /** When the work becomes due: the schedule, or the submission time. */
+  readonly availableAt: Date;
+}
+
+/** The outbox, as the submission writes it; the worker reads it through a port of its own. */
+export interface Outbox {
+  /**
+   * Adds the delivery work of a message.
+   *
+   * @throws whatever the store throws when the message has work already, or does not exist.
+   */
+  add(entry: OutboxEntry): Promise<void>;
+}
+
+/** The repositories a submission uses, all bound to one transaction. */
+export interface SubmissionScope {
+  readonly messages: MessageRepository;
+  readonly idempotency: IdempotencyStore;
+  readonly outbox: Outbox;
+  readonly optOuts: OptOutRepository;
+}
+
+/**
+ * Runs the work of a submission in one transaction.
+ *
+ * @remarks
+ * The first transaction port. `work` receives repositories bound to the transaction and must use only
+ * them; everything it writes commits when it resolves, and nothing does when it throws. See
+ * architecture.md, "Transactions".
+ */
+export interface SubmissionUnitOfWork {
+  /**
+   * Runs `work` in a new transaction and commits it.
+   *
+   * @throws whatever `work` throws, after rolling the transaction back, or whatever the store throws on commit.
+   */
+  run<Result>(work: (scope: SubmissionScope) => Promise<Result>): Promise<Result>;
 }

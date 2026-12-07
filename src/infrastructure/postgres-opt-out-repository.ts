@@ -1,7 +1,7 @@
-import type pg from 'pg';
 import type { OptOutListQuery, OptOutRepository, StoredOptOut } from '../application/ports.js';
 import type { Channel } from '../domain/channel.js';
 import { OptOut } from '../domain/opt-out.js';
+import type { Queryable } from './database.js';
 
 /** A row of `opt_outs`, as `pg` returns it, with whether the statement inserted it. */
 interface OptOutRow {
@@ -49,9 +49,10 @@ function toOptOut(row: OptOutRow): OptOut {
 
 /** Opt-outs in the `opt_outs` table. */
 export class PostgresOptOutRepository implements OptOutRepository {
-  readonly #pool: pg.Pool;
+  readonly #pool: Queryable;
 
-  constructor(pool: pg.Pool) {
+  /** @param pool - The pool, or the client of the transaction the repository works in. */
+  constructor(pool: Queryable) {
     this.#pool = pool;
   }
 
