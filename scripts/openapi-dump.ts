@@ -26,6 +26,10 @@ const app = buildApp({
     },
     failClosed: false,
   },
+  backpressure: {
+    queueStats: { snapshot: () => Promise.reject(new Error(NOT_CALLED)) },
+    maxQueueLagSeconds: 1,
+  },
   getAccount: () => Promise.reject(new Error(NOT_CALLED)),
   optOuts: {
     create: () => Promise.reject(new Error(NOT_CALLED)),

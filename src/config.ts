@@ -9,6 +9,8 @@ const DEFAULT_REDIS_URL = 'redis://localhost:6379';
 const DEFAULT_IP_RATE_LIMIT_PER_SECOND = 20;
 /** The most requests one client IP may make to the authenticated routes at once. */
 const DEFAULT_IP_RATE_LIMIT_BURST = 40;
+/** How old, in seconds, the oldest due outbox row may get before submissions are refused. */
+const DEFAULT_MAX_QUEUE_LAG_SECONDS = 60;
 const UNIX_SOCKET_PROTOCOL = 'unix:';
 const REDIS_DATABASE_PARAMETER = 'db';
 
@@ -119,6 +121,7 @@ const schema = z.object({
   IP_RATE_LIMIT_PER_SECOND: positiveInteger(DEFAULT_IP_RATE_LIMIT_PER_SECOND),
   IP_RATE_LIMIT_BURST: positiveInteger(DEFAULT_IP_RATE_LIMIT_BURST),
   TRUST_PROXY: flag,
+  MAX_QUEUE_LAG_SECONDS: positiveInteger(DEFAULT_MAX_QUEUE_LAG_SECONDS),
 }).refine(
   (env) => env.IP_RATE_LIMIT_BURST >= env.IP_RATE_LIMIT_PER_SECOND,
   {
@@ -151,6 +154,11 @@ export interface Config {
    * the socket; turn it on only behind a proxy that overwrites the header.
    */
   trustProxy: boolean;
+  /**
+   * How old, in seconds, the oldest due outbox row may get before `POST` routes under `/v1/` answer
+   * 503 `queue_lagging`.
+   */
+  maxQueueLagSeconds: number;
 }
 
 /**
@@ -183,5 +191,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       burst: parsed.data.IP_RATE_LIMIT_BURST,
     },
     trustProxy: parsed.data.TRUST_PROXY,
+    maxQueueLagSeconds: parsed.data.MAX_QUEUE_LAG_SECONDS,
   };
 }

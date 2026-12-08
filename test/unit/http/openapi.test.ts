@@ -323,6 +323,41 @@ describe('the OpenAPI document', () => {
     }
   });
 
+  it('documents the 503 of a lagging queue, with Retry-After and the RateLimit headers, on the submissions only', async () => {
+    const document = await fetchDocument();
+
+    for (const path of [
+      '/v1/messages',
+      '/v1/message-batches',
+      '/v1/opt-outs',
+    ]) {
+      const submit = operation(
+        document,
+        path,
+        'post',
+      );
+
+      const unavailable = submit.responses[503];
+
+      expect(Object.keys(unavailable?.headers ?? {})).toEqual([
+        'Retry-After',
+        'RateLimit-Policy',
+        'RateLimit',
+      ]);
+
+      expect(unavailable?.headers?.['Retry-After']).toMatchObject({ description: expect.stringContaining('queue_lagging') as unknown });
+    }
+
+    const list = operation(
+      document,
+      '/v1/messages',
+      'get',
+    );
+
+    expect(Object.keys(list.responses[503]?.headers ?? {})).toEqual(['Retry-After']);
+    expect(JSON.stringify(list.responses[503]?.headers)).not.toContain('queue_lagging');
+  });
+
   it('keeps the free-form maps of a message as maps of strings, without renaming their keys', async () => {
     const document = await fetchDocument();
 

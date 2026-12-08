@@ -6,7 +6,7 @@ import { ApplicationError } from '../../src/application/errors.js';
 import { messageBatchUseCases } from '../../src/application/message-batches.js';
 import { messageUseCases } from '../../src/application/messages.js';
 import { optOutUseCases } from '../../src/application/opt-outs.js';
-import type { Metrics, RateLimiter } from '../../src/application/ports.js';
+import type { Metrics, QueueStats, RateLimiter } from '../../src/application/ports.js';
 import { Account, type RateLimit } from '../../src/domain/account.js';
 import { InvalidRecipientError } from '../../src/domain/errors.js';
 import { buildApp, type AppDependencies } from '../../src/http/app.js';
@@ -149,6 +149,10 @@ interface TestAppOptions {
   logger?: AppDependencies['logger'];
   /** Whether the client IP is read from `X-Forwarded-For`. */
   trustProxy?: boolean;
+  /** How far behind the outbox is; an empty outbox when left out. */
+  queueStats?: QueueStats;
+  /** How old the oldest due outbox row may get before submissions are refused; 60 when left out. */
+  maxQueueLagSeconds?: number;
 }
 
 /** The app over fakes, with the test-only routes mounted; closed after the test. */
@@ -173,6 +177,15 @@ export function testApp(options: TestAppOptions = {}): FastifyInstance {
       metrics: options.metrics ?? { increment: () => undefined },
       ipPolicy: options.ipPolicy ?? UNLIMITED,
       failClosed: options.failClosed ?? false,
+    },
+    backpressure: {
+      queueStats: options.queueStats ?? {
+        snapshot: () => Promise.resolve({
+          pending: 0,
+          oldestPendingAgeSeconds: 0,
+        }),
+      },
+      maxQueueLagSeconds: options.maxQueueLagSeconds ?? 60,
     },
     ...(options.logger === undefined ? {} : { logger: options.logger }),
     ...(options.trustProxy === undefined ? {} : { trustProxy: options.trustProxy }),

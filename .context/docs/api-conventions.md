@@ -75,6 +75,15 @@ shared by every replica ([ADR 0006](adr/0006-distributed-rate-limits-in-redis-fa
   `RateLimit` headers. With `RATE_LIMIT_FAIL_CLOSED=true` it is a **503**
   `rate_limiter_unavailable` with `Retry-After: 1`.
 
+## Backpressure
+
+A `POST` under `/v1/` (`/v1/messages`, `/v1/message-batches`, `/v1/opt-outs`) is refused while
+delivery lags behind: when the oldest due work in the outbox is older than `MAX_QUEUE_LAG_SECONDS`
+(default 60), it is a **503** `queue_lagging` with `Retry-After: 10`, so clients slow down rather than
+grow the queue. It runs after authentication and the account limit, so the response still carries
+`RateLimit` and `RateLimit-Policy`, and the request has used its token. `GET` routes are never
+refused. The lag is read at most about once a second; when it cannot be read, the request passes.
+
 ## Wire format
 
 - Request and response bodies are JSON (`application/json`); errors are
@@ -306,6 +315,7 @@ not-found handler:
 | 429 | `rate_limited` | the client IP or the account is over its rate limit (with `Retry-After`; see [Rate limits](#rate-limits)) |
 | 500 | `internal_error` | anything unexpected; the body says nothing about the cause, the log has it |
 | 503 | `rate_limiter_unavailable` | the rate limiter does not answer and `RATE_LIMIT_FAIL_CLOSED` is set (with `Retry-After: 1`) |
+| 503 | `queue_lagging` | a `POST` under `/v1/` while the oldest due outbox work is older than `MAX_QUEUE_LAG_SECONDS` (with `Retry-After: 10`; see [Backpressure](#backpressure)) |
 
 - `code` is stable and meant for clients to branch on; `title` and `detail` are for people and may
   change. `type` is `urn:message-gateway:problem:<code>`.
@@ -333,7 +343,9 @@ Successes are 200, **201** when a request created the resource, **204** when the
   each operation may answer (406 and 500 everywhere, 401, 429 and 503 behind authentication,
   400/415/422 with a body, plus the route's own). A 401 documents `WWW-Authenticate`, a 409, a 429
   and the 503 of an authenticated route `Retry-After`. The responses of an authenticated operation
-  document `RateLimit` and `RateLimit-Policy`, except its 401, 406 and 503.
+  document `RateLimit` and `RateLimit-Policy`, except its 401, 406 and 503; the 503 of a `POST`
+  under `/v1/` documents them too, as `queue_lagging` carries them, and its `Retry-After` names both
+  values.
 - Request headers are parameters `in: header`: those a route lists in `requestHeaders`
   (`Idempotency-Key`, required, 1 to 255 characters) and `If-None-Match` on conditional routes.
 - `npm run lint:openapi` dumps the document (`scripts/openapi-dump.ts`) and lints it with Redocly's

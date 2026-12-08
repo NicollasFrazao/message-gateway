@@ -1,6 +1,7 @@
 import { STATUS_CODES } from 'node:http';
 import type { FastifyInstance, FastifyRequest, FastifySchema } from 'fastify';
 import { z } from 'zod';
+import { isBackpressuredRoute } from './backpressure.js';
 import { camelToSnake } from './case.js';
 import { conditionalResponses, type Digest } from './etag.js';
 import {
@@ -9,6 +10,7 @@ import {
   HttpStatus,
   IN_FLIGHT_RETRY_AFTER_SECONDS,
   MediaType,
+  QUEUE_LAGGING_RETRY_AFTER_SECONDS,
   RATE_LIMITER_UNAVAILABLE_RETRY_AFTER_SECONDS,
 } from './http-constants.js';
 import { problemSchema } from './problem.js';
@@ -58,7 +60,10 @@ const PROBLEMS_OF_A_BODY: readonly number[] = [
   HttpStatus.unprocessableContent,
 ];
 
-/** What an authenticated operation may answer on top: over a rate limit, or the limiter down while failing closed. */
+/**
+ * What an authenticated operation may answer on top: over a rate limit, or the limiter down while
+ * failing closed; a submission also answers 503 while the outbox lags.
+ */
 const PROBLEMS_OF_AN_AUTHENTICATED_ROUTE: readonly number[] = [
   HttpStatus.tooManyRequests,
   HttpStatus.serviceUnavailable,
@@ -99,6 +104,16 @@ const PROBLEM_HEADERS: Readonly<Partial<Record<number, Readonly<Record<string, s
 /** The headers of the problem statuses particular to an authenticated route, each with its description. */
 const AUTHENTICATED_PROBLEM_HEADERS: Readonly<Partial<Record<number, Readonly<Record<string, string>>>>> = {
   [HttpStatus.serviceUnavailable]: { 'Retry-After': `Seconds to wait before retrying; always \`${RATE_LIMITER_UNAVAILABLE_RETRY_AFTER_SECONDS}\`.` },
+};
+
+/**
+ * The headers of the 503 of a submission, which also answers it, after the account was counted, while
+ * the outbox lags.
+ */
+const BACKPRESSURED_SERVICE_UNAVAILABLE_HEADERS: Readonly<Record<string, string>> = {
+  'Retry-After': `Seconds to wait before retrying: \`${RATE_LIMITER_UNAVAILABLE_RETRY_AFTER_SECONDS}\` while the rate limiter is unavailable, \`${QUEUE_LAGGING_RETRY_AFTER_SECONDS}\` while delivery lags behind (\`queue_lagging\`).`,
+  'RateLimit-Policy': `${RATE_LIMIT_HEADERS['RateLimit-Policy'] ?? ''} Present on \`queue_lagging\` only.`,
+  RateLimit: `${RATE_LIMIT_HEADERS.RateLimit ?? ''} Present on \`queue_lagging\` only.`,
 };
 
 /** What the OpenAPI document says about a route. */
@@ -312,21 +327,47 @@ function headersObject(headers: Readonly<Record<string, string>>): JsonObject {
   ]));
 }
 
+/** What decides the headers of an operation's problem responses. */
+interface ProblemContext {
+  /** Whether the operation needs an API key, so its problems may carry the rate limit headers. */
+  isAuthenticated: boolean;
+  /** Whether the operation is a submission, refused with a 503 while the outbox lags. */
+  isBackpressured: boolean;
+}
+
+/** The headers a problem status carries in an operation. */
+function problemHeaders(
+  status: number,
+  context: ProblemContext,
+): Record<string, string> {
+  if (
+    context.isBackpressured
+    && status === HttpStatus.serviceUnavailable
+  ) {
+    return { ...BACKPRESSURED_SERVICE_UNAVAILABLE_HEADERS };
+  }
+
+  return {
+    ...PROBLEM_HEADERS[status],
+    ...(context.isAuthenticated ? AUTHENTICATED_PROBLEM_HEADERS[status] : {}),
+    ...(context.isAuthenticated && !STATUSES_WITHOUT_RATE_LIMIT_HEADERS.has(status) ? RATE_LIMIT_HEADERS : {}),
+  };
+}
+
 /**
  * The response of a problem status, pointing at the shared problem schema.
  *
  * @param status - The problem status.
- * @param isAuthenticated - Whether the operation needs an API key, so its problems may carry the rate limit headers.
+ * @param context - What the operation is, which decides the headers.
  */
 function problemResponse(
   status: number,
-  isAuthenticated: boolean,
+  context: ProblemContext,
 ): JsonObject {
-  const headers = {
-    ...PROBLEM_HEADERS[status],
-    ...(isAuthenticated ? AUTHENTICATED_PROBLEM_HEADERS[status] : {}),
-    ...(isAuthenticated && !STATUSES_WITHOUT_RATE_LIMIT_HEADERS.has(status) ? RATE_LIMIT_HEADERS : {}),
-  };
+  const headers = problemHeaders(
+    status,
+    context,
+  );
 
   return {
     description: STATUS_CODES[status] ?? 'Error',
@@ -573,10 +614,19 @@ export class RouteRegistry {
       };
     }
 
+    const context = {
+      isAuthenticated,
+      isBackpressured: isBackpressuredRoute(
+        route.method,
+        route.url,
+        () => route.isPublic === true,
+      ),
+    };
+
     for (const status of problems) {
       responses[String(status)] = problemResponse(
         status,
-        isAuthenticated,
+        context,
       );
     }
 

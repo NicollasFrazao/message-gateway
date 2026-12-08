@@ -4,6 +4,7 @@ import type { MessageUseCases } from '../application/messages.js';
 import type { OptOutUseCases } from '../application/opt-outs.js';
 import type { IdGenerator } from '../application/ports.js';
 import { installAuthentication, type RequestAuthenticator } from './auth.js';
+import { installBackpressure, type BackpressureSettings } from './backpressure.js';
 import type { Digest } from './etag.js';
 import { RouteRegistry } from './openapi.js';
 import { installProblemHandling } from './problem.js';
@@ -23,6 +24,8 @@ export interface AppDependencies {
   authenticator: RequestAuthenticator;
   /** The per-IP and per-account rate limits of the authenticated routes. */
   rateLimits: RateLimitSettings;
+  /** When submissions are refused because the outbox lags behind. */
+  backpressure: BackpressureSettings;
   /**
    * Whether `request.ip` is read from `X-Forwarded-For` rather than the socket; `false` (the
    * default) unless a proxy in front overwrites the header.
@@ -64,7 +67,7 @@ export interface AppDependencies {
  * Everything the API conventions promise is set up here once, for every route: problem details for
  * every error, the request id, the snake_case wire format, strict zod validation, content negotiation,
  * Bearer authentication under `/v1/` behind a per-IP limit, the per-account limit and its headers,
- * and the OpenAPI document at `/v1/openapi.json`. Fastify's own schema compilers are replaced by the
+ * the backpressure on submissions while the outbox lags, and the OpenAPI document at `/v1/openapi.json`. Fastify's own schema compilers are replaced by the
  * zod ones, so nothing is validated twice.
  */
 export function buildApp(dependencies: AppDependencies): FastifyInstance {
@@ -106,6 +109,13 @@ export function buildApp(dependencies: AppDependencies): FastifyInstance {
   installAccountRateLimit(
     app,
     dependencies.rateLimits,
+    isPublic,
+  );
+
+  // After the account limit, so a refused submission still carries the RateLimit headers.
+  installBackpressure(
+    app,
+    dependencies.backpressure,
     isPublic,
   );
 

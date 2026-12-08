@@ -8,6 +8,7 @@ import { messageBatchRepositoryContract } from '../contract/message-batch-reposi
 import { messageRepositoryContract } from '../contract/message-repository.contract.js';
 import { optOutRepositoryContract } from '../contract/opt-out-repository.contract.js';
 import { outboxContract } from '../contract/outbox.contract.js';
+import { queueStatsContract } from '../contract/queue-stats.contract.js';
 import { rateLimiterContract } from '../contract/rate-limiter.contract.js';
 import { submissionUnitOfWorkContract } from '../contract/submission-unit-of-work.contract.js';
 import { FakeClock } from '../support/fakes.js';
@@ -19,6 +20,7 @@ import {
   InMemoryOutbox,
   InMemorySubmissionUnitOfWork,
 } from '../support/in-memory-submission.js';
+import { InMemoryQueueStats } from '../support/in-memory-queue-stats.js';
 import { InMemoryRateLimiter } from '../support/in-memory-rate-limiter.js';
 
 /** A new account id; in memory, nothing needs to exist for a row to belong to it. */
@@ -126,6 +128,29 @@ describe('RateLimiter in memory', () => {
         clock.advance(milliseconds);
 
         return Promise.resolve();
+      },
+    });
+  });
+});
+
+describe('QueueStats in memory', () => {
+  it.each(queueStatsContract)('$name', async ({ check }) => {
+    const clock = new FakeClock();
+    const outbox = new InMemoryOutbox();
+
+    await check({
+      stats: new InMemoryQueueStats(
+        outbox,
+        clock,
+      ),
+      addEntry: (secondsAgo) => outbox.add({
+        messageId: `msg-${randomUUID()}`,
+        messageCreatedAt: clock.now(),
+        partitionKey: 'acct-queue',
+        availableAt: new Date(clock.now().getTime() - secondsAgo * 1000),
+      }),
+      advanceCache: (milliseconds) => {
+        clock.advance(milliseconds);
       },
     });
   });
