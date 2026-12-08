@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import type { Redis } from 'ioredis';
 import type pg from 'pg';
 import { Authenticator } from '../../../src/application/authenticate.js';
 import { createAccount, type CreatedAccount } from '../../../src/application/create-account.js';
@@ -16,7 +17,9 @@ import { PostgresMessageBatchRepository } from '../../../src/infrastructure/post
 import { PostgresMessageRepository } from '../../../src/infrastructure/postgres-message-repository.js';
 import { PostgresOptOutRepository } from '../../../src/infrastructure/postgres-opt-out-repository.js';
 import { PostgresSubmissionUnitOfWork } from '../../../src/infrastructure/postgres-submission-unit-of-work.js';
+import { pingRedis } from '../../../src/infrastructure/redis.js';
 import { systemClock } from '../../../src/infrastructure/system-clock.js';
+import { testRedis } from '../helpers.js';
 import { ConformantClient } from './openapi-conformance.js';
 
 /** The app wired as `src/api.ts` wires it, over `pool`, with a conformance-checking client. */
@@ -34,6 +37,11 @@ interface IntegrationAppOptions {
   cacheTtlMs?: number;
   /** The clock opt-outs and messages are created at; the system clock when left out. */
   clock?: Clock;
+  /**
+   * The Redis the readiness probe pings, left open when the app closes; a new client on the test
+   * database, quit with the app, when left out.
+   */
+  redis?: Redis;
 }
 
 /**
@@ -51,6 +59,7 @@ export async function integrationApp(
   const optOuts = new PostgresOptOutRepository(pool);
   const cacheTtlMs = options.cacheTtlMs ?? 30_000;
   const unitOfWork = new PostgresSubmissionUnitOfWork(pool);
+  const redis = options.redis ?? testRedis();
 
   const app = buildApp({
     authenticator: new Authenticator({
@@ -81,9 +90,21 @@ export async function integrationApp(
       ids: uuidIdGenerator,
     }),
     digest: (text) => cryptoKeyGenerator.sha256(text),
-    probes: { database: () => pingDatabase(pool) },
+    probes: {
+      database: () => pingDatabase(pool),
+      redis: () => pingRedis(redis),
+    },
     requestIds: uuidIdGenerator,
   });
+
+  if (options.redis === undefined) {
+    app.addHook(
+      'onClose',
+      async () => {
+        await redis.quit();
+      },
+    );
+  }
 
   return {
     app,

@@ -32,7 +32,7 @@ crashes and provider failures rather than on the number of channels or integrati
 
 ## Stack
 
-Node.js 22, TypeScript 5.9 (strict), Fastify 5, zod 4, `pg` 8 (no ORM), PostgreSQL 16, Vitest 5.
+Node.js 22, TypeScript 5.9 (strict), Fastify 5, zod 4, `pg` 8 (no ORM), PostgreSQL 16, `ioredis` 6 and Redis 7 (rate limits), Vitest 5.
 
 ## Interfaces
 

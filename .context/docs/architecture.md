@@ -13,7 +13,9 @@ scaffoldVersion: "2.0.0"
 A Node.js service in two processes over one PostgreSQL 16 database: the **API** accepts requests,
 the **worker** delivers messages. PostgreSQL is the source of truth for messages, the outbox and
 idempotency keys; neither process holds state between requests or jobs, so both scale by running
-more replicas ([ADR 0002](adr/0002-transactional-outbox-in-postgresql.md)).
+more replicas ([ADR 0002](adr/0002-transactional-outbox-in-postgresql.md)). The rate limit buckets
+live in **Redis**, shared by every API replica and consulted on the request path; they are best
+effort, and the API fails open without them ([ADR 0006](adr/0006-distributed-rate-limits-in-redis-failing-open.md)).
 
 ## Layers
 
@@ -21,7 +23,7 @@ more replicas ([ADR 0002](adr/0002-transactional-outbox-in-postgresql.md)).
 src/
   domain/          the message model, its states and rules                  imports nothing
   application/     use cases and the ports (interfaces) they need            imports domain
-  infrastructure/  pg pool, database probe, migration runner, repositories   imports application, domain, packages
+  infrastructure/  pg pool, Redis client, probes, migrations, adapters      imports application, domain, packages
   http/            Fastify app, routes, zod request schemas                  imports application, domain, packages
   worker/          the outbox drain loop and its scheduling                  imports application, domain, packages
   config.ts        environment variables, validated with zod                 imports zod
@@ -45,6 +47,7 @@ Checked by `npm run check:architecture` (dependency-cruiser, `.dependency-cruise
 | `adapters-do-not-import-each-other` | `src/http/` and `src/worker/` reach `src/infrastructure/` only through what the composition roots `src/api.ts` and `src/worker.ts` hand them. |
 | `config-only-in-composition-roots` | The environment is read in one place, once, at startup. The roots are `src/api.ts`, `src/worker.ts`, `src/migrate.ts` and `src/create-account.ts`. |
 | `no-circular` | A cycle makes module load order matter. Type-only imports count too. |
+| `redis-only-in-infrastructure` | `ioredis` is an adapter detail: the rest of `src/` reaches Redis through the `RateLimiter` port and the `redis` probe. |
 | `no-orphans`, `not-to-unresolvable`, `no-dev-dependencies-in-src`, `src-does-not-import-tests` | Dead modules, broken imports, production code that needs a devDependency, and tests leaking into the build. |
 
 ## What exists today
@@ -54,7 +57,7 @@ Checked by `npm run check:architecture` (dependency-cruiser, `.dependency-cruise
 | `src/domain/` | The rules of delivery and the account, as pure code (below) |
 | `src/application/` | The ports and the account use cases (below) |
 | `src/worker/` | Nothing yet: the outbox drain lands in a later phase |
-| `src/infrastructure/` | The `pg` pool, the database probe, the migration runner, the PostgreSQL repositories, and the `node:crypto` adapters (`crypto-key-generator.ts`) and the system clock |
+| `src/infrastructure/` | The `pg` pool, the database probe, the migration runner, the PostgreSQL repositories, the Redis client and probe (`redis.ts`), the token bucket (`redis-rate-limiter.ts`), the `node:crypto` adapters (`crypto-key-generator.ts`) and the system clock |
 | `src/http/` | The Fastify app, the API conventions and the routes (below) |
 
 ### The domain
@@ -85,8 +88,8 @@ through ports.
 
 | Module | What it holds |
 | --- | --- |
-| `ports.ts` | `AccountRepository` (`create`, `findById`), `ApiKeyRepository` (`create`, `findActiveByHash`, `revoke`), `OptOutRepository` (with `findOptedOut`, many pairs in one read), `MessageRepository` (`insert`, `insertMany` for a batch, `findById` → the `StoredMessage` read model, `listEvents` by `seq`, `list` newest first → `MessageSummary`), `IdempotencyStore` (`tryLock`, `find`, `save` for a message key; `tryLockMany`, `findMany`, `saveMany` for keys in the `message` or `batch` namespace), `Outbox` (`add`, `addMany`; writer only), `MessageBatchRepository` (`insert`, `findById` → `StoredMessageBatch`), `SubmissionUnitOfWork` (`run(work)`, see [Transactions](#transactions)), `Clock`, `IdGenerator`, `KeyGenerator` (random secret, SHA-256) |
-| `errors.ts` | `ApplicationError` with a stable `code`: `unauthenticated`, `not_found`, `idempotency_key_in_flight` (`IdempotencyKeyInFlightError`), `idempotency_key_reused` (`IdempotencyKeyReusedError`) |
+| `ports.ts` | `AccountRepository` (`create`, `findById`), `ApiKeyRepository` (`create`, `findActiveByHash`, `revoke`), `OptOutRepository` (with `findOptedOut`, many pairs in one read), `MessageRepository` (`insert`, `insertMany` for a batch, `findById` → the `StoredMessage` read model, `listEvents` by `seq`, `list` newest first → `MessageSummary`), `IdempotencyStore` (`tryLock`, `find`, `save` for a message key; `tryLockMany`, `findMany`, `saveMany` for keys in the `message` or `batch` namespace), `Outbox` (`add`, `addMany`; writer only), `MessageBatchRepository` (`insert`, `findById` → `StoredMessageBatch`), `SubmissionUnitOfWork` (`run(work)`, see [Transactions](#transactions)), `RateLimiter` (`consume(key, cost, policy)` → `RateLimitDecision`, see [Rate limits](#rate-limits)), `Clock`, `IdGenerator`, `KeyGenerator` (random secret, SHA-256) |
+| `errors.ts` | `ApplicationError` with a stable `code`: `unauthenticated`, `not_found`, `idempotency_key_in_flight` (`IdempotencyKeyInFlightError`), `idempotency_key_reused` (`IdempotencyKeyReusedError`); and `RateLimiterUnavailableError`, which is not one: no request is refused, the limit is unknown |
 | `api-key.ts` | The key format: `mgw_` and 32 random bytes in base64url; the 12-character display prefix |
 | `create-account.ts` | `createAccount`: the account, its first key, and the key in clear once |
 | `authenticate.ts` | `Authenticator`: key → account id, with the TTL cache (see [security.md](security.md)) |
@@ -116,9 +119,9 @@ The conventions every route inherits are in [api-conventions.md](api-conventions
 
 ## Composition roots
 
-- `src/api.ts` reads the configuration, opens the pool, builds the repositories, the
-  `PostgresSubmissionUnitOfWork`, the `Authenticator` (with `API_KEY_CACHE_TTL_SECONDS`) and the
-  `database` probe, hands them to `buildApp`, and listens on `PORT`. The HTTP layer never imports the pool or `node:crypto`: it
+- `src/api.ts` reads the configuration, opens the pool and the Redis client (`createRedis`), builds
+  the repositories, the `PostgresSubmissionUnitOfWork`, the `Authenticator` (with
+  `API_KEY_CACHE_TTL_SECONDS`) and the `database` and `redis` probes, hands them to `buildApp`, and listens on `PORT`. The HTTP layer never imports the pool or `node:crypto`: it
   receives functions and objects that implement the application's ports.
 - `src/create-account.ts` is the entry point of `npm run account:create -- --name <name>`: it parses
   `--name` with `node:util` `parseArgs`, wires the PostgreSQL repositories and the crypto adapters
@@ -128,7 +131,7 @@ The conventions every route inherits are in [api-conventions.md](api-conventions
   of dependency-cruiser's `COMPOSITION_ROOTS`, so it may import `src/config.ts` and nothing imports it.
 - `src/worker.ts` reads the configuration, opens the pool, checks the database and stays up until
   `SIGINT` / `SIGTERM`. The outbox drain is wired here when it lands.
-- Both close the pool on `SIGINT` and `SIGTERM`.
+- Both close the pool on `SIGINT` and `SIGTERM`; the API also quits its Redis client.
 
 ## Transactions
 
@@ -164,6 +167,30 @@ interface SubmissionUnitOfWork {
 - A new transactional use case declares its own unit of work port with the scope it needs, rather
   than widening this one.
 
+## Rate limits
+
+```ts
+interface RateLimiter {
+  consume(key: string, cost: number, policy: RateLimit): Promise<RateLimitDecision>;
+}
+// RateLimitDecision: { allowed, remaining, resetSeconds, retryAfterSeconds }
+// throws RateLimiterUnavailableError when the store does not answer
+```
+
+- A **token bucket** per key: at most `policy.burst` tokens, refilled at `policy.perSecond` a second;
+  a new key starts full. The policy is the domain `RateLimit` of the account, read on every call.
+  A consume takes all of `cost` or nothing; a refused one says when the same cost could pass (at
+  least 1 s; a cost above the burst never passes).
+- `RedisRateLimiter` (`src/infrastructure/redis-rate-limiter.ts`) runs the bucket as one Lua script
+  on `rate_limit:<key>`, with Redis `TIME` as the clock every replica shares, by `EVALSHA` and, on
+  `NOSCRIPT`, `EVAL`. Every Redis failure is a `RateLimiterUnavailableError` with the cause attached.
+- `createRedis` (`src/infrastructure/redis.ts`) fails fast: 1 s to connect, 500 ms per reply, one
+  reconnection of at most 500 ms per command, background reconnection with a 500 ms cap. Connection
+  errors are logged, never thrown.
+- `InMemoryRateLimiter` (`test/support/in-memory-rate-limiter.ts`) is the same arithmetic over an
+  injected `Clock`; both run `test/contract/rate-limiter.contract.ts`.
+- Why Redis, the script, the shared clock and failing open: [ADR 0006](adr/0006-distributed-rate-limits-in-redis-failing-open.md).
+
 ## Configuration
 
 `src/config.ts` is the single place that reads `process.env`, through `loadConfig()`, with a zod
@@ -175,6 +202,7 @@ schema. Every invalid variable is reported at once and stops the process at star
 | `PORT` | `3000` | integer, 1 to 65535 |
 | `LOG_LEVEL` | `info` | `trace`, `debug`, `info`, `warn`, `error`, `fatal` or `silent` |
 | `API_KEY_CACHE_TTL_SECONDS` | `30` | integer ≥ 0; how long an API key lookup is reused, `0` turns the cache off |
+| `REDIS_URL` | `redis://localhost:6379` (docker compose) | a `redis://` or `rediss://` URL, read by the client as it is, or `unix:///absolute/path[?db=N]`, parsed into `{ path, db }` (`db` an integer ≥ 0, default 0) |
 
 An empty variable counts as unset.
 
@@ -212,7 +240,8 @@ Ids are server-generated UUIDs stored as `text`.
   dependency, so an outage of the database never makes an orchestrator restart every replica.
 - `GET /health/ready` runs every probe at once, on every request: 200
   `{"status":"ok","checks":{"database":"up"}}` when all answer, 503
-  `{"status":"unavailable","checks":{"database":"down"}}` when one does not. Today the only probe is
-  `database` (`SELECT 1` through the pool); Redis joins it with the rate limits. A probe's error goes
-  to the log, never into the response.
+  `{"status":"unavailable","checks":{"database":"down","redis":"up"}}` when one does not. The probes
+  are `database` (`SELECT 1` through the pool) and `redis` (`PING`). A probe's error goes to the log,
+  never into the response. Readiness reports a Redis outage even though submissions fail open
+  ([ADR 0006](adr/0006-distributed-rate-limits-in-redis-failing-open.md), "Consequences").
 - Both replace `GET /health`, which no longer exists.

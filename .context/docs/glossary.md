@@ -43,7 +43,7 @@ Use these words in code, tests, logs and docs, with these meanings.
 | **status webhook** | An HTTP call to the account's endpoint when a message changes status, signed so it can be verified. |
 | **migration** | A file `migrations/NNN_description.sql`, applied once and recorded in `schema_migrations`. |
 | **composition root** | `src/api.ts` or `src/worker.ts`: the only modules that wire infrastructure into the other layers. |
-| **probe** | A cheap check that a dependency answers; `GET /health/ready` runs one per dependency (the database today). |
+| **probe** | A cheap check that a dependency answers; `GET /health/ready` runs one per dependency (`database` and `redis`). |
 
 ## Abbreviations allowed in names
 

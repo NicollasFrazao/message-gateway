@@ -18,7 +18,7 @@ Requirements: Node.js 22 and Docker.
 
 ```bash
 npm ci
-docker compose up -d --wait    # PostgreSQL 16 on localhost:5432 (user/password/db: gateway)
+docker compose up -d --wait    # PostgreSQL 16 on localhost:5432 (user/password/db: gateway), Redis 7 on localhost:6379
 npm run migrate                # applies migrations/ in name order
 npm run account:create -- --name "Acme"   # creates an account and prints its API key, once
 npm run start:api              # http://localhost:3000
@@ -27,7 +27,7 @@ npm run start:worker           # the worker, in another terminal
 
 ```bash
 curl -i localhost:3000/health/ready
-# 200 {"status":"ok","checks":{"database":"up"}}, or 503 {"status":"unavailable","checks":{"database":"down"}}
+# 200 {"status":"ok","checks":{"database":"up","redis":"up"}}, or 503 {"status":"unavailable","checks":{"database":"down","redis":"up"}}
 curl -H "Authorization: Bearer mgw_..." localhost:3000/v1/account
 # 200 {"id":"...","name":"Acme","rate_limit_per_second":10,"burst":20}
 curl -i -H "Authorization: Bearer mgw_..." -H "Idempotency-Key: $(uuidgen)" \
@@ -47,6 +47,7 @@ process with the variable's name.
 | `PORT` | `3000` | an integer from 1 to 65535 |
 | `LOG_LEVEL` | `info` | `trace`, `debug`, `info`, `warn`, `error`, `fatal`, `silent` |
 | `API_KEY_CACHE_TTL_SECONDS` | `30` | an integer ≥ 0: how long an API key lookup is cached (`0` turns it off), and so how long a revoked key keeps working |
+| `REDIS_URL` | `redis://localhost:6379` | a `redis://` or `rediss://` URL, or a Unix socket as `unix:///path/to/redis.sock`, optionally with `?db=N` |
 
 ## Endpoints
 
@@ -75,8 +76,9 @@ conventions are in [.context/docs/api-conventions.md](.context/docs/api-conventi
 
 `npm run gate` runs every check in the CI order: lint, typecheck, layer rules, unused code, the
 OpenAPI lint, tests with the 80% coverage gate, the dependency audit and the context check. The integration tests need
-a PostgreSQL reachable through `DATABASE_URL`; they run against `<database>_test`, recreated from
-the migrations on every run.
+a PostgreSQL reachable through `DATABASE_URL` and a Redis through `REDIS_URL`; they run against
+`<database>_test`, recreated from the migrations on every run, and Redis database 15, flushed on
+every run.
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request. The context base for people
 and coding agents starts at [.context/docs/README.md](.context/docs/README.md); the decisions are in

@@ -14,11 +14,11 @@ The rules are in [development-conventions.md](development-conventions.md); this 
 
 ## Setup
 
-Requirements: Node.js 22 and Docker.
+Requirements: Node.js 22, and Docker for PostgreSQL 16 and Redis 7 (or both reachable some other way).
 
 ```bash
 npm ci                         # also installs the git hooks (husky, via "prepare")
-docker compose up -d --wait    # PostgreSQL 16 on localhost:5432 (user/password/db: gateway)
+docker compose up -d --wait    # PostgreSQL 16 on localhost:5432 (user/password/db: gateway), Redis 7 on localhost:6379
 npm run migrate                # applies migrations/ to the development database
 npm run account:create -- --name "Acme"   # prints an API key, once
 npm run start:api              # http://localhost:3000/health/ready
@@ -26,8 +26,17 @@ npm run start:worker           # the worker process, in another terminal
 ```
 
 Configuration comes from the environment, read once by `loadConfig` (`src/config.ts`):
-`DATABASE_URL`, `PORT`, `LOG_LEVEL`, `API_KEY_CACHE_TTL_SECONDS`. An invalid value fails at startup,
-naming the variable.
+`DATABASE_URL`, `PORT`, `LOG_LEVEL`, `API_KEY_CACHE_TTL_SECONDS`, `REDIS_URL`. An invalid value fails
+at startup, naming the variable.
+
+Redis holds the rate limit buckets. The API starts without it (the limits fail open,
+[ADR 0006](adr/0006-distributed-rate-limits-in-redis-failing-open.md)), but `/health/ready` answers 503
+and the integration tests need it. A Redis on a Unix socket, with no TCP port, is a `unix://` URL with
+an optional database index:
+
+```bash
+REDIS_URL='unix:///var/run/redis/redis.sock?db=2' npm run start:api
+```
 
 ## Day to day
 
@@ -35,7 +44,7 @@ naming the variable.
 | --- | --- |
 | The whole gate, in the CI order | `npm run gate` |
 | Unit tests only, no database | `npm run test:unit` |
-| Integration tests (database up) | `npm run test:integration` |
+| Integration tests (PostgreSQL and Redis up) | `npm run test:integration` |
 | Local ESLint rules and scripts | `npm run test:tooling` |
 | Everything, with the coverage gate | `npm run test:coverage` |
 | One file | `npx vitest run test/unit/config.test.ts` |

@@ -123,10 +123,11 @@ listMessages(messages, { account, filters, before: cursor, limit + 1 })
 ## Today: `GET /health/ready`
 
 ```
-probes (database: pingDatabase(pool), handed in by src/api.ts), all at once
+probes (database: pingDatabase(pool), redis: pingRedis(redis), handed in by src/api.ts), all at once
   -> pool.query('SELECT 1')    a checkout waits at most 5 s for a connection
-       all answer              -> 200 {"status":"ok","checks":{"database":"up"}}
-       one throws or times out -> error logged; 503 {"status":"unavailable","checks":{"database":"down"}}
+  -> redis.ping()              fails within about a second when Redis is down (createRedis)
+       all answer              -> 200 {"status":"ok","checks":{"database":"up","redis":"up"}}
+       one throws or times out -> error logged; 503 {"status":"unavailable","checks":{"database":"down","redis":"up"}}
 ```
 
 ## Today: `npm run account:create -- --name <name>`

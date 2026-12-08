@@ -41,6 +41,13 @@ module.exports = {
       to: { path: '^src/config\\.ts$' },
     },
     {
+      name: 'redis-only-in-infrastructure',
+      severity: 'error',
+      comment: 'Redis is an adapter detail: the rest of src/ reaches it through the RateLimiter port and the probe.',
+      from: { path: '^src/', pathNot: '^src/infrastructure/' },
+      to: { path: 'node_modules/ioredis/' },
+    },
+    {
       name: 'src-does-not-import-tests',
       severity: 'error',
       from: { path: '^src/' },

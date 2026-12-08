@@ -1,4 +1,4 @@
-import type { Account } from '../domain/account.js';
+import type { Account, RateLimit } from '../domain/account.js';
 import type { Channel } from '../domain/channel.js';
 import type { EmailContent, PushContent, SmsContent } from '../domain/content.js';
 import type { BatchCounts, BatchItemResult, MessageBatch } from '../domain/message-batch.js';
@@ -437,4 +437,48 @@ export interface SubmissionUnitOfWork {
    * @throws whatever `work` throws, after rolling the transaction back, or whatever the store throws on commit.
    */
   run<Result>(work: (scope: SubmissionScope) => Promise<Result>): Promise<Result>;
+}
+
+/** What a {@link RateLimiter} decided about one consume. */
+export interface RateLimitDecision {
+  /** Whether the bucket held `cost` tokens and gave them up. */
+  readonly allowed: boolean;
+  /** The whole tokens left in the bucket after this call. */
+  readonly remaining: number;
+  /** Seconds, rounded up, until the bucket is full again; 0 when it is full. */
+  readonly resetSeconds: number;
+  /**
+   * Seconds, rounded up, until a consume of the same cost could be allowed: 0 when this one was, at
+   * least 1 when it was not.
+   *
+   * @remarks
+   * A cost above the burst is never allowed; it then counts until the bucket is full, the most it
+   * ever holds.
+   */
+  readonly retryAfterSeconds: number;
+}
+
+/**
+ * Token buckets, one per key, shared by every process that consumes from them.
+ *
+ * @remarks
+ * A bucket holds at most `policy.burst` tokens and refills at `policy.perSecond` tokens a second; a
+ * key never seen before starts full. The policy is read on each call, so a changed account limit
+ * applies to its next consume.
+ */
+export interface RateLimiter {
+  /**
+   * Takes `cost` tokens from the bucket of `key` when it holds that many, and nothing otherwise.
+   *
+   * @param key - Whose bucket, such as an account id.
+   * @param cost - The tokens this call needs, a positive integer.
+   * @param policy - The size and the refill rate of the bucket.
+   *
+   * @throws {@link RateLimiterUnavailableError} when the store behind the buckets cannot answer.
+   */
+  consume(
+    key: string,
+    cost: number,
+    policy: RateLimit,
+  ): Promise<RateLimitDecision>;
 }

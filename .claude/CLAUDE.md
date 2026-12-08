@@ -40,7 +40,7 @@ Two more readings, each with the moment it applies:
 | [Security](/.context/docs/security.md) | Threat model, what is out of scope, how to report a vulnerability |
 | [Tooling](/.context/docs/tooling.md) | Every npm script, hook and CI job, and what each one catches |
 | [Technical debt](/.context/docs/tech-debt.md) | Known gaps, with the reason they are still open |
-| [Decision records](/.context/docs/adr/README.md) | Why decision records, why a PostgreSQL outbox, why simulated providers, why recorded delivery events, why idempotency is stored with the response |
+| [Decision records](/.context/docs/adr/README.md) | Why decision records, why a PostgreSQL outbox, why simulated providers, why recorded delivery events, why idempotency is stored with the response, why rate limits live in Redis and fail open |
 
 ## Agents and skills
 
@@ -51,17 +51,17 @@ Playbooks tailored to this repository, for agents that support them:
 
 ## Repository map
 
-- `src/config.ts` — the only module that reads the environment (`DATABASE_URL`, `PORT`, `LOG_LEVEL`, `API_KEY_CACHE_TTL_SECONDS`), validated with zod
-- `src/api.ts` — composition root of the API process: config, pool, HTTP app, listen
+- `src/config.ts` — the only module that reads the environment (`DATABASE_URL`, `PORT`, `LOG_LEVEL`, `API_KEY_CACHE_TTL_SECONDS`, `REDIS_URL`), validated with zod
+- `src/api.ts` — composition root of the API process: config, pool, Redis client, HTTP app, listen
 - `src/worker.ts` — composition root of the worker process (drains the outbox in a later phase)
 - `src/migrate.ts` — entry point of `npm run migrate`
 - `src/create-account.ts` — entry point of `npm run account:create -- --name <name>`
 - `src/http/` — Fastify app, the API conventions (problem details, request id, case mapping, zod validation, auth, OpenAPI) and the routes
-- `src/infrastructure/` — `pg` pool, database probe, migration runner, PostgreSQL repositories, `node:crypto` adapters
+- `src/infrastructure/` — `pg` pool, database probe, migration runner, PostgreSQL repositories, the Redis client and probe, the Redis token bucket (the only home of `ioredis`), `node:crypto` adapters
 - `src/domain/` — the message model, accounts and the delivery rules
-- `src/application/` — the ports (repositories, the outbox, the submission unit of work) and the use cases (accounts, authentication, opt-outs, message submission)
+- `src/application/` — the ports (repositories, the outbox, the submission unit of work, the rate limiter) and the use cases (accounts, authentication, opt-outs, message submission)
 - `migrations/` — `NNN_description.sql`, applied in name order and recorded in `schema_migrations`
-- `test/unit/`, `test/integration/` — Vitest; integration runs against a real PostgreSQL; `test/contract/` holds the suites both run against each repository
+- `test/unit/`, `test/integration/` — Vitest; integration runs against a real PostgreSQL and Redis; `test/contract/` holds the suites both run against each repository
 - `eslint-rules/` — local readability rules, with RuleTester tests
 - `scripts/` — `check-context-surfaces.mjs` (export and check of the agent surfaces and template gaps), `openapi-dump.ts` (the document `lint:openapi` lints)
 - `.github/` — CI, CodeQL, Dependabot, PR and issue templates, CODEOWNERS

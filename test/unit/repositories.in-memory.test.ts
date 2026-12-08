@@ -7,7 +7,9 @@ import { messageBatchRepositoryContract } from '../contract/message-batch-reposi
 import { messageRepositoryContract } from '../contract/message-repository.contract.js';
 import { optOutRepositoryContract } from '../contract/opt-out-repository.contract.js';
 import { outboxContract } from '../contract/outbox.contract.js';
+import { rateLimiterContract } from '../contract/rate-limiter.contract.js';
 import { submissionUnitOfWorkContract } from '../contract/submission-unit-of-work.contract.js';
+import { FakeClock } from '../support/fakes.js';
 import { InMemoryAccountRepository, InMemoryApiKeyRepository, InMemoryOptOutRepository } from '../support/in-memory-repositories.js';
 import {
   InMemoryIdempotencyStore,
@@ -16,6 +18,7 @@ import {
   InMemoryOutbox,
   InMemorySubmissionUnitOfWork,
 } from '../support/in-memory-submission.js';
+import { InMemoryRateLimiter } from '../support/in-memory-rate-limiter.js';
 
 /** A new account id; in memory, nothing needs to exist for a row to belong to it. */
 const existingAccount = (): Promise<string> => Promise.resolve(`acct-${randomUUID()}`);
@@ -96,6 +99,21 @@ describe('SubmissionUnitOfWork in memory', () => {
       idempotency: stores.idempotency,
       optOuts: stores.optOuts,
       entriesOf: (messageId) => Promise.resolve(stores.outbox.entries.filter((entry) => entry.messageId === messageId)),
+    });
+  });
+});
+
+describe('RateLimiter in memory', () => {
+  it.each(rateLimiterContract)('$name', async ({ check }) => {
+    const clock = new FakeClock();
+
+    await check({
+      limiter: new InMemoryRateLimiter(clock),
+      advance: (milliseconds) => {
+        clock.advance(milliseconds);
+
+        return Promise.resolve();
+      },
     });
   });
 });

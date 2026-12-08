@@ -1,5 +1,5 @@
 // Composition root of the API process: reads the configuration, opens the
-// pool, wires the repositories, the authenticator and the probes into the
+// pool and the Redis client, wires the repositories, the authenticator and the probes into the
 // HTTP app, and listens. The HTTP layer reaches the infrastructure only
 // through what this file hands it.
 import { Authenticator } from './application/authenticate.js';
@@ -17,12 +17,14 @@ import { PostgresMessageBatchRepository } from './infrastructure/postgres-messag
 import { PostgresMessageRepository } from './infrastructure/postgres-message-repository.js';
 import { PostgresOptOutRepository } from './infrastructure/postgres-opt-out-repository.js';
 import { PostgresSubmissionUnitOfWork } from './infrastructure/postgres-submission-unit-of-work.js';
+import { createRedis, pingRedis } from './infrastructure/redis.js';
 import { systemClock } from './infrastructure/system-clock.js';
 
 const MS_PER_SECOND = 1000;
 
 const config = loadConfig();
 const pool = createPool(config.databaseUrl);
+const redis = createRedis(config.redis);
 const accounts = new PostgresAccountRepository(pool);
 const optOuts = new PostgresOptOutRepository(pool);
 const unitOfWork = new PostgresSubmissionUnitOfWork(pool);
@@ -58,7 +60,10 @@ const app = buildApp({
     ids: uuidIdGenerator,
   }),
   digest: (text) => cryptoKeyGenerator.sha256(text),
-  probes: { database: () => pingDatabase(pool) },
+  probes: {
+    database: () => pingDatabase(pool),
+    redis: () => pingRedis(redis),
+  },
   requestIds: uuidIdGenerator,
   logger: { level: config.logLevel },
 });
@@ -66,6 +71,7 @@ const app = buildApp({
 async function shutdown(): Promise<void> {
   await app.close();
   await pool.end();
+  await redis.quit();
 }
 
 process.once(
