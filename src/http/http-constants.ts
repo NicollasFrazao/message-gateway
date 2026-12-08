@@ -53,3 +53,6 @@ export const IN_FLIGHT_RETRY_AFTER_SECONDS = 1;
 
 /** How many seconds `Retry-After` asks a client to wait while the rate limiter is unavailable and failing closed. */
 export const RATE_LIMITER_UNAVAILABLE_RETRY_AFTER_SECONDS = 1;
+
+/** How many seconds `Retry-After` asks a client to wait while the outbox lags behind and submissions are refused. */
+export const QUEUE_LAGGING_RETRY_AFTER_SECONDS = 10;

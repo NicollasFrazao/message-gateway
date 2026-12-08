@@ -7,7 +7,7 @@ import { getAccount } from '../../../src/application/get-account.js';
 import { messageBatchUseCases } from '../../../src/application/message-batches.js';
 import { messageUseCases } from '../../../src/application/messages.js';
 import { optOutUseCases } from '../../../src/application/opt-outs.js';
-import type { Clock, Metrics, RateLimiter } from '../../../src/application/ports.js';
+import type { Clock, Metrics, QueueStats, RateLimiter } from '../../../src/application/ports.js';
 import type { RateLimit } from '../../../src/domain/account.js';
 import { buildApp, type AppDependencies } from '../../../src/http/app.js';
 import { cryptoKeyGenerator, uuidIdGenerator } from '../../../src/infrastructure/crypto-key-generator.js';
@@ -17,6 +17,7 @@ import { PostgresApiKeyRepository } from '../../../src/infrastructure/postgres-a
 import { PostgresMessageBatchRepository } from '../../../src/infrastructure/postgres-message-batch-repository.js';
 import { PostgresMessageRepository } from '../../../src/infrastructure/postgres-message-repository.js';
 import { PostgresOptOutRepository } from '../../../src/infrastructure/postgres-opt-out-repository.js';
+import { PostgresQueueStats } from '../../../src/infrastructure/postgres-queue-stats.js';
 import { PostgresSubmissionUnitOfWork } from '../../../src/infrastructure/postgres-submission-unit-of-work.js';
 import { pingRedis } from '../../../src/infrastructure/redis.js';
 import { RedisRateLimiter } from '../../../src/infrastructure/redis-rate-limiter.js';
@@ -60,7 +61,20 @@ interface IntegrationAppOptions {
   metrics?: Metrics;
   /** Fastify's logger setting, so a test can read what the app logs. */
   logger?: AppDependencies['logger'];
+  /** How far behind the outbox is; read from `pool` when left out. */
+  queueStats?: QueueStats;
+  /**
+   * How old the oldest due outbox row may get before submissions are refused; one no test data
+   * reaches when left out.
+   */
+  maxQueueLagSeconds?: number;
 }
+
+/**
+ * The lag threshold of an app whose test does not name one: about ten years. Nothing drains the
+ * outbox, and the contracts write rows due on fixed dates in the past, so every row stays due.
+ */
+const GENEROUS_MAX_QUEUE_LAG_SECONDS = 315_360_000;
 
 /** The IP policy of an app whose test does not name one: every test file injects from 127.0.0.1. */
 const GENEROUS_IP_POLICY: RateLimit = {
@@ -97,6 +111,13 @@ export async function integrationApp(
       metrics: options.metrics ?? { increment: () => undefined },
       ipPolicy: options.ipPolicy ?? GENEROUS_IP_POLICY,
       failClosed: options.failClosed ?? false,
+    },
+    backpressure: {
+      queueStats: options.queueStats ?? new PostgresQueueStats(
+        pool,
+        systemClock,
+      ),
+      maxQueueLagSeconds: options.maxQueueLagSeconds ?? GENEROUS_MAX_QUEUE_LAG_SECONDS,
     },
     getAccount: (accountId) => getAccount(
       accounts,

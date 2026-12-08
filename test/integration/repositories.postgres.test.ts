@@ -8,6 +8,7 @@ import { PostgresMessageBatchRepository } from '../../src/infrastructure/postgre
 import { PostgresMessageRepository } from '../../src/infrastructure/postgres-message-repository.js';
 import { PostgresOptOutRepository } from '../../src/infrastructure/postgres-opt-out-repository.js';
 import { PostgresOutbox } from '../../src/infrastructure/postgres-outbox.js';
+import { PostgresQueueStats } from '../../src/infrastructure/postgres-queue-stats.js';
 import { PostgresSubmissionUnitOfWork } from '../../src/infrastructure/postgres-submission-unit-of-work.js';
 import { accountRepositoryContract } from '../contract/account-repository.contract.js';
 import { apiKeyRepositoryContract } from '../contract/api-key-repository.contract.js';
@@ -16,7 +17,10 @@ import { messageBatchRepositoryContract } from '../contract/message-batch-reposi
 import { messageRepositoryContract } from '../contract/message-repository.contract.js';
 import { optOutRepositoryContract } from '../contract/opt-out-repository.contract.js';
 import { outboxContract } from '../contract/outbox.contract.js';
+import { queueStatsContract } from '../contract/queue-stats.contract.js';
 import { submissionUnitOfWorkContract } from '../contract/submission-unit-of-work.contract.js';
+import { FakeClock } from '../support/fakes.js';
+import { newMessage } from '../support/messages.js';
 import { testPool } from './helpers.js';
 
 const pool = testPool();
@@ -142,5 +146,56 @@ describe('SubmissionUnitOfWork in PostgreSQL', () => {
       optOuts: new PostgresOptOutRepository(pool),
       entriesOf,
     });
+  });
+});
+
+describe('QueueStats in PostgreSQL', () => {
+  // Each case runs in a transaction it rolls back, over an outbox it empties inside it: the rows
+  // other files left stay, and `now()` stands still, so the ages are exact.
+  it.each(queueStatsContract)('$name', async ({ check }) => {
+    const client = await pool.connect();
+    const clock = new FakeClock();
+
+    try {
+      await client.query('BEGIN');
+      await client.query('DELETE FROM outbox');
+
+      const accountId = `acct-${randomUUID()}`;
+      const messages = new PostgresMessageRepository(client);
+
+      await client.query(
+        "INSERT INTO accounts (id, name, rate_limit_per_sec, burst) VALUES ($1, 'Queue', 1, 1)",
+        [accountId],
+      );
+
+      await check({
+        stats: new PostgresQueueStats(
+          client,
+          clock,
+        ),
+        addEntry: async (secondsAgo) => {
+          const message = newMessage(accountId);
+
+          await messages.insert(message);
+
+          await client.query(
+            `INSERT INTO outbox (message_id, message_created_at, partition_key, available_at)
+             VALUES ($1, $2, $3, now() - make_interval(secs => $4))`,
+            [
+              message.id,
+              message.acceptedAt,
+              accountId,
+              secondsAgo,
+            ],
+          );
+        },
+        advanceCache: (milliseconds) => {
+          clock.advance(milliseconds);
+        },
+      });
+    } finally {
+      await client.query('ROLLBACK');
+      client.release();
+    }
   });
 });

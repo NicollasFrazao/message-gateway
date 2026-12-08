@@ -24,6 +24,10 @@ HTTP request
   -> preValidation: account    cost 1, or one per batch message -> account:<id> with the account's
                                rate limit -> 429 + Retry-After
                                (limiter down: pass and warn, or 503 when RATE_LIMIT_FAIL_CLOSED)
+  -> preValidation: lag        POST under /v1/ only: QueueStats snapshot (cached ~1 s, one query on
+                               outbox WHERE available_at <= now()); oldest due row older than
+                               MAX_QUEUE_LAG_SECONDS -> 503 queue_lagging + Retry-After
+                               (snapshot unreadable: pass and warn)
   -> validator compiler        snake_case keys only, strict zod schema, camelCase out -> or 422 + errors[].pointer
   -> handler                   use case through its ports; returns { status, body } in camelCase
   -> serializer compiler       strict zod parse, snake_case out
@@ -158,12 +162,14 @@ src/migrate.ts -> loadConfig() -> createPool(DATABASE_URL, 1) -> migrate(pool)
 ## The message path the phases build
 
 The target design, recorded here so each phase fits into it; the details land with the phases
-(umbrella issue #1). The submission half and the rate limits exist (above); the worker does not yet,
-so outbox rows accumulate until the drain lands (TD-05 in [tech-debt.md](tech-debt.md)).
+(umbrella issue #1). The submission half, the rate limits and the backpressure exist (above); the
+worker does not yet, so outbox rows accumulate until the drain lands (TD-05 in
+[tech-debt.md](tech-debt.md)), and the backpressure refuses submissions once the oldest of them is
+older than `MAX_QUEUE_LAG_SECONDS`.
 
 ```
 POST (submit a message, Idempotency-Key)
-  -> API: validate, check opt-out and rate limit
+  -> API: rate limit, backpressure (503 while the outbox lags), validate, check opt-out
   -> one transaction: claim the idempotency key, INSERT the message, INSERT its outbox record
   -> 201 with the message and its Location
 worker (any number of replicas)

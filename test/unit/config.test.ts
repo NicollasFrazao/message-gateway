@@ -15,6 +15,7 @@ describe('loadConfig', () => {
         burst: 40,
       },
       trustProxy: false,
+      maxQueueLagSeconds: 60,
     });
   });
 
@@ -29,6 +30,7 @@ describe('loadConfig', () => {
       IP_RATE_LIMIT_PER_SECOND: '5',
       IP_RATE_LIMIT_BURST: '5',
       TRUST_PROXY: 'true',
+      MAX_QUEUE_LAG_SECONDS: '120',
     })).toEqual({
       databaseUrl: 'postgresql://app:secret@db:5433/messages',
       port: 8080,
@@ -41,6 +43,7 @@ describe('loadConfig', () => {
         burst: 5,
       },
       trustProxy: true,
+      maxQueueLagSeconds: 120,
     });
   });
 
@@ -55,6 +58,7 @@ describe('loadConfig', () => {
       IP_RATE_LIMIT_PER_SECOND: '',
       IP_RATE_LIMIT_BURST: '',
       TRUST_PROXY: '',
+      MAX_QUEUE_LAG_SECONDS: '',
     })).toEqual(loadConfig({}));
   });
 
@@ -76,6 +80,7 @@ describe('loadConfig', () => {
   it.each([
     'IP_RATE_LIMIT_PER_SECOND',
     'IP_RATE_LIMIT_BURST',
+    'MAX_QUEUE_LAG_SECONDS',
   ])('refuses %s when it is not a positive integer', (name) => {
     expect(() => loadConfig({ [name]: '0' })).toThrow(new RegExp(`${name}: `));
     expect(() => loadConfig({ [name]: '1.5' })).toThrow(new RegExp(`${name}: `));

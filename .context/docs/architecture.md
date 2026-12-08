@@ -88,7 +88,7 @@ through ports.
 
 | Module | What it holds |
 | --- | --- |
-| `ports.ts` | `AccountRepository` (`create`, `findById`), `ApiKeyRepository` (`create`, `findActiveByHash` → the key with its account's `rateLimit`, joined in one query, `revoke`), `OptOutRepository` (with `findOptedOut`, many pairs in one read), `MessageRepository` (`insert`, `insertMany` for a batch, `findById` → the `StoredMessage` read model, `listEvents` by `seq`, `list` newest first → `MessageSummary`), `IdempotencyStore` (`tryLock`, `find`, `save` for a message key; `tryLockMany`, `findMany`, `saveMany` for keys in the `message` or `batch` namespace), `Outbox` (`add`, `addMany`; writer only), `MessageBatchRepository` (`insert`, `findById` → `StoredMessageBatch`), `SubmissionUnitOfWork` (`run(work)`, see [Transactions](#transactions)), `RateLimiter` (`consume(key, cost, policy)` → `RateLimitDecision`, see [Rate limits](#rate-limits)), `Metrics` (`increment(name)`, fire and forget), `Clock`, `IdGenerator`, `KeyGenerator` (random secret, SHA-256) |
+| `ports.ts` | `AccountRepository` (`create`, `findById`), `ApiKeyRepository` (`create`, `findActiveByHash` → the key with its account's `rateLimit`, joined in one query, `revoke`), `OptOutRepository` (with `findOptedOut`, many pairs in one read), `MessageRepository` (`insert`, `insertMany` for a batch, `findById` → the `StoredMessage` read model, `listEvents` by `seq`, `list` newest first → `MessageSummary`), `IdempotencyStore` (`tryLock`, `find`, `save` for a message key; `tryLockMany`, `findMany`, `saveMany` for keys in the `message` or `batch` namespace), `Outbox` (`add`, `addMany`; writer only), `MessageBatchRepository` (`insert`, `findById` → `StoredMessageBatch`), `SubmissionUnitOfWork` (`run(work)`, see [Transactions](#transactions)), `RateLimiter` (`consume(key, cost, policy)` → `RateLimitDecision`, see [Rate limits](#rate-limits)), `Metrics` (`increment(name)`, fire and forget), `QueueStats` (`snapshot()` → `{ pending, oldestPendingAgeSeconds }`, see [Backpressure](#backpressure)), `Clock`, `IdGenerator`, `KeyGenerator` (random secret, SHA-256) |
 | `errors.ts` | `ApplicationError` with a stable `code`: `unauthenticated`, `not_found`, `idempotency_key_in_flight` (`IdempotencyKeyInFlightError`), `idempotency_key_reused` (`IdempotencyKeyReusedError`); and `RateLimiterUnavailableError`, which is not one: no request is refused, the limit is unknown |
 | `api-key.ts` | The key format: `mgw_` and 32 random bytes in base64url; the 12-character display prefix |
 | `create-account.ts` | `createAccount`: the account, its first key, and the key in clear once |
@@ -104,7 +104,7 @@ The conventions every route inherits are in [api-conventions.md](api-conventions
 
 | Module | What it holds |
 | --- | --- |
-| `app.ts` | `buildApp({ authenticator, rateLimits, trustProxy?, getAccount, optOuts, messages, batches, digest, probes, requestIds, logger?, extraRoutes? })` |
+| `app.ts` | `buildApp({ authenticator, rateLimits, backpressure, trustProxy?, getAccount, optOuts, messages, batches, digest, probes, requestIds, logger?, extraRoutes? })` |
 | `http-constants.ts` | Status codes, header names and media types, by name |
 | `problem.ts` | The problem schema, `HttpProblem`, and the error and not-found handlers |
 | `request-id.ts` | `genReqId` from `X-Request-Id` or a new id, and the echo on every response |
@@ -113,6 +113,7 @@ The conventions every route inherits are in [api-conventions.md](api-conventions
 | `validation.ts` | The zod validator and serializer compilers, the JSON-only body parser, the `Accept` check |
 | `auth.ts` | The Bearer `onRequest` hook on `/v1/`, and `authenticatedAccount` / `authenticatedAccountId` for the routes |
 | `rate-limit.ts` | The per-IP `onRequest` hook (added before authentication), the per-account `preValidation` hook and the `onSend` hook that writes `RateLimit` / `RateLimit-Policy` (see [Rate limits](#rate-limits)) |
+| `backpressure.ts` | The `preValidation` hook, added after the account limit, that answers a `POST` under `/v1/` with 503 `queue_lagging` while the outbox lags (see [Backpressure](#backpressure)) |
 | `openapi.ts` | `RouteRegistry`: registers routes and writes the OpenAPI 3.1 document |
 | `etag.ts` | Weak `ETag`s and the `If-None-Match` 304 |
 | `pagination.ts` | `limit`, the opaque cursor, the page body and the `Link` header |
@@ -123,7 +124,8 @@ The conventions every route inherits are in [api-conventions.md](api-conventions
 - `src/api.ts` reads the configuration, opens the pool and the Redis client (`createRedis`), builds
   the repositories, the `PostgresSubmissionUnitOfWork`, the `Authenticator` (with
   `API_KEY_CACHE_TTL_SECONDS`), the rate limits (`RedisRateLimiter`, `InProcessMetrics`, the IP
-  policy and `RATE_LIMIT_FAIL_CLOSED`), `TRUST_PROXY` and the `database` and `redis` probes, hands
+  policy and `RATE_LIMIT_FAIL_CLOSED`), the backpressure (`PostgresQueueStats` on the system clock
+  and `MAX_QUEUE_LAG_SECONDS`), `TRUST_PROXY` and the `database` and `redis` probes, hands
   them to `buildApp`, and listens on `PORT`. The HTTP layer never imports the pool or `node:crypto`: it
   receives functions and objects that implement the application's ports.
 - `src/create-account.ts` is the entry point of `npm run account:create -- --name <name>`: it parses
@@ -215,6 +217,35 @@ three hooks:
 - The account's rate limit travels with the key lookup (`findActiveByHash` joins `accounts`) and is
   cached with it, so a changed limit applies once the cached entry expires.
 
+## Backpressure
+
+```ts
+interface QueueStats {
+  snapshot(): Promise<QueueSnapshot>;
+}
+// QueueSnapshot: { pending, oldestPendingAgeSeconds }; 0 and 0 for an empty outbox
+```
+
+- `PostgresQueueStats` (`src/infrastructure/postgres-queue-stats.ts`) runs
+  `SELECT count(*), min(available_at) FROM outbox WHERE available_at <= now()`, served by the
+  `outbox_available_at` index, and measures the age against the database's `now()`, so the clock of
+  an API replica never skews it. No schema change.
+- A snapshot is reused for about 1 s (`SNAPSHOT_TTL_MS`, measured on the injected `Clock`), and the
+  query in flight is what is cached, so a burst of submissions costs one query. A query that fails is
+  forgotten, so the next request asks again.
+- `InMemoryQueueStats` (`test/support/in-memory-queue-stats.ts`) measures an `InMemoryOutbox` on an
+  injected clock; both run `test/contract/queue-stats.contract.ts`, the PostgreSQL run inside a
+  transaction it rolls back.
+- `src/http/backpressure.ts` adds a `preValidation` hook **after** the account limit, on `POST`
+  routes under `/v1/` that need a key. When `oldestPendingAgeSeconds > MAX_QUEUE_LAG_SECONDS` it
+  answers 503 `queue_lagging` with `Retry-After` (`QUEUE_LAGGING_RETRY_AFTER_SECONDS`, 10). The
+  request was authenticated and counted, so the `onSend` hook still writes the `RateLimit` headers.
+  `GET` routes never read the snapshot. When the snapshot cannot be read, the request passes and a
+  `warn` line is logged: the readiness probe already reports the database.
+- Until the drain lands, nothing removes outbox rows (TD-05 in [tech-debt.md](tech-debt.md)), so
+  every queued submission stays due and the threshold is crossed once the oldest queued work is older
+  than it.
+
 ## Configuration
 
 `src/config.ts` is the single place that reads `process.env`, through `loadConfig()`, with a zod
@@ -231,6 +262,7 @@ schema. Every invalid variable is reported at once and stops the process at star
 | `IP_RATE_LIMIT_PER_SECOND` | `20` | integer ≥ 1; requests a second one client IP may make to the authenticated routes, sustained |
 | `IP_RATE_LIMIT_BURST` | `40` | integer ≥ 1 and at least `IP_RATE_LIMIT_PER_SECOND`; the most such requests at once |
 | `TRUST_PROXY` | `false` | a boolean, as above; `true` reads the client IP from `X-Forwarded-For` (Fastify's `trustProxy`), for a deployment behind a proxy that overwrites it |
+| `MAX_QUEUE_LAG_SECONDS` | `60` | integer ≥ 1; how old, in seconds, the oldest due outbox row may get before `POST` routes under `/v1/` answer 503 `queue_lagging` |
 
 An empty variable counts as unset.
 

@@ -495,3 +495,27 @@ export interface Metrics {
   /** Adds one to the counter `name`, which starts at 0. */
   increment(name: string): void;
 }
+
+/** How far behind the outbox is, at one moment. */
+export interface QueueSnapshot {
+  /** The outbox rows that are due: their available time has come, and the drain has not taken them. */
+  readonly pending: number;
+  /** Seconds since the oldest due row became due, fractions included; 0 when none is due. */
+  readonly oldestPendingAgeSeconds: number;
+}
+
+/**
+ * Reads how much delivery work waits in the outbox, so the API can push back when the drain falls behind.
+ *
+ * @remarks
+ * A snapshot may be up to about a second old: adapters reuse one for a short while, so a burst of
+ * submissions costs one read of the store.
+ */
+export interface QueueStats {
+  /**
+   * The current snapshot, or one taken a moment ago.
+   *
+   * @throws whatever the store throws when it cannot be read.
+   */
+  snapshot(): Promise<QueueSnapshot>;
+}

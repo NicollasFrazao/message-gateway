@@ -32,8 +32,9 @@ start the process.
   run's writes, applies them on success and holds idempotency locks per run, so a test can keep a key
   in flight in one run while it submits in another (`in-memory-submission.ts`); `newMessage` and
   `preparedResponse` (`messages.ts`); `InMemoryRateLimiter` (`in-memory-rate-limiter.ts`), the token
-  bucket of the Redis script over an injected `Clock`; and `testApp({ unitOfWork?, accountRateLimit?, ipPolicy?, limiter?, metrics?, failClosed?, logger?, trustProxy? })` (`http.ts`), the app over fakes,
-  with both rate limits `UNLIMITED` unless the test names one,
+  bucket of the Redis script over an injected `Clock`; `InMemoryQueueStats`
+  (`in-memory-queue-stats.ts`), the lag of an `InMemoryOutbox` on an injected `Clock`; and `testApp({ unitOfWork?, accountRateLimit?, ipPolicy?, limiter?, metrics?, failClosed?, logger?, trustProxy?, queueStats?, maxQueueLagSeconds? })` (`http.ts`), the app over fakes,
+  with both rate limits `UNLIMITED` unless the test names one, an empty outbox and a 60 s lag threshold,
   with the opt-out and message routes over the in-memory adapters and test-only routes that exercise
   a strict body, a domain error, an unexpected error and a leaking response.
 - `test/contract/` — one list of cases per repository port (`account-repository.contract.ts`,
@@ -44,14 +45,19 @@ start the process.
   `submission-unit-of-work.contract.ts`: commit, rollback, the scope seeing its own writes, and a key
   held until the transaction ends), and one for the `RateLimiter` port (`rate-limiter.contract.ts`:
   the burst, the refill capped at the burst, a cost above 1 taken whole and nothing taken by a refused
-  consume, one bucket per key). Its fixture's `advance(ms)` moves the fake clock in memory and sleeps
+  consume, one bucket per key), and one for the `QueueStats` port (`queue-stats.contract.ts`: an empty
+  outbox is 0 and 0, due rows give the count and the age of the oldest, future rows are left out, a
+  snapshot is reused within the second and fresh after it; on PostgreSQL each case runs in a
+  transaction it rolls back, over an outbox it empties, where `now()` stands still). Its fixture's `advance(ms)` moves the fake clock in memory and sleeps
   on Redis, whose `TIME` is the clock; the rate limiter runs in memory in the unit runner and on Redis
   in `test/integration/redis-rate-limiter.test.ts`. `test/unit/repositories.in-memory.test.ts` and
   `test/integration/repositories.postgres.test.ts` run every case with `it.each`, so the in-memory
   fakes the unit tests trust behave like PostgreSQL.
-- `test/integration/http/setup.ts` — `integrationApp(pool, { cacheTtlMs?, clock? })` builds the app
+- `test/integration/http/setup.ts` — `integrationApp(pool, { cacheTtlMs?, clock?, queueStats?, maxQueueLagSeconds?, ... })` builds the app
   as `src/api.ts` does, with a `ConformantClient`; `clock` sets when opt-outs and messages are
-  created, so a pagination test controls their order. The client accepts a documented response without a body
+  created, so a pagination test controls their order. Its `PostgresQueueStats` reads the shared
+  outbox under a lag threshold of about ten years unless the test names one: nothing drains the
+  outbox, and the contracts leave rows due on fixed past dates. The client accepts a documented response without a body
   (204, 304) only when the body is empty.
 
 ## Integration tests
@@ -106,6 +112,7 @@ cannot drift from the API.
 | `http/account.test.ts` | `GET /v1/account` in snake_case; two keys see two accounts; a query parameter cannot name another account |
 | `redis-rate-limiter.test.ts` | the rate limiter contract on Redis; two limiters on two clients share one bucket; the key is prefixed and expires once the bucket would be full; after `SCRIPT FLUSH`, `consume` still works through one `EVAL`; a client on a dead socket path, and a script error, reject with `RateLimiterUnavailableError` |
 | `http/rate-limit.test.ts` | two apps on one Redis exhaust an account's burst together, then 429 + `Retry-After`; invalid keys from one address get 429 with at most the IP burst of `findActiveByHash` calls; a limiter on a dead socket lets the request through with one `warn` and one count, or 503 + `Retry-After` when failing closed |
+| `http/backpressure.test.ts` | empties the outbox first (every other read of it is per account); a submission below `MAX_QUEUE_LAG_SECONDS` is 201; with its outbox row back-dated past it by raw SQL, `POST /v1/messages` is 503 `queue_lagging` + `Retry-After` and `RateLimit`, while `GET /v1/messages` is 200; back-dated below it, 201 again. The stats run on a `FakeClock` moved past the 1 s cache between steps |
 | `http/health.test.ts` | `/health/ready` 200 with `database` and `redis` up, 503 with a database that does not exist, 503 with `redis: down` on a dead socket; `/health/live` 200 either way |
 | `http/openapi.test.ts` | the document is served without a key, and its schemas compile as JSON Schema 2020-12 |
 | `http/opt-outs.test.ts` | the opt-out routes: idempotent creation, 404 across accounts, pagination, ETags |
