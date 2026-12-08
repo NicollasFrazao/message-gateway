@@ -52,7 +52,7 @@ export interface SubmissionResult {
 }
 
 /**
- * The read model of a message that was just created and has not been stored yet.
+ * Builds the read model of a message that was just created and has not been stored yet.
  *
  * @param message - The message, as created.
  * @param batchId - The batch it is submitted in, or `null` for a single submission.
@@ -122,10 +122,12 @@ async function decideAndStore(
  * its outbox entry when queued, and the key with the response `respond` serialized, so a retry after
  * the commit gets the same bytes and a crash before it leaves nothing behind. See ADR 0005.
  *
- * @throws {@link InvalidIdempotencyKeyError} when the key is empty or longer than 255 characters.
- * @throws {@link InvalidMessageError}, {@link InvalidRecipientError} or {@link InvalidContentError} when the message breaks a rule.
- * @throws {@link IdempotencyKeyInFlightError} when another request holds the key.
- * @throws {@link IdempotencyKeyReusedError} when the key was used for a request that asked for something else.
+ * @throws {@link InvalidIdempotencyKeyError} When the key is empty or longer than 255 characters.
+ * @throws {@link InvalidMessageError} When the id, the account, the schedule or the metadata is invalid.
+ * @throws {@link InvalidRecipientError} When the recipient does not parse for the channel.
+ * @throws {@link InvalidContentError} When the content does not fit the channel's rules.
+ * @throws {@link IdempotencyKeyInFlightError} When another request holds the key.
+ * @throws {@link IdempotencyKeyReusedError} When the key was used for a request that asked for something else.
  */
 export async function submitMessage(
   dependencies: SubmitMessageDependencies,
@@ -197,7 +199,7 @@ export async function submitMessage(
 }
 
 /**
- * The account's message with this id.
+ * Returns the account's message with this id.
  *
  * @throws {@link ApplicationError} `not_found` when the account has none, including when another account does.
  */
@@ -218,7 +220,7 @@ export async function getMessage(
   return message;
 }
 
-/** The error of a message the account does not have. */
+/** Builds the error of a message the account does not have. */
 function messageNotFound(): ApplicationError {
   return new ApplicationError(
     'not_found',
@@ -240,7 +242,7 @@ export interface MessagePage {
   next: MessageCursor | null;
 }
 
-/** The first `limit` items found, and the last of them when one more was found, so a page follows. */
+/** Keeps the first `limit` items found, and the last of them when one more was found, so a page follows. */
 function pageOf<Item>(
   found: Item[],
   limit: number,
@@ -260,7 +262,7 @@ function pageOf<Item>(
 }
 
 /**
- * A page of the events of the account's message, oldest first.
+ * Lists a page of the events of the account's message, oldest first.
  *
  * @remarks
  * One more event than the page holds is read, as for every list, so `next` is `null` exactly when
@@ -302,7 +304,7 @@ export async function listMessageEvents(
 }
 
 /**
- * A page of the account's messages, newest first, narrowed by the query's filters.
+ * Lists a page of the account's messages, newest first, narrowed by the query's filters.
  *
  * @remarks
  * One more message than the page holds is read, as for every list, so `next` is `null` exactly when
@@ -364,7 +366,7 @@ export interface MessageUseCaseDependencies extends SubmitMessageDependencies {
   messages: MessageRepository;
 }
 
-/** The message use cases over one unit of work, repository, clock and id source. */
+/** Builds the message use cases over one unit of work, repository, clock and id source. */
 export function messageUseCases(dependencies: MessageUseCaseDependencies): MessageUseCases {
   return {
     submit: (input) => submitMessage(

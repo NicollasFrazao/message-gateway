@@ -34,7 +34,7 @@ export interface CreatedAccount {
  * The key is 32 random bytes, so an unsalted hash is enough to make the stored value useless to
  * whoever reads it (see security.md).
  *
- * @throws {@link InvalidAccountError} when the name or the rate limit breaks its rule.
+ * @throws {@link InvalidAccountError} When the name or the rate limit breaks its rule.
  */
 export async function createAccount(
   dependencies: CreateAccountDependencies,

@@ -67,7 +67,11 @@ export class InMemoryApiKeyRepository implements ApiKeyRepository {
   /** How many times {@link InMemoryApiKeyRepository.findActiveByHash} was called. */
   lookups = 0;
 
-  /** @param accounts - The accounts the keys belong to. */
+  /**
+   * Creates an empty repository.
+   *
+   * @param accounts - The accounts the keys belong to.
+   */
   constructor(accounts: InMemoryAccountRepository) {
     this.#accounts = accounts;
   }

@@ -1,7 +1,7 @@
 ---
 type: agent
 name: Code Reviewer
-description: Review a diff against the layer rules, the outbox guarantee, the migrations and the quality gate
+description: Review a diff against the layer rules, the outbox guarantee, the migrations, the doc-comment rules and the quality gate
 agentType: code-reviewer
 phases: [R, V]
 generated: 2026-12-05
@@ -16,7 +16,7 @@ scaffoldVersion: "2.0.0"
 - The gate is green: `npm run gate` (lint, typecheck, architecture, unused, test:coverage, audit,
   context), and commitlint on every commit. The PR's Verification section states results
   ("71/71 tests, coverage 97/100/89/97"), not "tested".
-- No new `eslint-disable` without a same-line reason; no new `TODO`.
+- No new `eslint-disable` without a same-line reason. No `TODO` without its issue number.
 
 ## Where bugs hide in this code
 
@@ -26,12 +26,16 @@ scaffoldVersion: "2.0.0"
    outbox record commit together or not at all.
 3. **Check-then-act.** Reading a row, deciding, then writing without a lock, a `SKIP LOCKED` claim
    or a constraint.
-4. **A layer shortcut.** `src/http/` or `src/worker/` importing `src/infrastructure/` (the
+4. **Doc comments that repeat the signature.** The summary says what the code does for the caller,
+   starting with a verb in the third person, and does not restate the name; parameter and return
+   tags only add what the type does not say. The lint catches a summary made only of the name's
+   words, not one that paraphrases it.
+5. **A layer shortcut.** `src/http/` or `src/worker/` importing `src/infrastructure/` (the
    architecture check fails), or the application importing `pg` or `fastify`.
-5. **`process.env` outside `src/config.ts`**, or a new variable without its zod rule, default and
+6. **`process.env` outside `src/config.ts`**, or a new variable without its zod rule, default and
    row in `architecture.md`.
-6. **An edited migration.** Applied migrations are immutable; a change is a new file.
-7. **An error detail in a response.** Errors go to the log; responses carry stable codes.
+7. **An edited migration.** Applied migrations are immutable; a change is a new file.
+8. **An error detail in a response.** Errors go to the log; responses carry stable codes.
 
 ## Tests to ask for
 

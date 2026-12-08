@@ -48,7 +48,7 @@ export function createPool(
 /**
  * Resolves when the database answers a trivial query, and rejects otherwise.
  *
- * @throws whatever `pg` throws when the database cannot be reached.
+ * @throws Whatever `pg` throws when the database cannot be reached.
  */
 export async function pingDatabase(pool: pg.Pool): Promise<void> {
   await pool.query('SELECT 1');

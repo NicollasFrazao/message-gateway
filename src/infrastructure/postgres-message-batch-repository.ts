@@ -17,7 +17,7 @@ interface MessageBatchRow {
 
 const COLUMNS = 'id, account_id, item_count, accepted_count, replayed_count, rejected_count, invalid_count, results, created_at';
 
-/** The read model of a row. */
+/** Maps a row to its read model. */
 function toStoredBatch(row: MessageBatchRow): StoredMessageBatch {
   return {
     id: row.id,
@@ -38,7 +38,11 @@ function toStoredBatch(row: MessageBatchRow): StoredMessageBatch {
 export class PostgresMessageBatchRepository implements MessageBatchRepository {
   readonly #pool: Queryable;
 
-  /** @param pool - The pool, or the client of the transaction the repository works in. */
+  /**
+   * Creates a repository that reads and writes through `pool`.
+   *
+   * @param pool - The pool, or the client of the transaction the repository works in.
+   */
   constructor(pool: Queryable) {
     this.#pool = pool;
   }

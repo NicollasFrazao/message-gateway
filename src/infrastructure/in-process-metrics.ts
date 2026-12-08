@@ -18,7 +18,7 @@ export class InProcessMetrics implements Metrics {
     );
   }
 
-  /** How many times `name` was incremented since the process started. */
+  /** Counts how many times `name` was incremented since the process started. */
   count(name: string): number {
     return this.#counters.get(name) ?? 0;
   }

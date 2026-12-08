@@ -81,7 +81,7 @@ export class ConformantClient {
   /**
    * Sends the request and checks the response against the document.
    *
-   * @throws {@link Error} when the operation, the status or the media type is not documented, or the body does not match.
+   * @throws {@link Error} When the operation, the status or the media type is not documented, or the body does not match.
    */
   async inject(options: InjectOptions & { url: string }): Promise<LightMyRequestResponse> {
     const response = await this.#app.inject(options);

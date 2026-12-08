@@ -29,6 +29,8 @@ export class PostgresQueueStats implements QueueStats {
   #cached: CachedSnapshot | undefined;
 
   /**
+   * Creates stats that read the outbox through `pool`, with nothing cached yet.
+   *
    * @param pool - Where the outbox is read.
    * @param clock - What the age of a cached snapshot is measured on.
    */

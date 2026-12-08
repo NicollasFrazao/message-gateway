@@ -25,7 +25,7 @@ const LOG_LEVELS = [
   'silent',
 ] as const;
 
-/** An empty variable means "not set", so `PORT=` falls back to the default instead of failing. */
+/** Maps an empty variable to "not set", so `PORT=` falls back to the default instead of failing. */
 const unsetWhenEmpty = (value: unknown): unknown => (value === '' ? undefined : value);
 
 /** A boolean variable: `true` or `false` (also `1`/`0`, `yes`/`no`, `on`/`off`), `false` when unset. */
@@ -34,7 +34,7 @@ const flag = z.preprocess(
   z.stringbool().default(false),
 );
 
-/** A positive integer variable, with its default. */
+/** Builds a positive integer variable, with its default. */
 const positiveInteger = (fallback: number) => z.preprocess(
   unsetWhenEmpty,
   z.coerce.number().int().min(1).default(fallback),
@@ -168,7 +168,7 @@ export interface Config {
  * The only place that reads the environment. The composition roots call it once at startup, so a
  * bad value stops the process before it accepts work.
  *
- * @throws {@link Error} naming every invalid variable when one does not parse.
+ * @throws {@link Error} Naming every invalid variable when one does not parse.
  */
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const parsed = schema.safeParse(env);

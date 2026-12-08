@@ -29,7 +29,7 @@ const MIGRATION_NAME = /^\d{3}_[a-z0-9_]+\.sql$/;
  *
  * @returns The names of the files this call applied.
  *
- * @throws {@link Error} when a `.sql` file is not named `NNN_description.sql`, or whatever a failing migration throws, after its rollback.
+ * @throws {@link Error} When a `.sql` file is not named `NNN_description.sql`, or whatever a failing migration throws, after its rollback.
  */
 export async function migrate(
   pool: pg.Pool,
@@ -71,9 +71,9 @@ export async function migrate(
 }
 
 /**
- * The migration files in `directory`, in name order, minus the ones already recorded.
+ * Lists the migration files in `directory`, in name order, minus the ones already recorded.
  *
- * @throws {@link Error} when a `.sql` file does not follow `NNN_description.sql`.
+ * @throws {@link Error} When a `.sql` file does not follow `NNN_description.sql`.
  */
 async function pendingMigrations(
   client: pg.PoolClient,

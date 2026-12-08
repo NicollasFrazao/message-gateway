@@ -123,7 +123,7 @@ interface MessageProperties {
 /**
  * Checks that an id has 1 to {@link IDENTIFIER_MAX_LENGTH} characters and no surrounding whitespace.
  *
- * @throws {@link InvalidMessageError} when it does not.
+ * @throws {@link InvalidMessageError} When it does not.
  */
 function requireIdentifier(
   field: string,
@@ -143,7 +143,8 @@ function requireIdentifier(
 /**
  * Parses the recipient and the content of a draft for its channel.
  *
- * @throws {@link InvalidRecipientError} or {@link InvalidContentError} when either does not parse.
+ * @throws {@link InvalidRecipientError} When the recipient does not parse for the channel.
+ * @throws {@link InvalidContentError} When the content does not fit the channel's rules.
  */
 function parseDelivery(draft: MessageDraft): Pick<MessageProperties, 'recipient' | 'content'> {
   switch (draft.channel) {
@@ -222,9 +223,9 @@ export class Message {
   /**
    * Validates a draft and creates the message, `accepted` at `now`.
    *
-   * @throws {@link InvalidMessageError} when the id, the account, the schedule or the metadata is invalid.
-   * @throws {@link InvalidRecipientError} when the recipient does not parse for the channel.
-   * @throws {@link InvalidContentError} when the content does not fit the channel's rules.
+   * @throws {@link InvalidMessageError} When the id, the account, the schedule or the metadata is invalid.
+   * @throws {@link InvalidRecipientError} When the recipient does not parse for the channel.
+   * @throws {@link InvalidContentError} When the content does not fit the channel's rules.
    */
   static create(
     draft: MessageDraft,
@@ -286,7 +287,7 @@ export class Message {
    * @param at - When the message is queued.
    * @param reason - Why the latest attempt is retried; leave it out when enqueuing a new message.
    *
-   * @throws {@link IllegalTransitionError} unless the message is `accepted` or `sending`.
+   * @throws {@link IllegalTransitionError} Unless the message is `accepted` or `sending`.
    */
   enqueue(
     at: Date,
@@ -302,7 +303,7 @@ export class Message {
   /**
    * Refuses an accepted message before it is queued, such as for an opt-out or a channel with no route.
    *
-   * @throws {@link IllegalTransitionError} unless the message is `accepted`.
+   * @throws {@link IllegalTransitionError} Unless the message is `accepted`.
    */
   reject(
     at: Date,
@@ -318,7 +319,7 @@ export class Message {
   /**
    * Starts a new attempt through `provider`.
    *
-   * @throws {@link IllegalTransitionError} unless the message is `queued`.
+   * @throws {@link IllegalTransitionError} Unless the message is `queued`.
    */
   startAttempt(
     at: Date,
@@ -338,7 +339,7 @@ export class Message {
   /**
    * Records that the provider of the current attempt accepted the message.
    *
-   * @throws {@link IllegalTransitionError} unless the message is `sending`.
+   * @throws {@link IllegalTransitionError} Unless the message is `sending`.
    */
   markSent(at: Date): void {
     this.#transition(
@@ -351,7 +352,7 @@ export class Message {
   /**
    * Records that the provider reported the message delivered to the recipient.
    *
-   * @throws {@link IllegalTransitionError} unless the message is `sent`.
+   * @throws {@link IllegalTransitionError} Unless the message is `sent`.
    */
   markDelivered(at: Date): void {
     this.#transition(
@@ -364,7 +365,7 @@ export class Message {
   /**
    * Gives the message up: a permanent provider error, attempts exhausted, or its deadline passed.
    *
-   * @throws {@link IllegalTransitionError} unless the message is `queued`, `sending` or `sent`.
+   * @throws {@link IllegalTransitionError} Unless the message is `queued`, `sending` or `sent`.
    */
   fail(
     at: Date,
@@ -380,7 +381,7 @@ export class Message {
   /**
    * Refuses a move the state machine does not allow from the current status.
    *
-   * @throws {@link IllegalTransitionError} when the move is not allowed.
+   * @throws {@link IllegalTransitionError} When the move is not allowed.
    */
   #ensureAllowed(to: MessageStatus): void {
     if (!ALLOWED_TRANSITIONS[this.#status].includes(to)) {
@@ -394,7 +395,7 @@ export class Message {
   /**
    * Moves to `to` and records the event.
    *
-   * @throws {@link IllegalTransitionError} when the move is not allowed.
+   * @throws {@link IllegalTransitionError} When the move is not allowed.
    */
   #transition(
     to: MessageStatus,

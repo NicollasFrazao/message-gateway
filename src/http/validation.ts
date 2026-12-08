@@ -16,12 +16,12 @@ const ACCEPTABLE_MEDIA_RANGES = new Set<string>([
   '*/*',
 ]);
 
-/** A zod issue's path, without the symbol keys JSON cannot have. */
+/** Returns a zod issue's path, without the symbol keys JSON cannot have. */
 function pathOf(issue: z.core.$ZodIssue): PathSegment[] {
   return issue.path.filter((segment): segment is PathSegment => typeof segment !== 'symbol');
 }
 
-/** The fields a zod issue is about: one per unknown key, or the one it names. */
+/** Lists the fields a zod issue is about: one per unknown key, or the one it names. */
 function fieldsOf(
   issue: z.core.$ZodIssue,
   maps: FreeFormMaps | undefined,
@@ -109,7 +109,7 @@ export const validatorCompiler: FastifySchemaCompiler<z.ZodType> = ({ schema }) 
 };
 
 /**
- * The function that writes a handler's camelCase result for `schema`: checked against it and written
+ * Builds the function that writes a handler's camelCase result for `schema`: checked against it and written
  * in snake_case, but for the keys of its free-form maps.
  *
  * @remarks
@@ -130,7 +130,7 @@ export function serializerFor(schema: z.ZodType): (data: unknown) => string {
 /** Fastify's serializer compiler for zod schemas; see {@link serializerFor}. */
 export const serializerCompiler: FastifySerializerCompiler<z.ZodType> = ({ schema }) => serializerFor(schema);
 
-/** Whether an `Accept` header lets the API answer in JSON; no header accepts anything. */
+/** Tells whether an `Accept` header lets the API answer in JSON; no header accepts anything. */
 function acceptsJson(accept: string | undefined): boolean {
   if (accept === undefined) {
     return true;

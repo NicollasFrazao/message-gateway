@@ -39,7 +39,7 @@ const MESSAGE_STATUSES = [
   'rejected',
 ] as const;
 
-/** A flat map of strings whose keys are the client's, kept as written. */
+/** Builds a flat map of strings whose keys are the client's, kept as written. */
 function stringMap(description: string) {
   return freeFormMap(z.record(
     z.string(),
@@ -179,7 +179,7 @@ const listQuerySchema = z
     }
   });
 
-/** An event as the routes answer it, in camelCase. */
+/** Maps an event to the body the routes answer with, in camelCase. */
 function toEventBody(event: MessageEvent): z.input<typeof eventSchema> {
   return {
     type: event.type,
@@ -190,7 +190,7 @@ function toEventBody(event: MessageEvent): z.input<typeof eventSchema> {
   };
 }
 
-/** A message without its events, as the list answers it, in camelCase. */
+/** Maps a message, without its events, to the body the list answers with, in camelCase. */
 function toSummaryBody(message: MessageSummary): z.input<typeof messageSummarySchema> {
   return {
     id: message.id,
@@ -205,7 +205,7 @@ function toSummaryBody(message: MessageSummary): z.input<typeof messageSummarySc
   };
 }
 
-/** A message as the routes answer it, in camelCase. */
+/** Maps a message to the body the routes answer with, in camelCase. */
 function toBody(message: StoredMessage): z.input<typeof messageSchema> {
   return {
     ...toSummaryBody(message),
@@ -213,7 +213,7 @@ function toBody(message: StoredMessage): z.input<typeof messageSchema> {
   };
 }
 
-/** The `Link` header of a page whose next cursor is `nextCursor`; none on the last page. */
+/** Builds the `Link` header of a page whose next cursor is `nextCursor`; none on the last page. */
 function linkHeaders(
   requestUrl: string,
   nextCursor: string | null,
@@ -333,7 +333,7 @@ function registerEventsRoute(
   );
 }
 
-/** A validated body, or batch item, as the use case takes it: dates parsed, absent fields left out. */
+/** Maps a validated body, or batch item, to the submission the use case takes: dates parsed, absent fields left out. */
 export function toSubmission(body: z.output<typeof submitBodySchema>): MessageSubmission {
   const common = {
     recipient: body.recipient,
@@ -373,7 +373,7 @@ export function toSubmission(body: z.output<typeof submitBodySchema>): MessageSu
 
 const serializeMessage = serializerFor(messageSchema);
 
-/** The response a submission of `message` gets: 201, its `Location`, and its body as the serializer writes it. */
+/** Builds the response a submission of `message` gets: 201, its `Location`, and its body as the serializer writes it. */
 export function messageResponse(message: StoredMessage): PreparedResponse {
   return {
     status: HttpStatus.created,
@@ -382,7 +382,7 @@ export function messageResponse(message: StoredMessage): PreparedResponse {
   };
 }
 
-/** How the document describes the `Idempotency-Key` header of a submission. */
+/** Describes the `Idempotency-Key` header of a submission for the document. */
 export function idempotencyKeyHeader(description: string): NonNullable<RouteDocumentation['requestHeaders']> {
   return {
     [IDEMPOTENCY_KEY_HEADER]: {
@@ -398,7 +398,7 @@ export function idempotencyKeyHeader(description: string): NonNullable<RouteDocu
 }
 
 /**
- * The `Idempotency-Key` of a submission request.
+ * Reads the `Idempotency-Key` of a submission request.
  *
  * @throws {@link HttpProblem} 400 `idempotency_key_missing` when the request has none.
  */

@@ -24,7 +24,7 @@ const A_MAP: FreeFormMaps = {
   below: {},
 };
 
-/** Both trees in one: a free-form map in either is one in the result. */
+/** Merges both trees into one: a free-form map in either is one in the result. */
 function merge(
   left: FreeFormMaps | undefined,
   right: FreeFormMaps | undefined,
@@ -67,7 +67,7 @@ function under(
       };
 }
 
-/** The free-form maps of several schemas at the same place, such as the options of a union. */
+/** Merges the free-form maps of several schemas at the same place, such as the options of a union. */
 function mergeAll(
   entries: readonly (readonly [string | null, z.core.$ZodType])[],
 ): FreeFormMaps | undefined {
@@ -94,7 +94,7 @@ function mergeAll(
 }
 
 /**
- * Where a schema's free-form maps are, by camelCase property names; `undefined` when it has none.
+ * Finds where a schema's free-form maps are, by camelCase property names; `undefined` when it has none.
  *
  * @remarks
  * It looks through objects, arrays, unions (discriminated ones included) and the optional, nullable

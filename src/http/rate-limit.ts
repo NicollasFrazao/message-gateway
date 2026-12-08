@@ -40,7 +40,7 @@ const decisions = new WeakMap<FastifyRequest, AccountDecision>();
 /** The requests on which the limiter did not answer, so no other bucket is asked about them. */
 const unlimited = new WeakSet<FastifyRequest>();
 
-/** Whether `value` is a plain JSON object. */
+/** Tells whether `value` is a plain JSON object. */
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object'
     && value !== null
@@ -48,7 +48,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * The tokens a request costs: one per message of a batch, clamped to 1..{@link BATCH_MAX_ITEMS}, and 1
+ * Counts the tokens a request costs: one per message of a batch, clamped to 1..{@link BATCH_MAX_ITEMS}, and 1
  * for anything else, a body that is not a batch included.
  *
  * @param body - The parsed body, before validation.
@@ -70,7 +70,7 @@ function costOf(body: unknown): number {
   );
 }
 
-/** The 429 that answers a request its bucket refused. */
+/** Builds the 429 that answers a request its bucket refused. */
 function rateLimited(
   decision: RateLimitDecision,
   detail: string,
@@ -83,7 +83,7 @@ function rateLimited(
   });
 }
 
-/** The 503 that answers a request the limiter could not decide on, when failing closed. */
+/** Builds the 503 that answers a request the limiter could not decide on, when failing closed. */
 function rateLimiterUnavailable(): HttpProblem {
   return new HttpProblem({
     status: HttpStatus.serviceUnavailable,
@@ -105,7 +105,7 @@ interface ConsumeInput {
  * Consumes from a bucket, or, when the limiter does not answer, logs it, counts it, marks the request
  * unlimited and gives `null`.
  *
- * @throws whatever the limiter throws other than {@link RateLimiterUnavailableError}.
+ * @throws Whatever the limiter throws other than {@link RateLimiterUnavailableError}.
  */
 async function consume(
   settings: RateLimitSettings,
@@ -193,7 +193,7 @@ export function installIpRateLimit(
   );
 }
 
-/** The `RateLimit` and `RateLimit-Policy` headers that tell an account where its bucket stands. */
+/** Builds the `RateLimit` and `RateLimit-Policy` headers that tell an account where its bucket stands. */
 function rateLimitHeaders(entry: AccountDecision): Record<string, string> {
   return {
     [HttpHeader.rateLimitPolicy]: `${POLICY_NAME};q=${entry.policy.burst};w=${POLICY_WINDOW_SECONDS}`,
@@ -220,7 +220,7 @@ export function installAccountRateLimit(
   settings: RateLimitSettings,
   isPublic: (routeUrl: string) => boolean,
 ): void {
-  /** The account's decision on `request`, taken now at `cost`; `undefined` when there is none to take. */
+  /** Decides on `request` for the account, now and at `cost`; `undefined` when there is none to take. */
   const decide = async (
     request: FastifyRequest,
     cost: number,

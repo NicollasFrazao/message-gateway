@@ -49,7 +49,7 @@ export class EmailAddress {
    * Only the domain is lower-cased: the local part is case-sensitive by the standard, even though
    * most servers ignore its case.
    *
-   * @throws {@link InvalidRecipientError} when the address is too long or not of the form `local@domain.tld`.
+   * @throws {@link InvalidRecipientError} When the address is too long or not of the form `local@domain.tld`.
    */
   static parse(input: string): EmailAddress {
     const trimmed = input.trim();
@@ -83,7 +83,7 @@ export class PhoneNumber {
   /**
    * Parses a phone number, removing spaces, dots, dashes and parentheses.
    *
-   * @throws {@link InvalidRecipientError} when what is left is not `+` and 8 to 15 digits.
+   * @throws {@link InvalidRecipientError} When what is left is not `+` and 8 to 15 digits.
    */
   static parse(input: string): PhoneNumber {
     const stripped = input.replace(
@@ -111,7 +111,7 @@ export class DeviceToken {
   /**
    * Parses a device token.
    *
-   * @throws {@link InvalidRecipientError} when it is not 32 to 4096 characters of letters, digits, `:`, `_` or `-`.
+   * @throws {@link InvalidRecipientError} When it is not 32 to 4096 characters of letters, digits, `:`, `_` or `-`.
    */
   static parse(input: string): DeviceToken {
     const trimmed = input.trim();
@@ -132,7 +132,7 @@ export type Recipient = EmailAddress | PhoneNumber | DeviceToken;
 /**
  * Parses and normalises a recipient for its channel: an e-mail address, a phone number or a device token.
  *
- * @throws {@link InvalidRecipientError} when it does not parse for the channel.
+ * @throws {@link InvalidRecipientError} When it does not parse for the channel.
  */
 export function parseRecipient(
   channel: Channel,

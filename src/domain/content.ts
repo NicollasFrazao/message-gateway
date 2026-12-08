@@ -101,7 +101,7 @@ export interface ContentInputs {
 /**
  * Checks that `value` has at least one non-blank character and at most `maxLength` characters.
  *
- * @throws {@link InvalidContentError} when it does not.
+ * @throws {@link InvalidContentError} When it does not.
  */
 function requireText(
   field: string,
@@ -122,7 +122,7 @@ function requireText(
 /**
  * Validates the content of an e-mail.
  *
- * @throws {@link InvalidContentError} when the subject or the text body is blank, or a field is too long.
+ * @throws {@link InvalidContentError} When the subject or the text body is blank, or a field is too long.
  */
 export function parseEmailContent(input: EmailContentInput): EmailContent {
   return Object.freeze({
@@ -185,7 +185,7 @@ export function countSmsSegments(text: string): SmsSegmentation {
   };
 }
 
-/** How many segments `units` of text take, given the room in a single and in a concatenated segment. */
+/** Counts how many segments `units` of text take, given the room in a single and in a concatenated segment. */
 function segmentsFor(
   units: number,
   singleLength: number,
@@ -204,7 +204,7 @@ function segmentsFor(
  * @remarks
  * The length limit counts characters (code points), what a person writing the text sees.
  *
- * @throws {@link InvalidContentError} when the text is blank or longer than {@link SMS_TEXT_MAX_LENGTH} characters.
+ * @throws {@link InvalidContentError} When the text is blank or longer than {@link SMS_TEXT_MAX_LENGTH} characters.
  */
 export function parseSmsContent(input: SmsContentInput): SmsContent {
   if (input.text.trim().length === 0) {
@@ -224,7 +224,7 @@ export function parseSmsContent(input: SmsContentInput): SmsContent {
 /**
  * Validates the content of a push notification.
  *
- * @throws {@link InvalidContentError} when the title or body is blank or too long, or the data map
+ * @throws {@link InvalidContentError} When the title or body is blank or too long, or the data map
  * is not a flat map of strings within {@link PUSH_DATA_LIMITS}.
  */
 export function parsePushContent(input: PushContentInput): PushContent {

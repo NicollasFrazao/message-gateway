@@ -16,9 +16,10 @@ export interface BackpressureSettings {
 }
 
 /**
- * Whether a route, by its method and URL, is refused while the outbox lags: a `POST` that needs an API key.
+ * Tells whether a route, by its method and URL, is refused while the outbox lags: a `POST` that needs
+ * an API key.
  *
- * @param method - The route's method.
+ * @param method - The HTTP method of the request, such as `POST`.
  * @param routeUrl - The route's URL in Fastify's form, or `undefined` for a request no route matches.
  * @param isPublic - Whether a route under `/v1/` is reachable without a key.
  */
@@ -34,7 +35,7 @@ export function isBackpressuredRoute(
     );
 }
 
-/** The 503 that answers a submission while the outbox lags. */
+/** Builds the 503 that answers a submission while the outbox lags. */
 function queueLagging(): HttpProblem {
   return new HttpProblem({
     status: HttpStatus.serviceUnavailable,
