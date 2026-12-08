@@ -55,7 +55,7 @@ scaffoldVersion: "2.0.0"
 ## CI (`.github/workflows/ci.yml`)
 
 One job per check: `lint`, `typecheck`, `architecture`, `unused`, `test` (with coverage, against a
-`postgres:16-alpine` service and, once TD-11 is closed, a `redis:7-alpine` service with
+`postgres:16-alpine` service and a `redis:7-alpine` service with
 `REDIS_URL: redis://localhost:6379`), `audit` (`npm audit --omit=dev --audit-level=high`), `context`, and
 `commitlint` (pull requests only, every commit of the PR). `lint:openapi` runs in `npm run gate` but
 has no CI job yet ([tech-debt.md](tech-debt.md), TD-08). CodeQL runs in its own workflow
