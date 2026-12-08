@@ -69,7 +69,7 @@ export function classifyResult(result: ProviderResult): ResultClass {
 }
 
 /**
- * The delay before retrying after attempt `attempt`, with exponential backoff and full jitter.
+ * Computes the delay before retrying after attempt `attempt`, with exponential backoff and full jitter.
  *
  * @remarks
  * The cap grows as `baseDelayMs * 2^(attempt - 1)`, up to `maxDelayMs`, and the delay is drawn
@@ -93,7 +93,7 @@ export function backoffDelayMs(
   return Math.floor(random() * cap);
 }
 
-/** Whether a message whose deadline is `expiresAt` has expired at `now`. */
+/** Tells whether a message whose deadline is `expiresAt` has expired at `now`. */
 export function isExpired(
   expiresAt: Date,
   now: Date,

@@ -28,7 +28,7 @@ export interface PageCursor {
 }
 
 /**
- * The opaque cursor of `position`: base64url of the JSON `[created_at, id]`.
+ * Encodes the opaque cursor of `position`: base64url of the JSON `[created_at, id]`.
  *
  * @remarks
  * Clients must treat it as opaque; its content may change without notice, and a cursor the API did
@@ -41,14 +41,14 @@ export function encodeCursor(position: PageCursor): string {
   ])).toString('base64url');
 }
 
-/** Whether `value` is the decoded `[created_at, id]` pair of a cursor. */
+/** Tells whether `value` is the decoded `[created_at, id]` pair of a cursor. */
 function isCursorPair(value: unknown): value is [string, string] {
   return Array.isArray(value)
     && value.length === 2
     && value.every((part) => typeof part === 'string');
 }
 
-/** The JSON a cursor holds, decoded from base64url, or `undefined` when it holds none. */
+/** Decodes the JSON a cursor holds from base64url, or `undefined` when it holds none. */
 function parseCursorJson(cursor: string): unknown {
   try {
     return JSON.parse(Buffer.from(
@@ -60,7 +60,7 @@ function parseCursorJson(cursor: string): unknown {
   }
 }
 
-/** The position a cursor holds, or `null` when it is not one {@link encodeCursor} wrote. */
+/** Decodes the position a cursor holds, or `null` when it is not one {@link encodeCursor} wrote. */
 export function decodeCursor(cursor: string): PageCursor | null {
   const decoded = parseCursorJson(cursor);
 
@@ -89,7 +89,7 @@ export function decodeCursor(cursor: string): PageCursor | null {
 }
 
 /**
- * The opaque cursor of the event with this `seq`: base64url of the JSON `["seq", seq]`.
+ * Encodes the opaque cursor of the event with this `seq`: base64url of the JSON `["seq", seq]`.
  *
  * @remarks
  * Events are ordered by their `seq` alone, so their cursor holds nothing else; the tag keeps a cursor
@@ -102,7 +102,7 @@ export function encodeEventCursor(seq: number): string {
   ])).toString('base64url');
 }
 
-/** The `seq` an event cursor holds, or `null` when it is not one {@link encodeEventCursor} wrote. */
+/** Decodes the `seq` an event cursor holds, or `null` when it is not one {@link encodeEventCursor} wrote. */
 export function decodeEventCursor(cursor: string): number | null {
   const decoded = parseCursorJson(cursor);
 
@@ -137,7 +137,7 @@ const limitParameter = z.coerce
   .default(DEFAULT_PAGE_LIMIT)
   .describe(`The most items in the page, ${MIN_PAGE_LIMIT} to ${MAX_PAGE_LIMIT}; ${DEFAULT_PAGE_LIMIT} by default.`);
 
-/** The `cursor` query parameter, decoded by `decode`; a cursor it refuses is an issue at `/cursor`. */
+/** Builds the `cursor` query parameter, decoded by `decode`; a cursor it refuses is an issue at `/cursor`. */
 function cursorParameter<Position>(decode: (cursor: string) => Position | null) {
   return z
     .string()
@@ -169,7 +169,7 @@ export const eventPaginationQuery = {
   cursor: cursorParameter(decodeEventCursor),
 };
 
-/** The body of a page: the items, and the cursor of the next page, `null` on the last one. */
+/** Builds the schema of the body of a page: the items, and the cursor of the next page, `null` on the last one. */
 export function pageSchema<Item extends z.ZodType>(item: Item): z.ZodObject<{
   data: z.ZodArray<Item>;
   nextCursor: z.ZodNullable<z.ZodString>;

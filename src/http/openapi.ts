@@ -180,7 +180,7 @@ export interface RouteSpec<
   handler: (input: RouteInput<Body, Params, Query>) => Promise<RouteResult<Result>>;
 }
 
-/** The OpenAPI parameters an object schema lists, `in` the path or the query, with their names in snake_case. */
+/** Lists the OpenAPI parameters an object schema lists, `in` the path or the query, with their names in snake_case. */
 function parametersOf(
   schema: z.ZodObject | undefined,
   location: 'path' | 'query',
@@ -216,7 +216,7 @@ function parametersOf(
   });
 }
 
-/** `/v1/messages/:id` as OpenAPI writes it: `/v1/messages/{id}`. */
+/** Rewrites a route URL as OpenAPI writes it: `/v1/messages/:id` to `/v1/messages/{id}`. */
 function openApiPath(url: string): string {
   return url.replaceAll(
     /:(\w+)/gu,
@@ -224,7 +224,7 @@ function openApiPath(url: string): string {
   );
 }
 
-/** A regular expression that matches the concrete paths of a route URL. */
+/** Builds a regular expression that matches the concrete paths of a route URL. */
 function pathPattern(url: string): RegExp {
   const segments = url.split('/').map((segment) => (segment.startsWith(':') ? '[^/]+' : segment.replaceAll(
     /[.*+?^${}()|[\]\\]/gu,
@@ -237,14 +237,14 @@ function pathPattern(url: string): RegExp {
   );
 }
 
-/** Whether `node` is a JSON object, as opposed to an array, a primitive or `null`. */
+/** Tells whether `node` is a JSON object, as opposed to an array, a primitive or `null`. */
 function isJsonObject(node: unknown): node is JsonObject {
   return typeof node === 'object'
     && node !== null
     && !Array.isArray(node);
 }
 
-/** The value of one keyword of a JSON Schema, with the property names it lists in snake_case. */
+/** Returns the value of one keyword of a JSON Schema, with the property names it lists in snake_case. */
 function snakeCaseKeyword(
   keyword: string,
   value: unknown,
@@ -294,7 +294,7 @@ function snakeCaseProperties(node: unknown): unknown {
   ]));
 }
 
-/** The JSON Schema of a zod schema, with its properties in snake_case as on the wire. */
+/** Builds the JSON Schema of a zod schema, with its properties in snake_case as on the wire. */
 function wireSchema(
   schema: z.ZodType,
   io: 'input' | 'output',
@@ -313,7 +313,7 @@ function wireSchema(
   return snakeCaseProperties(jsonSchema) as JsonObject;
 }
 
-/** The OpenAPI headers object of a map of header names to descriptions, every value a string. */
+/** Builds the OpenAPI headers object of a map of header names to descriptions, every value a string. */
 function headersObject(headers: Readonly<Record<string, string>>): JsonObject {
   return Object.fromEntries(Object.entries(headers).map(([
     name,
@@ -335,7 +335,7 @@ interface ProblemContext {
   isBackpressured: boolean;
 }
 
-/** The headers a problem status carries in an operation. */
+/** Lists the headers a problem status carries in an operation. */
 function problemHeaders(
   status: number,
   context: ProblemContext,
@@ -376,7 +376,7 @@ function problemResponse(
   };
 }
 
-/** The problem statuses an operation may answer, in ascending order. */
+/** Lists the problem statuses an operation may answer, in ascending order. */
 function problemStatuses(
   route: RouteDocumentation,
   isAuthenticated: boolean,
@@ -400,7 +400,7 @@ function problemStatuses(
   ) => left - right);
 }
 
-/** The header parameters of a route: those it lists, and `If-None-Match` when it is conditional. */
+/** Lists the header parameters of a route: those it lists, and `If-None-Match` when it is conditional. */
 function headerParameters(route: RouteDocumentation): JsonObject[] {
   const requestHeaders: Record<string, RequestHeader> = {
     ...route.requestHeaders,
@@ -493,12 +493,12 @@ export class RouteRegistry {
     this.#routes.push(route);
   }
 
-  /** Whether the route at `url` (in Fastify's form) is reachable without an API key. */
+  /** Tells whether the route at `url` (in Fastify's form) is reachable without an API key. */
   isPublic(url: string): boolean {
     return this.#routes.some((route) => route.url === url && route.isPublic === true);
   }
 
-  /** The methods some route answers on for a concrete path, `HEAD` included where `GET` is. */
+  /** Lists the methods some route answers on for a concrete path, `HEAD` included where `GET` is. */
   allowedMethods(path: string): string[] {
     const methods = this.#routes
       .filter((route) => pathPattern(route.url).test(path))
@@ -512,7 +512,7 @@ export class RouteRegistry {
     return [...new Set(methods)];
   }
 
-  /** The OpenAPI 3.1 document of every route, with the problem schema and the security scheme. */
+  /** Builds the OpenAPI 3.1 document of every route, with the problem schema and the security scheme. */
   document(): JsonObject {
     const paths: Record<string, Record<string, JsonObject>> = {};
 

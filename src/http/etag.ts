@@ -11,7 +11,7 @@ const ANY_ENTITY_TAG = '*';
 const WEAK_PREFIX = 'W/';
 
 /**
- * The weak entity tag of a serialized body: `W/"<base64url of its digest>"`.
+ * Computes the weak entity tag of a serialized body: `W/"<base64url of its digest>"`.
  *
  * @remarks
  * Weak because the tag stands for the JSON the API wrote, not for its bytes on the wire: the same
@@ -25,7 +25,7 @@ export function weakEtag(
   return `${WEAK_PREFIX}"${Buffer.from(digest(body)).toString('base64url')}"`;
 }
 
-/** The opaque part of an entity tag, its quotes included, without the weak prefix. */
+/** Returns the opaque part of an entity tag, its quotes included, without the weak prefix. */
 function opaqueTag(entityTag: string): string {
   const trimmed = entityTag.trim();
 
@@ -33,7 +33,7 @@ function opaqueTag(entityTag: string): string {
 }
 
 /**
- * Whether an `If-None-Match` header matches `etag`, by the weak comparison RFC 9110 prescribes for it.
+ * Tells whether an `If-None-Match` header matches `etag`, by the weak comparison RFC 9110 prescribes for it.
  *
  * @param ifNoneMatch - The header as received: `*`, or a comma-separated list of entity tags; absent matches nothing.
  * @param etag - The entity tag of the current representation.
@@ -52,7 +52,7 @@ export function ifNoneMatchMatches(
 }
 
 /**
- * An `onSend` hook that tags every 200 answer with a weak `ETag` and answers 304, with no body, to a
+ * Builds an `onSend` hook that tags every 200 answer with a weak `ETag` and answers 304, with no body, to a
  * request whose `If-None-Match` already holds it.
  *
  * @remarks

@@ -71,7 +71,7 @@ export async function migrate(
 }
 
 /**
- * The migration files in `directory`, in name order, minus the ones already recorded.
+ * Lists the migration files in `directory`, in name order, minus the ones already recorded.
  *
  * @throws {@link Error} When a `.sql` file does not follow `NNN_description.sql`.
  */

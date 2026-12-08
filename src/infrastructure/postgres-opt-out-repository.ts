@@ -36,7 +36,7 @@ const INSERT_OR_GET = `
  */
 const INSERT_ATTEMPTS = 2;
 
-/** The opt-out a row holds, validated again through the domain. */
+/** Maps a row to the opt-out it holds, validated again through the domain. */
 function toOptOut(row: OptOutRow): OptOut {
   return OptOut.create({
     id: row.id,

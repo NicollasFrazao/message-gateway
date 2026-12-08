@@ -69,7 +69,7 @@ interface KnownKey {
   readonly messageId: string | null;
 }
 
-/** The result of an item a domain rule refused. */
+/** Builds the result of an item a domain rule refused. */
 function invalidResult(error: DomainError): BatchItemResult {
   return {
     outcome: 'invalid',
@@ -122,7 +122,7 @@ function prepareItem(
   }
 }
 
-/** The result of an item whose key was used before: a replay for the same message, invalid for another. */
+/** Builds the result of an item whose key was used before: a replay for the same message, invalid for another. */
 function resultOfKnownKey(
   known: KnownKey,
   fingerprint: string,
@@ -219,7 +219,7 @@ function resolveKeys(
   };
 }
 
-/** The text that tells a channel and recipient pair apart from every other. */
+/** Returns the text that tells a channel and recipient pair apart from every other. */
 function candidateKey(
   channel: string,
   recipient: string,
@@ -263,7 +263,7 @@ async function decideAll(
   }
 }
 
-/** The outbox entry of a queued message. */
+/** Builds the outbox entry of a queued message. */
 function outboxEntryOf(message: Message): OutboxEntry {
   return {
     messageId: message.id,
@@ -273,7 +273,7 @@ function outboxEntryOf(message: Message): OutboxEntry {
   };
 }
 
-/** The items as the batch fingerprint reads them: as submitted, keys included. */
+/** Returns the items as the batch fingerprint reads them: as submitted, keys included. */
 function fingerprintItems(items: readonly BatchItem[]): BatchFingerprintItem[] {
   return items.map((item) => ({
     submission: item.submission,
@@ -281,7 +281,7 @@ function fingerprintItems(items: readonly BatchItem[]): BatchFingerprintItem[] {
   }));
 }
 
-/** Every distinct key the batch uses: its own, and those of its valid items. */
+/** Collects every distinct key the batch uses: its own, and those of its valid items. */
 function keyReferences(
   batchKey: string,
   prepared: readonly PreparedItem[],
@@ -501,7 +501,7 @@ async function submitBatch(
 }
 
 /**
- * The account's batch with this id.
+ * Returns the account's batch with this id.
  *
  * @throws {@link ApplicationError} `not_found` when the account has none, including when another account does.
  */
@@ -543,7 +543,7 @@ export interface MessageBatchUseCaseDependencies extends SubmitMessageDependenci
   batches: MessageBatchRepository;
 }
 
-/** The batch use cases over one unit of work, repository, clock and id source. */
+/** Builds the batch use cases over one unit of work, repository, clock and id source. */
 export function messageBatchUseCases(dependencies: MessageBatchUseCaseDependencies): MessageBatchUseCases {
   return {
     submit: (input) => submitBatch(

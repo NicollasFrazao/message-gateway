@@ -159,7 +159,7 @@ export class RedisRateLimiter implements RateLimiter {
   }
 }
 
-/** Whether Redis refused `EVALSHA` because it does not hold the script. */
+/** Tells whether Redis refused `EVALSHA` because it does not hold the script. */
 function isNoScript(error: unknown): boolean {
   return error instanceof Error
     && error.message.startsWith('NOSCRIPT');

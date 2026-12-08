@@ -20,7 +20,7 @@ export interface FreeFormMaps {
   readonly below: Readonly<Partial<Record<string, FreeFormMaps>>>;
 }
 
-/** The part of `maps` under `segment`: the camelCase property name, or an array index. */
+/** Returns the part of `maps` under `segment`: the camelCase property name, or an array index. */
 function freeFormMapsUnder(
   maps: FreeFormMaps | undefined,
   segment: PathSegment,
@@ -35,7 +35,7 @@ function freeFormMapsUnder(
 const SNAKE_SEPARATOR = /_([a-z])/gu;
 const UPPER_CASE_LETTER = /[A-Z]/gu;
 
-/** `rate_limit_per_second` to `rateLimitPerSecond`. */
+/** Converts a snake_case key to camelCase: `rate_limit_per_second` to `rateLimitPerSecond`. */
 export function snakeToCamel(key: string): string {
   return key.replace(
     SNAKE_SEPARATOR,
@@ -46,7 +46,7 @@ export function snakeToCamel(key: string): string {
   );
 }
 
-/** `rateLimitPerSecond` to `rate_limit_per_second`. */
+/** Converts a camelCase key to snake_case: `rateLimitPerSecond` to `rate_limit_per_second`. */
 export function camelToSnake(key: string): string {
   return key.replace(
     UPPER_CASE_LETTER,
@@ -55,7 +55,7 @@ export function camelToSnake(key: string): string {
 }
 
 /**
- * Whether `value` is a plain object, the only kind whose keys are renamed.
+ * Tells whether `value` is a plain object, the only kind whose keys are renamed.
  *
  * @remarks
  * A dictionary whose prototype is an empty object with no prototype of its own counts too: Fastify's
@@ -126,7 +126,7 @@ function renameKeys(
   ]));
 }
 
-/** A copy of `value` with every key in camelCase, but those of its free-form maps: a request as the handlers read it. */
+/** Copies `value` with every key in camelCase, but those of its free-form maps: a request as the handlers read it. */
 export function toCamelCase(
   value: unknown,
   maps?: FreeFormMaps,
@@ -141,7 +141,7 @@ export function toCamelCase(
   );
 }
 
-/** A copy of `value` with every key in snake_case, but those of its free-form maps: a response as it goes on the wire. */
+/** Copies `value` with every key in snake_case, but those of its free-form maps: a response as it goes on the wire. */
 export function toSnakeCase(
   value: unknown,
   maps?: FreeFormMaps,
@@ -157,7 +157,7 @@ export function toSnakeCase(
 }
 
 /**
- * The paths of the keys in `value` that are not written in snake_case, outside its free-form maps.
+ * Lists the paths of the keys in `value` that are not written in snake_case, outside its free-form maps.
  *
  * @remarks
  * A key is snake_case when turning it into camelCase and back gives it again. One that does not,
@@ -219,7 +219,7 @@ export function nonSnakeCaseKeys(
   });
 }
 
-/** A path into a request as the handlers read it, written the way the client sent it: a free-form map's keys as they are. */
+/** Rewrites a path into a request as the handlers read it, written the way the client sent it: a free-form map's keys as they are. */
 export function toWirePath(
   path: readonly PathSegment[],
   maps?: FreeFormMaps,
@@ -238,7 +238,7 @@ export function toWirePath(
   });
 }
 
-/** The JSON Pointer (RFC 6901) of `path`: `/recipients/0/address`, or `''` for the whole document. */
+/** Builds the JSON Pointer (RFC 6901) of `path`: `/recipients/0/address`, or `''` for the whole document. */
 export function toJsonPointer(path: readonly PathSegment[]): string {
   return path.map((segment) => `/${String(segment).replaceAll(
     '~',

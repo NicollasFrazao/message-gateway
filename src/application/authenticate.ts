@@ -50,7 +50,7 @@ export class Authenticator {
   }
 
   /**
-   * The account that owns `apiKey`, with its rate limit.
+   * Finds the account that owns `apiKey`, with its rate limit.
    *
    * @throws {@link ApplicationError} `unauthenticated` when the key is malformed, unknown or revoked.
    */

@@ -24,7 +24,7 @@ type CanonicalValue =
   | { readonly [key: string]: CanonicalValue | undefined };
 
 /**
- * JSON with the keys of every object sorted, so two equal values always give the same text,
+ * Writes JSON with the keys of every object sorted, so two equal values always give the same text,
  * whatever order their keys were written in.
  */
 function canonicalJson(value: CanonicalValue): string {
@@ -55,7 +55,7 @@ function canonicalJson(value: CanonicalValue): string {
   return JSON.stringify(value);
 }
 
-/** The 128-bit FNV-1a hash of the UTF-8 bytes of `text`, in hexadecimal. */
+/** Computes the 128-bit FNV-1a hash of the UTF-8 bytes of `text`, in hexadecimal. */
 function fnv1a128(text: string): string {
   let hash = FNV_OFFSET_BASIS;
 
@@ -70,7 +70,7 @@ function fnv1a128(text: string): string {
 }
 
 /**
- * A stable hash of what a submission asked for: channel, recipient, content, schedule and metadata.
+ * Computes a stable hash of what a submission asked for: channel, recipient, content, schedule and metadata.
  *
  * @remarks
  * It is computed from the validated message, so it sees the normalised values: a phone number
@@ -99,7 +99,7 @@ export interface BatchFingerprintItem {
 }
 
 /**
- * A stable hash of what a batch submission asked for: every item, in order, with its idempotency key.
+ * Computes a stable hash of what a batch submission asked for: every item, in order, with its idempotency key.
  *
  * @remarks
  * Unlike {@link messageFingerprint}, it is computed from the items as submitted, not as validated: a

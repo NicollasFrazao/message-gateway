@@ -8,7 +8,7 @@ import { BEARER_SCHEME, HttpHeader, HttpStatus, IN_FLIGHT_RETRY_AFTER_SECONDS, M
 /** Where the `type` of every problem starts; the code completes it. */
 const PROBLEM_TYPE_PREFIX = 'urn:message-gateway:problem:';
 
-/** The `type` of the problems with this code: a URN that names the code. */
+/** Returns the `type` of the problems with this code: a URN that names the code. */
 export function problemType(code: string): string {
   return `${PROBLEM_TYPE_PREFIX}${code}`;
 }
@@ -95,7 +95,7 @@ const FRAMEWORK_ERROR_CODES: Readonly<Partial<Record<number, string>>> = {
   [HttpStatus.unsupportedMediaType]: 'unsupported_media_type',
 };
 
-/** The problem an error answers with; anything unexpected becomes a 500 that says nothing more. */
+/** Maps an error to the problem it answers with; anything unexpected becomes a 500 that says nothing more. */
 function problemFor(error: unknown): HttpProblem {
   if (error instanceof HttpProblem) {
     return error;

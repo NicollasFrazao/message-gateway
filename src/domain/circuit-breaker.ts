@@ -45,7 +45,7 @@ export class CircuitBreaker {
     this.#memory = memory;
   }
 
-  /** A closed breaker with no failures recorded. */
+  /** Creates a closed breaker with no failures recorded. */
   static closed(settings: CircuitBreakerSettings): CircuitBreaker {
     return new CircuitBreaker(
       settings,
@@ -56,7 +56,7 @@ export class CircuitBreaker {
     );
   }
 
-  /** The state at `now`: an open breaker whose cooldown has passed is `half_open`. */
+  /** Returns the state at `now`: an open breaker whose cooldown has passed is `half_open`. */
   stateAt(now: Date): CircuitState {
     if (
       this.#memory.kind === 'open'
@@ -68,7 +68,7 @@ export class CircuitBreaker {
     return this.#memory.kind;
   }
 
-  /** Whether a call to the provider may be made at `now`. */
+  /** Tells whether a call to the provider may be made at `now`. */
   allowsCall(now: Date): boolean {
     return this.stateAt(now) !== 'open';
   }

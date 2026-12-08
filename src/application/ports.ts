@@ -14,7 +14,7 @@ export interface AccountRepository {
    */
   create(account: Account): Promise<void>;
 
-  /** The account with this id, or `null` when there is none. */
+  /** Finds the account with this id, or `null` when there is none. */
   findById(id: string): Promise<Account | null>;
 }
 
@@ -46,7 +46,7 @@ export interface ApiKeyRepository {
    */
   create(key: ApiKeyRecord): Promise<void>;
 
-  /** The key with this hash, and its account's rate limit, when it exists and is not revoked, or `null`. */
+  /** Finds the key with this hash, and its account's rate limit, when it exists and is not revoked, or `null`. */
   findActiveByHash(keyHash: Uint8Array): Promise<ActiveApiKey | null>;
 
   /** Revokes the key at `at`; revoking a revoked or unknown key changes nothing. */
@@ -63,16 +63,16 @@ export interface Clock {
 
 /** New unique ids for stored records. */
 export interface IdGenerator {
-  /** A new id, never returned before. */
+  /** Returns a new id, never returned before. */
   next(): string;
 }
 
 /** The randomness and the hashing behind API keys, which the application cannot import itself. */
 export interface KeyGenerator {
-  /** A new secret from a cryptographically secure source, as base64url text without padding. */
+  /** Returns a new secret from a cryptographically secure source, as base64url text without padding. */
   randomSecret(): string;
 
-  /** The SHA-256 of the UTF-8 bytes of `text`, 32 bytes. */
+  /** Computes the SHA-256 of the UTF-8 bytes of `text`, 32 bytes. */
   sha256(text: string): Uint8Array;
 }
 
@@ -115,13 +115,13 @@ export interface OptOutRepository {
    */
   insertOrGet(optOut: OptOut): Promise<StoredOptOut>;
 
-  /** The account's opt-out with this id, or `null` when it has none. */
+  /** Finds the account's opt-out with this id, or `null` when it has none. */
   findById(
     accountId: string,
     id: string,
   ): Promise<OptOut | null>;
 
-  /** At most `limit` opt-outs of the account, in (`createdAt`, `id`) order. */
+  /** Lists at most `limit` opt-outs of the account, in (`createdAt`, `id`) order. */
   list(query: OptOutListQuery): Promise<OptOut[]>;
 
   /** Deletes the account's opt-out with this id; `false` when it has none. */
@@ -130,14 +130,14 @@ export interface OptOutRepository {
     id: string,
   ): Promise<boolean>;
 
-  /** Whether the account has opted out the normalised `recipient` on `channel`. */
+  /** Tells whether the account has opted out the normalised `recipient` on `channel`. */
   isOptedOut(
     accountId: string,
     channel: Channel,
     recipient: string,
   ): Promise<boolean>;
 
-  /** Those of the `candidates` the account has opted out, in one read; each at most once, in no set order. */
+  /** Finds those of the `candidates` the account has opted out, in one read; each at most once, in no set order. */
   findOptedOut(
     accountId: string,
     candidates: readonly OptOutCandidate[],
@@ -247,14 +247,14 @@ export interface MessageRepository {
     batchId: string | null,
   ): Promise<void>;
 
-  /** The account's message with this id, with its events, or `null` when it has none. */
+  /** Finds the account's message with this id, with its events, or `null` when it has none. */
   findById(
     accountId: string,
     id: string,
   ): Promise<StoredMessage | null>;
 
   /**
-   * At most `query.limit` events of the account's message, oldest first by `seq`, or `null` when the
+   * Lists at most `query.limit` events of the account's message, oldest first by `seq`, or `null` when the
    * account has no message with this id.
    */
   listEvents(
@@ -263,7 +263,7 @@ export interface MessageRepository {
     query: MessageEventListQuery,
   ): Promise<StoredMessageEvent[] | null>;
 
-  /** At most `limit` messages of the account, newest first, in (`createdAt`, `id`) descending order. */
+  /** Lists at most `limit` messages of the account, newest first, in (`createdAt`, `id`) descending order. */
   list(query: MessageListQuery): Promise<MessageSummary[]>;
 }
 
@@ -328,13 +328,13 @@ export interface IdempotencyStore {
     keys: readonly IdempotencyKeyReference[],
   ): Promise<boolean>;
 
-  /** The record stored under the account's message key, or `null` when there is none. */
+  /** Finds the record stored under the account's message key, or `null` when there is none. */
   find(
     accountId: string,
     key: string,
   ): Promise<IdempotencyRecord | null>;
 
-  /** The records stored under those of the account's keys that have one, in one read, in no set order. */
+  /** Finds the records stored under those of the account's keys that have one, in one read, in no set order. */
   findMany(
     accountId: string,
     keys: readonly IdempotencyKeyReference[],
@@ -408,7 +408,7 @@ export interface MessageBatchRepository {
    */
   insert(batch: MessageBatch): Promise<void>;
 
-  /** The account's batch with this id, or `null` when it has none. */
+  /** Finds the account's batch with this id, or `null` when it has none. */
   findById(
     accountId: string,
     id: string,
@@ -513,7 +513,7 @@ export interface QueueSnapshot {
  */
 export interface QueueStats {
   /**
-   * The current snapshot, or one taken a moment ago.
+   * Returns the current snapshot, or one taken a moment ago.
    *
    * @throws Whatever the store throws when it cannot be read.
    */

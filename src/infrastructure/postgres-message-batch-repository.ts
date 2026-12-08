@@ -17,7 +17,7 @@ interface MessageBatchRow {
 
 const COLUMNS = 'id, account_id, item_count, accepted_count, replayed_count, rejected_count, invalid_count, results, created_at';
 
-/** The read model of a row. */
+/** Maps a row to its read model. */
 function toStoredBatch(row: MessageBatchRow): StoredMessageBatch {
   return {
     id: row.id,

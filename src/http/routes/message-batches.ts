@@ -56,7 +56,7 @@ const batchSchema = z.strictObject({
 
 const itemParamsSchema = z.strictObject({ id: z.string().describe('The id of the batch.') });
 
-/** The result of one item as the routes answer it, in camelCase; `index` is its position in the request. */
+/** Maps the result of one item to the body the routes answer with, in camelCase; `index` is its position in the request. */
 function toResultBody(
   result: BatchItemResult,
   index: number,
@@ -90,7 +90,7 @@ function toResultBody(
   };
 }
 
-/** A batch as the routes answer it, in camelCase. */
+/** Maps a batch to the body the routes answer with, in camelCase. */
 function toBody(batch: StoredMessageBatch): z.input<typeof batchSchema> {
   return {
     id: batch.id,

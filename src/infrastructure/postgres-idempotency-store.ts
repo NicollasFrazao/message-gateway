@@ -49,7 +49,7 @@ const SAVE = `
   INSERT INTO idempotency_keys (${COLUMNS})
   SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::integer[], $7::jsonb[], $8::text[], $9::timestamptz[])`;
 
-/** The record of a row. */
+/** Maps a row to its record. */
 function toRecord(row: IdempotencyRow): IdempotencyRecord {
   return {
     accountId: row.account_id,

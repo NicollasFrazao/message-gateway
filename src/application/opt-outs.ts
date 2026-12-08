@@ -51,7 +51,7 @@ export async function createOptOut(
 }
 
 /**
- * The account's opt-out with this id.
+ * Returns the account's opt-out with this id.
  *
  * @throws {@link ApplicationError} `not_found` when the account has none, including when another account does.
  */
@@ -73,7 +73,7 @@ export async function getOptOut(
 }
 
 /**
- * A page of the account's opt-outs, oldest first.
+ * Lists a page of the account's opt-outs, oldest first.
  *
  * @remarks
  * One more opt-out than the page holds is read, so the last page is known without a second query and
@@ -154,7 +154,7 @@ export interface OptOutUseCases {
   ): Promise<void>;
 }
 
-/** The opt-out use cases over one repository, clock and id source, as a composition root hands them out. */
+/** Builds the opt-out use cases over one repository, clock and id source, as a composition root hands them out. */
 export function optOutUseCases(dependencies: CreateOptOutDependencies): OptOutUseCases {
   return {
     create: (input) => createOptOut(

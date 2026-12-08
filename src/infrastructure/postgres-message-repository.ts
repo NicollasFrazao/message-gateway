@@ -132,7 +132,7 @@ const LIST = `
    ORDER BY m.created_at DESC, m.id DESC
    LIMIT $9`;
 
-/** The list read model of a row. */
+/** Maps a row to its list read model. */
 function toMessageSummary(row: MessageSummaryRow): MessageSummary {
   return {
     id: row.id,
@@ -149,7 +149,7 @@ function toMessageSummary(row: MessageSummaryRow): MessageSummary {
   };
 }
 
-/** The read model of a row with its events. */
+/** Maps a row with its events to its read model. */
 function toStoredMessage(row: MessageRow): StoredMessage {
   return {
     ...toMessageSummary(row),

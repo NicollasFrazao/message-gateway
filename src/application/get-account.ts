@@ -3,7 +3,7 @@ import { ApplicationError } from './errors.js';
 import type { AccountRepository } from './ports.js';
 
 /**
- * The account with this id.
+ * Returns the account with this id.
  *
  * @throws {@link ApplicationError} `not_found` when there is none, such as an account deleted after its key was cached.
  */

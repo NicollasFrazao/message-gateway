@@ -35,7 +35,7 @@ const listQuerySchema = z.strictObject({
   channel: channelSchema.optional().describe('Only the opt-outs of this channel.'),
 });
 
-/** An opt-out as the routes answer it, in camelCase. */
+/** Maps an opt-out to the body the routes answer with, in camelCase. */
 function toBody(optOut: OptOut): z.input<typeof optOutSchema> {
   return {
     id: optOut.id,

@@ -185,7 +185,7 @@ export function countSmsSegments(text: string): SmsSegmentation {
   };
 }
 
-/** How many segments `units` of text take, given the room in a single and in a concatenated segment. */
+/** Counts how many segments `units` of text take, given the room in a single and in a concatenated segment. */
 function segmentsFor(
   units: number,
   singleLength: number,

@@ -13,12 +13,12 @@ const API_KEY_PATTERN = new RegExp(
   'u',
 );
 
-/** A key built from a secret of {@link KeyGenerator.randomSecret}. */
+/** Builds a key from a secret of {@link KeyGenerator.randomSecret}. */
 export function apiKeyFromSecret(secret: string): string {
   return `${API_KEY_MARKER}${secret}`;
 }
 
-/** The part of a key kept in clear next to its hash. */
+/** Returns the part of a key kept in clear next to its hash. */
 export function apiKeyPrefix(key: string): string {
   return key.slice(
     0,
@@ -26,7 +26,7 @@ export function apiKeyPrefix(key: string): string {
   );
 }
 
-/** Whether `candidate` has the shape of an API key; one that does not is refused without a lookup. */
+/** Tells whether `candidate` has the shape of an API key; one that does not is refused without a lookup. */
 export function isWellFormedApiKey(candidate: string): boolean {
   return API_KEY_PATTERN.test(candidate);
 }

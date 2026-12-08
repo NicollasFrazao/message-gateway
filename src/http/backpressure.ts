@@ -35,7 +35,7 @@ export function isBackpressuredRoute(
     );
 }
 
-/** The 503 that answers a submission while the outbox lags. */
+/** Builds the 503 that answers a submission while the outbox lags. */
 function queueLagging(): HttpProblem {
   return new HttpProblem({
     status: HttpStatus.serviceUnavailable,
