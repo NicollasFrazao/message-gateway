@@ -5,6 +5,10 @@ const DEFAULT_PORT = 3000;
 const MAX_PORT = 65_535;
 const DEFAULT_API_KEY_CACHE_TTL_SECONDS = 30;
 const DEFAULT_REDIS_URL = 'redis://localhost:6379';
+/** Requests a second one client IP may make to the authenticated routes, sustained. */
+const DEFAULT_IP_RATE_LIMIT_PER_SECOND = 20;
+/** The most requests one client IP may make to the authenticated routes at once. */
+const DEFAULT_IP_RATE_LIMIT_BURST = 40;
 const UNIX_SOCKET_PROTOCOL = 'unix:';
 const REDIS_DATABASE_PARAMETER = 'db';
 
@@ -21,6 +25,18 @@ const LOG_LEVELS = [
 
 /** An empty variable means "not set", so `PORT=` falls back to the default instead of failing. */
 const unsetWhenEmpty = (value: unknown): unknown => (value === '' ? undefined : value);
+
+/** A boolean variable: `true` or `false` (also `1`/`0`, `yes`/`no`, `on`/`off`), `false` when unset. */
+const flag = z.preprocess(
+  unsetWhenEmpty,
+  z.stringbool().default(false),
+);
+
+/** A positive integer variable, with its default. */
+const positiveInteger = (fallback: number) => z.preprocess(
+  unsetWhenEmpty,
+  z.coerce.number().int().min(1).default(fallback),
+);
 
 /**
  * Where Redis listens: a `redis://` or `rediss://` URL, which the client reads as it is, or a Unix
@@ -99,7 +115,17 @@ const schema = z.object({
     unsetWhenEmpty,
     z.url({ protocol: /^(rediss?|unix)$/ }).default(DEFAULT_REDIS_URL).transform(parseRedisUrl),
   ),
-});
+  RATE_LIMIT_FAIL_CLOSED: flag,
+  IP_RATE_LIMIT_PER_SECOND: positiveInteger(DEFAULT_IP_RATE_LIMIT_PER_SECOND),
+  IP_RATE_LIMIT_BURST: positiveInteger(DEFAULT_IP_RATE_LIMIT_BURST),
+  TRUST_PROXY: flag,
+}).refine(
+  (env) => env.IP_RATE_LIMIT_BURST >= env.IP_RATE_LIMIT_PER_SECOND,
+  {
+    error: 'is at least IP_RATE_LIMIT_PER_SECOND',
+    path: ['IP_RATE_LIMIT_BURST'],
+  },
+);
 
 /** A level the logger accepts. */
 type LogLevel = typeof LOG_LEVELS[number];
@@ -113,6 +139,18 @@ export interface Config {
   apiKeyCacheTtlSeconds: number;
   /** The Redis that holds the rate limit buckets. */
   redis: RedisConnection;
+  /** Whether a request is refused with a 503, rather than let through, while the rate limiter is unavailable. */
+  rateLimitFailClosed: boolean;
+  /** The token bucket of each client IP on the authenticated routes, checked before the API key. */
+  ipRateLimit: {
+    readonly perSecond: number;
+    readonly burst: number;
+  };
+  /**
+   * Whether the client IP is read from `X-Forwarded-For`, set by a proxy in front, rather than from
+   * the socket; turn it on only behind a proxy that overwrites the header.
+   */
+  trustProxy: boolean;
 }
 
 /**
@@ -139,5 +177,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     logLevel: parsed.data.LOG_LEVEL,
     apiKeyCacheTtlSeconds: parsed.data.API_KEY_CACHE_TTL_SECONDS,
     redis: parsed.data.REDIS_URL,
+    rateLimitFailClosed: parsed.data.RATE_LIMIT_FAIL_CLOSED,
+    ipRateLimit: {
+      perSecond: parsed.data.IP_RATE_LIMIT_PER_SECOND,
+      burst: parsed.data.IP_RATE_LIMIT_BURST,
+    },
+    trustProxy: parsed.data.TRUST_PROXY,
   };
 }

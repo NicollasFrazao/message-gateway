@@ -16,13 +16,19 @@ scaffoldVersion: "2.0.0"
 HTTP request
   -> genReqId                  X-Request-Id when valid, a new UUID otherwise
   -> onRequest: Accept         no JSON media range -> 406
-  -> onRequest: auth           routes under /v1/ (not the document): Bearer key -> Authenticator
-                               (SHA-256, TTL cache, api_keys) -> account id on the request, or 401
+  -> onRequest: IP limit       routes under /v1/ (not the document): 1 token from ip:<request.ip>
+                               -> 429 + Retry-After, before any key lookup
+  -> onRequest: auth           same routes: Bearer key -> Authenticator (SHA-256, TTL cache,
+                               api_keys JOIN accounts) -> account id and rate limit, or 401
   -> body parser               application/json only -> 415; bad JSON -> 400
+  -> preValidation: account    cost 1, or one per batch message -> account:<id> with the account's
+                               rate limit -> 429 + Retry-After
+                               (limiter down: pass and warn, or 503 when RATE_LIMIT_FAIL_CLOSED)
   -> validator compiler        snake_case keys only, strict zod schema, camelCase out -> or 422 + errors[].pointer
   -> handler                   use case through its ports; returns { status, body } in camelCase
   -> serializer compiler       strict zod parse, snake_case out
-  -> onSend                    X-Request-Id echoed
+  -> onSend                    X-Request-Id echoed; RateLimit and RateLimit-Policy from the
+                               account's decision, errors included
   any thrown error             -> problem details (DomainError 422, ApplicationError by code, else 500)
 ```
 
@@ -152,7 +158,7 @@ src/migrate.ts -> loadConfig() -> createPool(DATABASE_URL, 1) -> migrate(pool)
 ## The message path the phases build
 
 The target design, recorded here so each phase fits into it; the details land with the phases
-(umbrella issue #1). The submission half exists (above); the rate limit and the worker do not yet,
+(umbrella issue #1). The submission half and the rate limits exist (above); the worker does not yet,
 so outbox rows accumulate until the drain lands (TD-05 in [tech-debt.md](tech-debt.md)).
 
 ```

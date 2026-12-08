@@ -7,8 +7,9 @@ import { getAccount } from '../../../src/application/get-account.js';
 import { messageBatchUseCases } from '../../../src/application/message-batches.js';
 import { messageUseCases } from '../../../src/application/messages.js';
 import { optOutUseCases } from '../../../src/application/opt-outs.js';
-import type { Clock } from '../../../src/application/ports.js';
-import { buildApp } from '../../../src/http/app.js';
+import type { Clock, Metrics, RateLimiter } from '../../../src/application/ports.js';
+import type { RateLimit } from '../../../src/domain/account.js';
+import { buildApp, type AppDependencies } from '../../../src/http/app.js';
 import { cryptoKeyGenerator, uuidIdGenerator } from '../../../src/infrastructure/crypto-key-generator.js';
 import { pingDatabase } from '../../../src/infrastructure/database.js';
 import { PostgresAccountRepository } from '../../../src/infrastructure/postgres-account-repository.js';
@@ -18,6 +19,7 @@ import { PostgresMessageRepository } from '../../../src/infrastructure/postgres-
 import { PostgresOptOutRepository } from '../../../src/infrastructure/postgres-opt-out-repository.js';
 import { PostgresSubmissionUnitOfWork } from '../../../src/infrastructure/postgres-submission-unit-of-work.js';
 import { pingRedis } from '../../../src/infrastructure/redis.js';
+import { RedisRateLimiter } from '../../../src/infrastructure/redis-rate-limiter.js';
 import { systemClock } from '../../../src/infrastructure/system-clock.js';
 import { testRedis } from '../helpers.js';
 import { ConformantClient } from './openapi-conformance.js';
@@ -26,8 +28,14 @@ import { ConformantClient } from './openapi-conformance.js';
 export interface IntegrationApp {
   app: FastifyInstance;
   client: ConformantClient;
-  /** Creates an account and its key in the same database, as `npm run account:create` does. */
-  newAccount: (name: string) => Promise<CreatedAccount>;
+  /**
+   * Creates an account and its key in the same database, as `npm run account:create` does, with the
+   * default rate limit unless the test names one.
+   */
+  newAccount: (
+    name: string,
+    rateLimit?: RateLimit,
+  ) => Promise<CreatedAccount>;
   apiKeys: PostgresApiKeyRepository;
 }
 
@@ -42,7 +50,23 @@ interface IntegrationAppOptions {
    * database, quit with the app, when left out.
    */
   redis?: Redis;
+  /** The token buckets; in the Redis of `redis` when left out. */
+  limiter?: RateLimiter;
+  /** The bucket of each client IP; one no test exhausts when left out, as every test shares 127.0.0.1. */
+  ipPolicy?: RateLimit;
+  /** Whether the app refuses requests while the limiter is unavailable. */
+  failClosed?: boolean;
+  /** Where the unavailability of the limiter is counted; nowhere when left out. */
+  metrics?: Metrics;
+  /** Fastify's logger setting, so a test can read what the app logs. */
+  logger?: AppDependencies['logger'];
 }
+
+/** The IP policy of an app whose test does not name one: every test file injects from 127.0.0.1. */
+const GENEROUS_IP_POLICY: RateLimit = {
+  perSecond: 100_000,
+  burst: 100_000,
+};
 
 /**
  * Builds the app over `pool` the way the composition root does.
@@ -68,6 +92,12 @@ export async function integrationApp(
       clock: systemClock,
       cacheTtlMs,
     }),
+    rateLimits: {
+      limiter: options.limiter ?? new RedisRateLimiter(redis),
+      metrics: options.metrics ?? { increment: () => undefined },
+      ipPolicy: options.ipPolicy ?? GENEROUS_IP_POLICY,
+      failClosed: options.failClosed ?? false,
+    },
     getAccount: (accountId) => getAccount(
       accounts,
       accountId,
@@ -95,6 +125,7 @@ export async function integrationApp(
       redis: () => pingRedis(redis),
     },
     requestIds: uuidIdGenerator,
+    ...(options.logger === undefined ? {} : { logger: options.logger }),
   });
 
   if (options.redis === undefined) {
@@ -110,7 +141,10 @@ export async function integrationApp(
     app,
     client: await ConformantClient.over(app),
     apiKeys,
-    newAccount: (name) => createAccount(
+    newAccount: (
+      name,
+      rateLimit,
+    ) => createAccount(
       {
         accounts,
         apiKeys,
@@ -118,7 +152,10 @@ export async function integrationApp(
         ids: uuidIdGenerator,
         keys: cryptoKeyGenerator,
       },
-      { name },
+      {
+        name,
+        ...(rateLimit === undefined ? {} : { rateLimit }),
+      },
     ),
   };
 }

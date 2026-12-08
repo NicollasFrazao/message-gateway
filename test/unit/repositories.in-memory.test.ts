@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { describe, it } from 'vitest';
+import { Account } from '../../src/domain/account.js';
 import { accountRepositoryContract } from '../contract/account-repository.contract.js';
 import { apiKeyRepositoryContract } from '../contract/api-key-repository.contract.js';
 import { idempotencyStoreContract } from '../contract/idempotency-store.contract.js';
@@ -31,9 +32,21 @@ describe('AccountRepository in memory', () => {
 
 describe('ApiKeyRepository in memory', () => {
   it.each(apiKeyRepositoryContract)('$name', async ({ check }) => {
+    const accounts = new InMemoryAccountRepository();
+
     await check({
-      keys: new InMemoryApiKeyRepository(),
-      existingAccount,
+      keys: new InMemoryApiKeyRepository(accounts),
+      existingAccount: async (rateLimit) => {
+        const account = Account.create({
+          id: `acct-${randomUUID()}`,
+          name: 'Keys',
+          rateLimit,
+        });
+
+        await accounts.create(account);
+
+        return account.id;
+      },
     });
   });
 });

@@ -1,3 +1,4 @@
+import type { RateLimit } from '../domain/account.js';
 import { isWellFormedApiKey } from './api-key.js';
 import { ApplicationError } from './errors.js';
 import type { ApiKeyRepository, Clock, KeyGenerator } from './ports.js';
@@ -18,19 +19,26 @@ export interface AuthenticatorDependencies {
   cacheTtlMs: number;
 }
 
+/** The account a request acts for, and the rate limit it submits under. */
+export interface AuthenticatedAccount {
+  readonly accountId: string;
+  readonly rateLimit: RateLimit;
+}
+
 /** A cached lookup: the account the key belongs to, or `null` for a key that is unknown or revoked. */
 interface CacheEntry {
-  accountId: string | null;
+  account: AuthenticatedAccount | null;
   expiresAt: number;
 }
 
 /**
- * Tells which account an API key belongs to.
+ * Tells which account an API key belongs to, and the rate limit of that account.
  *
  * @remarks
  * Every lookup, found or not, is cached for `cacheTtlMs`, keyed by the key's hash, so a burst of
  * requests costs one query. The price is the revocation lag: a revoked key keeps working until its
- * entry expires, and a key created after a failed lookup is refused until then.
+ * entry expires, and a key created after a failed lookup is refused until then. A changed account
+ * rate limit is likewise seen once the entry expires.
  */
 export class Authenticator {
   readonly #dependencies: AuthenticatorDependencies;
@@ -42,11 +50,11 @@ export class Authenticator {
   }
 
   /**
-   * The id of the account that owns `apiKey`.
+   * The account that owns `apiKey`, with its rate limit.
    *
    * @throws {@link ApplicationError} `unauthenticated` when the key is malformed, unknown or revoked.
    */
-  async authenticate(apiKey: string): Promise<string> {
+  async authenticate(apiKey: string): Promise<AuthenticatedAccount> {
     if (!isWellFormedApiKey(apiKey)) {
       throw unauthenticated();
     }
@@ -55,32 +63,37 @@ export class Authenticator {
     const cacheKey = toHex(keyHash);
     const now = this.#dependencies.clock.now().getTime();
     const cached = this.#cache.get(cacheKey);
-    let accountId: string | null;
+    let account: AuthenticatedAccount | null;
 
     if (
       cached !== undefined
       && cached.expiresAt > now
     ) {
-      accountId = cached.accountId;
+      account = cached.account;
     } else {
       const found = await this.#dependencies.apiKeys.findActiveByHash(keyHash);
 
-      accountId = found?.accountId ?? null;
+      account = found === null
+        ? null
+        : {
+            accountId: found.accountId,
+            rateLimit: found.rateLimit,
+          };
 
       this.#remember(
         cacheKey,
         {
-          accountId,
+          account,
           expiresAt: now + this.#dependencies.cacheTtlMs,
         },
       );
     }
 
-    if (accountId === null) {
+    if (account === null) {
       throw unauthenticated();
     }
 
-    return accountId;
+    return account;
   }
 
   #remember(

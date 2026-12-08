@@ -132,7 +132,9 @@ describe('the OpenAPI document', () => {
       '401',
       '404',
       '406',
+      '429',
       '500',
+      '503',
     ]);
 
     expect(Object.keys(operation(
@@ -146,7 +148,9 @@ describe('the OpenAPI document', () => {
       '406',
       '415',
       '422',
+      '429',
       '500',
+      '503',
     ]);
 
     expect(account.responses[401]?.headers?.['WWW-Authenticate']).toBeDefined();
@@ -194,12 +198,22 @@ describe('the OpenAPI document', () => {
       '401',
       '406',
       '422',
+      '429',
       '500',
+      '503',
     ]);
 
     expect(Object.keys(list.responses[200]?.headers ?? {})).toEqual([
       'Link',
       'ETag',
+      'RateLimit-Policy',
+      'RateLimit',
+    ]);
+
+    expect(Object.keys(list.responses[304]?.headers ?? {})).toEqual([
+      'ETag',
+      'RateLimit-Policy',
+      'RateLimit',
     ]);
 
     expect(list.responses[304]?.content).toBeUndefined();
@@ -218,7 +232,8 @@ describe('the OpenAPI document', () => {
       }),
     ]);
 
-    expect(remove.responses[204]).toEqual({ description: 'The opt-out is deleted.' });
+    expect(remove.responses[204]).toMatchObject({ description: 'The opt-out is deleted.' });
+    expect(remove.responses[204]?.content).toBeUndefined();
   });
 
   it('documents the Idempotency-Key, the Location of a submission and the Retry-After of a 409', async () => {
@@ -251,11 +266,61 @@ describe('the OpenAPI document', () => {
       '409',
       '415',
       '422',
+      '429',
       '500',
+      '503',
     ]);
 
-    expect(Object.keys(submit.responses[201]?.headers ?? {})).toEqual(['Location']);
-    expect(Object.keys(submit.responses[409]?.headers ?? {})).toEqual(['Retry-After']);
+    expect(Object.keys(submit.responses[201]?.headers ?? {})).toContain('Location');
+    expect(Object.keys(submit.responses[409]?.headers ?? {})).toContain('Retry-After');
+  });
+
+  it('documents the rate limits: 429 and 503 with Retry-After, and the RateLimit headers on authenticated responses only', async () => {
+    const document = await fetchDocument();
+
+    const account = operation(
+      document,
+      '/v1/account',
+      'get',
+    );
+
+    expect(Object.keys(account.responses[200]?.headers ?? {})).toEqual([
+      'RateLimit-Policy',
+      'RateLimit',
+    ]);
+
+    expect(Object.keys(account.responses[404]?.headers ?? {})).toEqual([
+      'RateLimit-Policy',
+      'RateLimit',
+    ]);
+
+    expect(Object.keys(account.responses[429]?.headers ?? {})).toEqual([
+      'Retry-After',
+      'RateLimit-Policy',
+      'RateLimit',
+    ]);
+
+    expect(Object.keys(account.responses[503]?.headers ?? {})).toEqual(['Retry-After']);
+    expect(account.responses[401]?.headers).not.toHaveProperty('RateLimit');
+
+    for (const path of [
+      '/v1/openapi.json',
+      '/health/live',
+      '/health/ready',
+    ]) {
+      const unauthenticated = operation(
+        document,
+        path,
+        'get',
+      );
+
+      expect(Object.keys(unauthenticated.responses)).not.toContain('429');
+
+      for (const response of Object.values(unauthenticated.responses)) {
+        expect(response.headers ?? {}).not.toHaveProperty('RateLimit');
+        expect(response.headers ?? {}).not.toHaveProperty('Retry-After');
+      }
+    }
   });
 
   it('keeps the free-form maps of a message as maps of strings, without renaming their keys', async () => {

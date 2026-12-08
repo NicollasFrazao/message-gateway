@@ -51,15 +51,15 @@ Playbooks tailored to this repository, for agents that support them:
 
 ## Repository map
 
-- `src/config.ts` — the only module that reads the environment (`DATABASE_URL`, `PORT`, `LOG_LEVEL`, `API_KEY_CACHE_TTL_SECONDS`, `REDIS_URL`), validated with zod
+- `src/config.ts` — the only module that reads the environment (`DATABASE_URL`, `PORT`, `LOG_LEVEL`, `API_KEY_CACHE_TTL_SECONDS`, `REDIS_URL`, `RATE_LIMIT_FAIL_CLOSED`, `IP_RATE_LIMIT_PER_SECOND`, `IP_RATE_LIMIT_BURST`, `TRUST_PROXY`), validated with zod
 - `src/api.ts` — composition root of the API process: config, pool, Redis client, HTTP app, listen
 - `src/worker.ts` — composition root of the worker process (drains the outbox in a later phase)
 - `src/migrate.ts` — entry point of `npm run migrate`
 - `src/create-account.ts` — entry point of `npm run account:create -- --name <name>`
-- `src/http/` — Fastify app, the API conventions (problem details, request id, case mapping, zod validation, auth, OpenAPI) and the routes
-- `src/infrastructure/` — `pg` pool, database probe, migration runner, PostgreSQL repositories, the Redis client and probe, the Redis token bucket (the only home of `ioredis`), `node:crypto` adapters
+- `src/http/` — Fastify app, the API conventions (problem details, request id, case mapping, zod validation, auth, rate limits, OpenAPI) and the routes
+- `src/infrastructure/` — `pg` pool, database probe, migration runner, PostgreSQL repositories, the Redis client and probe, the Redis token bucket (the only home of `ioredis`), the in-process metrics counters, `node:crypto` adapters
 - `src/domain/` — the message model, accounts and the delivery rules
-- `src/application/` — the ports (repositories, the outbox, the submission unit of work, the rate limiter) and the use cases (accounts, authentication, opt-outs, message submission)
+- `src/application/` — the ports (repositories, the outbox, the submission unit of work, the rate limiter, metrics) and the use cases (accounts, authentication, opt-outs, message submission)
 - `migrations/` — `NNN_description.sql`, applied in name order and recorded in `schema_migrations`
 - `test/unit/`, `test/integration/` — Vitest; integration runs against a real PostgreSQL and Redis; `test/contract/` holds the suites both run against each repository
 - `eslint-rules/` — local readability rules, with RuleTester tests

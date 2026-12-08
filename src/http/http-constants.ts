@@ -13,6 +13,7 @@ export const HttpStatus = {
   payloadTooLarge: 413,
   unsupportedMediaType: 415,
   unprocessableContent: 422,
+  tooManyRequests: 429,
   internalServerError: 500,
   serviceUnavailable: 503,
 } as const;
@@ -28,6 +29,8 @@ export const HttpHeader = {
   ifNoneMatch: 'if-none-match',
   link: 'link',
   location: 'location',
+  rateLimit: 'ratelimit',
+  rateLimitPolicy: 'ratelimit-policy',
   requestId: 'x-request-id',
   retryAfter: 'retry-after',
   wwwAuthenticate: 'www-authenticate',
@@ -47,3 +50,6 @@ export const BEARER_SCHEME = 'Bearer';
 
 /** How many seconds `Retry-After` asks a client to wait while its idempotency key is in flight. */
 export const IN_FLIGHT_RETRY_AFTER_SECONDS = 1;
+
+/** How many seconds `Retry-After` asks a client to wait while the rate limiter is unavailable and failing closed. */
+export const RATE_LIMITER_UNAVAILABLE_RETRY_AFTER_SECONDS = 1;

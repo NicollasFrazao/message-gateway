@@ -67,7 +67,20 @@ describe('ApiKeyRepository in PostgreSQL', () => {
   it.each(apiKeyRepositoryContract)('$name', async ({ check }) => {
     await check({
       keys: new PostgresApiKeyRepository(pool),
-      existingAccount,
+      existingAccount: async (rateLimit) => {
+        const id = `acct-${randomUUID()}`;
+
+        await pool.query(
+          "INSERT INTO accounts (id, name, rate_limit_per_sec, burst) VALUES ($1, 'Keys', $2, $3)",
+          [
+            id,
+            rateLimit.perSecond,
+            rateLimit.burst,
+          ],
+        );
+
+        return id;
+      },
     });
   });
 });

@@ -17,6 +17,15 @@ if (output === undefined) {
 
 const app = buildApp({
   authenticator: { authenticate: () => Promise.reject(new Error(NOT_CALLED)) },
+  rateLimits: {
+    limiter: { consume: () => Promise.reject(new Error(NOT_CALLED)) },
+    metrics: { increment: () => undefined },
+    ipPolicy: {
+      perSecond: 1,
+      burst: 1,
+    },
+    failClosed: false,
+  },
   getAccount: () => Promise.reject(new Error(NOT_CALLED)),
   optOuts: {
     create: () => Promise.reject(new Error(NOT_CALLED)),

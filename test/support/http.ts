@@ -6,12 +6,14 @@ import { ApplicationError } from '../../src/application/errors.js';
 import { messageBatchUseCases } from '../../src/application/message-batches.js';
 import { messageUseCases } from '../../src/application/messages.js';
 import { optOutUseCases } from '../../src/application/opt-outs.js';
-import { Account } from '../../src/domain/account.js';
+import type { Metrics, RateLimiter } from '../../src/application/ports.js';
+import { Account, type RateLimit } from '../../src/domain/account.js';
 import { InvalidRecipientError } from '../../src/domain/errors.js';
 import { buildApp, type AppDependencies } from '../../src/http/app.js';
 import type { RouteRegistry } from '../../src/http/openapi.js';
 import type { Probe } from '../../src/http/routes/health.js';
 import { FakeClock, sequentialIds } from './fakes.js';
+import { InMemoryRateLimiter } from './in-memory-rate-limiter.js';
 import { InMemoryOptOutRepository } from './in-memory-repositories.js';
 import { InMemorySubmissionUnitOfWork } from './in-memory-submission.js';
 
@@ -20,6 +22,12 @@ export const GOOD_KEY = `mgw_${'G'.repeat(43)}`;
 
 /** The account the fake authenticator gives for {@link GOOD_KEY}. */
 export const ACCOUNT_ID = 'acct_unit';
+
+/** A policy no unit test exhausts, so a test that is not about the rate limits never meets one. */
+export const UNLIMITED: RateLimit = {
+  perSecond: 100_000,
+  burst: 100_000,
+};
 
 /** `Authorization` for {@link GOOD_KEY}. */
 export const AUTHORIZED = { authorization: `Bearer ${GOOD_KEY}` };
@@ -127,6 +135,20 @@ interface TestAppOptions {
   authenticate?: AppDependencies['authenticator']['authenticate'];
   /** The unit of work submissions run in; a new one over empty stores when left out. */
   unitOfWork?: InMemorySubmissionUnitOfWork;
+  /** The rate limit of the account behind {@link GOOD_KEY}; {@link UNLIMITED} when left out. */
+  accountRateLimit?: RateLimit;
+  /** The bucket of each client IP; {@link UNLIMITED} when left out. */
+  ipPolicy?: RateLimit;
+  /** The token buckets; in memory, over a clock that stands still, when left out. */
+  limiter?: RateLimiter;
+  /** Where the unavailability of the limiter is counted; nowhere when left out. */
+  metrics?: Metrics;
+  /** Whether the app refuses requests while the limiter is unavailable. */
+  failClosed?: boolean;
+  /** Fastify's logger setting, so a test can read what the app logs. */
+  logger?: AppDependencies['logger'];
+  /** Whether the client IP is read from `X-Forwarded-For`. */
+  trustProxy?: boolean;
 }
 
 /** The app over fakes, with the test-only routes mounted; closed after the test. */
@@ -137,12 +159,23 @@ export function testApp(options: TestAppOptions = {}): FastifyInstance {
   const app = buildApp({
     authenticator: {
       authenticate: options.authenticate ?? ((key) => (key === GOOD_KEY
-        ? Promise.resolve(ACCOUNT_ID)
+        ? Promise.resolve({
+            accountId: ACCOUNT_ID,
+            rateLimit: options.accountRateLimit ?? UNLIMITED,
+          })
         : Promise.reject(new ApplicationError(
             'unauthenticated',
             'a valid API key is required',
           )))),
     },
+    rateLimits: {
+      limiter: options.limiter ?? new InMemoryRateLimiter(new FakeClock()),
+      metrics: options.metrics ?? { increment: () => undefined },
+      ipPolicy: options.ipPolicy ?? UNLIMITED,
+      failClosed: options.failClosed ?? false,
+    },
+    ...(options.logger === undefined ? {} : { logger: options.logger }),
+    ...(options.trustProxy === undefined ? {} : { trustProxy: options.trustProxy }),
     getAccount: (accountId) => Promise.resolve(Account.create({
       id: accountId,
       name: 'Unit Ltd',

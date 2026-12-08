@@ -23,9 +23,15 @@ function byText(
   return left.localeCompare(right);
 }
 
-/** The `Authorization` of a new account's key. */
+/** The `Authorization` of a new account's key, with a rate limit the large batches of these tests fit in. */
 async function newAuthorization(name: string): Promise<string> {
-  const created = await subject.newAccount(name);
+  const created = await subject.newAccount(
+    name,
+    {
+      perSecond: 10_000,
+      burst: 10_000,
+    },
+  );
 
   return `Bearer ${created.apiKey}`;
 }

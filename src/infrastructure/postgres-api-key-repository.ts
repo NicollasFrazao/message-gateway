@@ -28,8 +28,13 @@ export class PostgresApiKeyRepository implements ApiKeyRepository {
     const { rows: [row] } = await this.#pool.query<{
       id: string;
       account_id: string;
+      rate_limit_per_sec: number;
+      burst: number;
     }>(
-      'SELECT id, account_id FROM api_keys WHERE key_hash = $1 AND revoked_at IS NULL',
+      `SELECT k.id, k.account_id, a.rate_limit_per_sec, a.burst
+         FROM api_keys k
+         JOIN accounts a ON a.id = k.account_id
+        WHERE k.key_hash = $1 AND k.revoked_at IS NULL`,
       [Buffer.from(keyHash)],
     );
 
@@ -40,6 +45,10 @@ export class PostgresApiKeyRepository implements ApiKeyRepository {
     return {
       id: row.id,
       accountId: row.account_id,
+      rateLimit: {
+        perSecond: row.rate_limit_per_sec,
+        burst: row.burst,
+      },
     };
   }
 
