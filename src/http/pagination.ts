@@ -184,11 +184,11 @@ export function pageSchema<Item extends z.ZodType>(item: Item): z.ZodObject<{
 }
 
 /**
- * The `Link` header (RFC 8288) of the next page: the request's own path and query, with `cursor`
- * set to the next page's.
+ * Builds the `Link` header (RFC 8288) of the next page: the request's own path and query, with
+ * `cursor` set to the next page's.
  *
  * @param requestUrl - The path and query of the request, as received.
- * @param nextCursor - The cursor of the next page.
+ * @param nextCursor - The opaque position the next page starts after, as the previous page answered it.
  */
 export function nextPageLink(
   requestUrl: string,

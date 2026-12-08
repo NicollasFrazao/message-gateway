@@ -10,7 +10,7 @@ export interface AccountRepository {
   /**
    * Stores a new account.
    *
-   * @throws whatever the store throws when an account with the same id exists.
+   * @throws Whatever the store throws when an account with the same id exists.
    */
   create(account: Account): Promise<void>;
 
@@ -42,7 +42,7 @@ export interface ApiKeyRepository {
   /**
    * Stores a new key.
    *
-   * @throws whatever the store throws when the hash is already stored or the account does not exist.
+   * @throws Whatever the store throws when the hash is already stored or the account does not exist.
    */
   create(key: ApiKeyRecord): Promise<void>;
 
@@ -111,7 +111,7 @@ export interface OptOutRepository {
   /**
    * Stores the opt-out, or finds the one the account already has for the same channel and recipient.
    *
-   * @throws whatever the store throws when the account does not exist.
+   * @throws Whatever the store throws when the account does not exist.
    */
   insertOrGet(optOut: OptOut): Promise<StoredOptOut>;
 
@@ -230,7 +230,7 @@ export interface MessageRepository {
   /**
    * Stores a new message and every event it has recorded.
    *
-   * @throws whatever the store throws when a message with the same id and creation time exists, or the account does not.
+   * @throws Whatever the store throws when a message with the same id and creation time exists, or the account does not.
    */
   insert(message: Message): Promise<void>;
 
@@ -240,7 +240,7 @@ export interface MessageRepository {
    * @param messages - The new messages; none writes nothing.
    * @param batchId - The batch the messages were submitted in, or `null` for none.
    *
-   * @throws whatever the store throws when one of the messages exists, or an account does not.
+   * @throws Whatever the store throws when one of the messages exists, or an account does not.
    */
   insertMany(
     messages: readonly Message[],
@@ -343,14 +343,14 @@ export interface IdempotencyStore {
   /**
    * Stores the record.
    *
-   * @throws whatever the store throws when the account already has the key, or the account does not exist.
+   * @throws Whatever the store throws when the account already has the key, or the account does not exist.
    */
   save(record: IdempotencyRecord): Promise<void>;
 
   /**
    * Stores the records with one write.
    *
-   * @throws whatever the store throws when one of the keys is stored already, or an account does not exist.
+   * @throws Whatever the store throws when one of the keys is stored already, or an account does not exist.
    */
   saveMany(records: readonly IdempotencyRecord[]): Promise<void>;
 }
@@ -371,14 +371,14 @@ export interface Outbox {
   /**
    * Adds the delivery work of a message.
    *
-   * @throws whatever the store throws when the message has work already, or does not exist.
+   * @throws Whatever the store throws when the message has work already, or does not exist.
    */
   add(entry: OutboxEntry): Promise<void>;
 
   /**
    * Adds the delivery work of many messages with one write.
    *
-   * @throws whatever the store throws when one of the messages has work already, or does not exist.
+   * @throws Whatever the store throws when one of the messages has work already, or does not exist.
    */
   addMany(entries: readonly OutboxEntry[]): Promise<void>;
 }
@@ -404,7 +404,7 @@ export interface MessageBatchRepository {
   /**
    * Stores a new batch.
    *
-   * @throws whatever the store throws when a batch with the same id and creation time exists, or the account does not.
+   * @throws Whatever the store throws when a batch with the same id and creation time exists, or the account does not.
    */
   insert(batch: MessageBatch): Promise<void>;
 
@@ -436,7 +436,7 @@ export interface SubmissionUnitOfWork {
   /**
    * Runs `work` in a new transaction and commits it.
    *
-   * @throws whatever `work` throws, after rolling the transaction back, or whatever the store throws on commit.
+   * @throws Whatever `work` throws, after rolling the transaction back, or whatever the store throws on commit.
    */
   run<Result>(work: (scope: SubmissionScope) => Promise<Result>): Promise<Result>;
 }
@@ -476,7 +476,7 @@ export interface RateLimiter {
    * @param cost - The tokens this call needs, a positive integer.
    * @param policy - The size and the refill rate of the bucket.
    *
-   * @throws {@link RateLimiterUnavailableError} when the store behind the buckets cannot answer.
+   * @throws {@link RateLimiterUnavailableError} When the store behind the buckets cannot answer.
    */
   consume(
     key: string,
@@ -515,7 +515,7 @@ export interface QueueStats {
   /**
    * The current snapshot, or one taken a moment ago.
    *
-   * @throws whatever the store throws when it cannot be read.
+   * @throws Whatever the store throws when it cannot be read.
    */
   snapshot(): Promise<QueueSnapshot>;
 }

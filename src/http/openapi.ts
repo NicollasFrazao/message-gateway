@@ -355,9 +355,9 @@ function problemHeaders(
 }
 
 /**
- * The response of a problem status, pointing at the shared problem schema.
+ * Builds the response of a problem status, pointing at the shared problem schema.
  *
- * @param status - The problem status.
+ * @param status - The HTTP status the operation answers with, such as 404.
  * @param context - What the operation is, which decides the headers.
  */
 function problemResponse(
@@ -435,7 +435,11 @@ export class RouteRegistry {
 
   readonly #digest: Digest;
 
-  /** @param digest - The hash the `ETag` of a conditional route is made from. */
+  /**
+   * Creates an empty registry.
+   *
+   * @param digest - The hash the `ETag` of a conditional route is made from.
+   */
   constructor(digest: Digest) {
     this.#digest = digest;
   }

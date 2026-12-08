@@ -15,7 +15,7 @@ export interface OptOutInput {
 /**
  * Checks that an id has 1 to {@link IDENTIFIER_MAX_LENGTH} characters and no surrounding whitespace.
  *
- * @throws {@link InvalidOptOutError} when it does not.
+ * @throws {@link InvalidOptOutError} When it does not.
  */
 function requireIdentifier(
   field: string,
@@ -63,8 +63,8 @@ export class OptOut {
   /**
    * Validates an opt-out and normalises its recipient for its channel.
    *
-   * @throws {@link InvalidOptOutError} when the id, the account id, the channel or the creation time is invalid.
-   * @throws {@link InvalidRecipientError} when the recipient does not parse for the channel.
+   * @throws {@link InvalidOptOutError} When the id, the account id, the channel or the creation time is invalid.
+   * @throws {@link InvalidRecipientError} When the recipient does not parse for the channel.
    */
   static create(input: OptOutInput): OptOut {
     if (!CHANNELS.includes(input.channel)) {

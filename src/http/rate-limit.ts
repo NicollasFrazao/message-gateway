@@ -105,7 +105,7 @@ interface ConsumeInput {
  * Consumes from a bucket, or, when the limiter does not answer, logs it, counts it, marks the request
  * unlimited and gives `null`.
  *
- * @throws whatever the limiter throws other than {@link RateLimiterUnavailableError}.
+ * @throws Whatever the limiter throws other than {@link RateLimiterUnavailableError}.
  */
 async function consume(
   settings: RateLimitSettings,

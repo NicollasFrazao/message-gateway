@@ -167,7 +167,11 @@ function toStoredMessage(row: MessageRow): StoredMessage {
 export class PostgresMessageRepository implements MessageRepository {
   readonly #pool: Queryable;
 
-  /** @param pool - The pool, or the client of the transaction the repository works in. */
+  /**
+   * Creates a repository that reads and writes through `pool`.
+   *
+   * @param pool - The pool, or the client of the transaction the repository works in.
+   */
   constructor(pool: Queryable) {
     this.#pool = pool;
   }

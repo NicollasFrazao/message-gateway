@@ -75,7 +75,7 @@ export function createRedis(connection: RedisConnection): Redis {
 /**
  * Resolves when Redis answers a `PING`, and rejects otherwise.
  *
- * @throws whatever `ioredis` throws when Redis cannot be reached.
+ * @throws Whatever `ioredis` throws when Redis cannot be reached.
  */
 export async function pingRedis(redis: Redis): Promise<void> {
   await redis.ping();

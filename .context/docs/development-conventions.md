@@ -1,7 +1,7 @@
 ---
 type: doc
 name: development-conventions
-description: Normative conventions — quality gate, layer rules, documentation and readability, commits, branches, PRs, language
+description: Normative conventions — quality gate, layer rules, doc comments, readability, commits, branches, PRs, language
 category: workflow
 generated: 2026-12-05
 status: filled
@@ -74,23 +74,39 @@ Enforced by `npm run check:architecture` (`.dependency-cruiser.cjs`). See
   `src/infrastructure/` ([ADR 0003](adr/0003-simulated-providers.md)).
 - Configuration is read once, at startup, through `loadConfig`. No `process.env` anywhere else.
 
-## Documentation in code (TSDoc)
+## Doc comments
 
-Enforced by `eslint-plugin-jsdoc` and the local `jsdoc-tag-spacing` rule.
+A doc comment is written for the caller, who reads it in the editor without opening the file. It
+says what the symbol does for them and what can go wrong; the code already says how.
 
-- **Every exported symbol has a doc comment**: classes, functions, methods of exported classes,
-  interfaces, type aliases and exported constants. One summary sentence saying what it does for the
-  caller; `@remarks` for the why.
+Enforced by `eslint-plugin-jsdoc` in TypeScript mode and the local rules in `eslint-rules/`.
+
+- **Every exported symbol has a doc comment**: classes, functions, public methods of exported
+  classes, interfaces, type aliases and exported constants (`jsdoc/require-jsdoc`, without its
+  fixer: an empty stub would pass).
+- **The summary is one complete sentence**: a capital first letter and a full stop at the end
+  (`jsdoc/require-description`, `jsdoc/require-description-complete-sentence`). A function's or a
+  method's summary starts with a verb in the third person ("Validates a draft and creates the
+  message…", "Returns…"); a type's or a constant's is a noun phrase ("An opt-out that…"). It does
+  not repeat the name (`jsdoc/informative-docs`): `/** The account id. */` on `accountId` fails. The
+  why goes in `@remarks`.
 - `@param` and `@returns` only when they add something the type does not say. When present, they
-  have a description (`@param max - the most connections the pool opens`).
-- `@throws {@link ErrorClass} when ...` for every error a caller must handle. A function with a
-  `throw` statement and no `@throws` fails the lint.
-- Tag order: `@remarks`, `@typeParam`, `@param`, `@returns`, `@throws`, `@example`, `@see`. No blank
-  line between tags of the same kind, exactly one between kinds, one after the summary.
+  have a description, written as a sentence too (`@param max - The most connections the pool
+  opens.`), and a function that documents one parameter documents all of them
+  (`jsdoc/check-param-names`).
+- `@throws {@link ErrorClass} When ...` for every error a caller must handle
+  (`@throws {@link InvalidRecipientError} When the recipient does not parse for the channel.`). A
+  function with a `throw` statement and no `@throws` fails the lint (`jsdoc/require-throws`).
 - An implementation of a port method may use `{@inheritDoc Port.method}` instead of repeating it.
-- Comments explain **why**, not what. No commented-out code (`sonarjs/no-commented-code`). No
-  `TODO` / `FIXME` comments at all (`sonarjs/todo-tag`, `sonarjs/fixme-tag`): deferred work is an
-  issue, listed in [tech-debt.md](tech-debt.md) with its number.
+- Tag order: `@remarks`, `@typeParam`, `@param`, `@returns`, `@throws`, `@example`, `@see`,
+  `@deprecated`. No blank line between tags of the same kind, exactly one between kinds, one after
+  the summary (`jsdoc/sort-tags`, `local/jsdoc-tag-spacing`).
+- Private and protected code needs no doc comment. When it carries a comment, the comment says why.
+- Comments explain **why**, not what. No commented-out code (`sonarjs/no-commented-code`).
+- **`TODO` and `FIXME` name their issue**: `TODO(#12): ...` (`local/todo-with-issue`;
+  `sonarjs/todo-tag` and `sonarjs/fixme-tag` are off, since they reject the comment even with its
+  issue). Deferred work without an issue is invisible to planning; larger gaps go to
+  [tech-debt.md](tech-debt.md) with their number.
 
 ## Readability rules
 

@@ -82,7 +82,7 @@ function invalidResult(error: DomainError): BatchItemResult {
 /**
  * Validates an item: its key, then its message.
  *
- * @throws whatever is not a {@link DomainError}, which is a bug rather than an invalid item.
+ * @throws Whatever is not a {@link DomainError}, which is a bug rather than an invalid item.
  */
 function prepareItem(
   item: BatchItem,
@@ -315,7 +315,7 @@ interface BatchPlan {
 /**
  * Writes the new messages, their outbox entries, the batch and the keys, one write per table.
  *
- * @throws whatever the store throws.
+ * @throws Whatever the store throws.
  */
 async function storeBatch(
   scope: SubmissionScope,
@@ -426,10 +426,10 @@ async function storeBatch(
  * messages, their events and outbox entries, the batch and the keys, one multi-row write per table.
  * The batch key lives in a namespace of its own, so it never replays a single message.
  *
- * @throws {@link InvalidIdempotencyKeyError} when the batch key is empty or longer than 255 characters.
- * @throws {@link InvalidMessageBatchError} when there are no items or more than 1000.
- * @throws {@link IdempotencyKeyInFlightError} when another request holds the batch key or the key of an item.
- * @throws {@link IdempotencyKeyReusedError} when the batch key was used for a batch that asked for something else.
+ * @throws {@link InvalidIdempotencyKeyError} When the batch key is empty or longer than 255 characters.
+ * @throws {@link InvalidMessageBatchError} When there are no items or more than 1000.
+ * @throws {@link IdempotencyKeyInFlightError} When another request holds the batch key or the key of an item.
+ * @throws {@link IdempotencyKeyReusedError} When the batch key was used for a batch that asked for something else.
  */
 async function submitBatch(
   dependencies: SubmitMessageDependencies,

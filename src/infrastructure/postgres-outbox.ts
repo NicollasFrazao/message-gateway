@@ -5,7 +5,11 @@ import type { Queryable } from './database.js';
 export class PostgresOutbox implements Outbox {
   readonly #pool: Queryable;
 
-  /** @param pool - The pool, or the client of the transaction the outbox is written in. */
+  /**
+   * Creates an outbox that writes through `pool`.
+   *
+   * @param pool - The pool, or the client of the transaction the outbox is written in.
+   */
   constructor(pool: Queryable) {
     this.#pool = pool;
   }

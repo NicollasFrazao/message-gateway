@@ -14,7 +14,7 @@ scaffoldVersion: "2.0.0"
 
 | Script | What it runs | Catches |
 | --- | --- | --- |
-| `lint` | `eslint . --max-warnings 0` | type-aware errors, sonarjs bugs and smells, unused code, complexity, missing TSDoc, layout |
+| `lint` | `eslint . --max-warnings 0` | type-aware errors, sonarjs bugs and smells, unused code, complexity, missing or uninformative TSDoc, a `TODO` without its issue, layout |
 | `typecheck` | `tsc --noEmit` | type errors, strict mode, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes` |
 | `check:architecture` | `depcruise src test` | layer violations (including `ioredis` outside `src/infrastructure/`), cycles, orphans, unresolvable imports |
 | `check:unused` | `knip` | unused files, exports, types and dependencies |
@@ -36,13 +36,15 @@ scaffoldVersion: "2.0.0"
   `no-variable-usage-before-declaration`. Unused and dead code from `recommended`: `no-unused-vars`,
   `unused-import`, `no-dead-store`, `no-redundant-jump`, `no-identical-functions`,
   `no-unused-collection`, `no-redundant-assignments`, `no-small-switch`, `no-useless-catch`,
-  `no-ignored-return`, `no-all-duplicated-branches`, `todo-tag`, `fixme-tag`.
-- `eslint-plugin-jsdoc` (`recommended-typescript-error`, `require-jsdoc` on exports, `require-throws`,
-  tag order, one blank line after the summary).
+  `no-ignored-return`, `no-all-duplicated-branches`. `todo-tag` and `fixme-tag` are off: they reject
+  a `TODO` even when it names its issue, and `local/todo-with-issue` takes their place.
+- `eslint-plugin-jsdoc` (`recommended-typescript-error`, `require-jsdoc` on exports and their public
+  methods, `require-description` and `require-description-complete-sentence` for a one-sentence
+  summary, `informative-docs`, `require-throws`, tag order, one blank line after the summary).
 - `@stylistic`: indentation, quotes, semicolons, trailing commas, line length 120, one statement
   per line, blank lines around multi-line blocks.
 - Local rules in `eslint-rules/`, each with RuleTester tests: `one-per-line`,
-  `multiline-if-condition`, `block-multiline`, `jsdoc-tag-spacing`.
+  `multiline-if-condition`, `block-multiline`, `jsdoc-tag-spacing`, `todo-with-issue`.
 - Core: `max-depth` 3, `@typescript-eslint/max-params` 4, `id-length` 2, `curly`, `eqeqeq`,
   `@typescript-eslint/no-magic-numbers` (off in tests).
 

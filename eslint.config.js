@@ -11,6 +11,7 @@ import blockMultiline from './eslint-rules/block-multiline.mjs';
 import jsdocTagSpacing from './eslint-rules/jsdoc-tag-spacing.mjs';
 import multilineIfCondition from './eslint-rules/multiline-if-condition.mjs';
 import onePerLine from './eslint-rules/one-per-line.mjs';
+import todoWithIssue from './eslint-rules/todo-with-issue.mjs';
 
 const MAX_COGNITIVE_COMPLEXITY = 15;
 const MAX_NESTING_DEPTH = 3;
@@ -24,6 +25,7 @@ const local = {
     'jsdoc-tag-spacing': jsdocTagSpacing,
     'multiline-if-condition': multilineIfCondition,
     'one-per-line': onePerLine,
+    'todo-with-issue': todoWithIssue,
   },
 };
 
@@ -39,6 +41,10 @@ const sonarRules = {
   'sonarjs/no-commented-code': 'error',
   'sonarjs/no-inconsistent-returns': 'error',
   'sonarjs/no-variable-usage-before-declaration': 'error',
+  // On in `recommended`, off here: they reject every TODO, even one that names its issue.
+  // `local/todo-with-issue` takes their place and accepts `TODO(#N): ...`.
+  'sonarjs/todo-tag': 'off',
+  'sonarjs/fixme-tag': 'off',
 };
 
 const readabilityRules = {
@@ -65,6 +71,7 @@ const readabilityRules = {
   'local/block-multiline': 'error',
   'local/multiline-if-condition': 'error',
   'local/one-per-line': 'error',
+  'local/todo-with-issue': 'error',
 };
 
 const layoutRules = {
@@ -116,6 +123,9 @@ const documentationRules = {
   ...jsdoc.configs['flat/recommended-typescript-error'].rules,
   // Every exported symbol carries a doc comment (TSDoc). The fixer is off: it
   // inserts an empty block, which satisfies the rule and documents nothing.
+  // Private and protected methods (`private`, `protected` or a `#name`) need none.
+  // Constructors are handled as before (`checkConstructors: false`); a comment one
+  // carries follows the summary rules below.
   'jsdoc/require-jsdoc': [
     'error',
     {
@@ -125,9 +135,9 @@ const documentationRules = {
         ArrowFunctionExpression: true,
         ClassDeclaration: true,
         FunctionDeclaration: true,
-        MethodDefinition: true,
       },
       contexts: [
+        'MethodDefinition:not([accessibility="private"]):not([accessibility="protected"]):not([key.type="PrivateIdentifier"]) > FunctionExpression',
         'TSInterfaceDeclaration',
         'TSTypeAliasDeclaration',
         'TSEnumDeclaration',
@@ -136,6 +146,12 @@ const documentationRules = {
       checkConstructors: false,
     },
   ],
+  // The summary, and the descriptions of @param and @returns, are complete sentences
+  // that say more than the symbol's name. The sentence rule reads @throws too, so its
+  // description starts with a capital: `@throws {@link X} When ...`.
+  'jsdoc/require-description': ['error', { descriptionStyle: 'body' }],
+  'jsdoc/require-description-complete-sentence': 'error',
+  'jsdoc/informative-docs': 'error',
   // @param / @returns only when they add something the type does not say.
   'jsdoc/require-param': 'off',
   'jsdoc/require-returns': 'off',
@@ -151,7 +167,7 @@ const documentationRules = {
     'error',
     {
       linesBetween: 1,
-      tagSequence: ['remarks', 'typeParam', 'param', 'returns', 'throws', 'example', 'see'].map((tag) => ({ tags: [tag] })),
+      tagSequence: ['remarks', 'typeParam', 'param', 'returns', 'throws', 'example', 'see', 'deprecated'].map((tag) => ({ tags: [tag] })),
     },
   ],
   // TSDoc writes `@throws {@link InsufficientFunds} when ...`, which this rule does not read as a type.

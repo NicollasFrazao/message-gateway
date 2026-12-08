@@ -168,7 +168,7 @@ export interface Config {
  * The only place that reads the environment. The composition roots call it once at startup, so a
  * bad value stops the process before it accepts work.
  *
- * @throws {@link Error} naming every invalid variable when one does not parse.
+ * @throws {@link Error} Naming every invalid variable when one does not parse.
  */
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const parsed = schema.safeParse(env);

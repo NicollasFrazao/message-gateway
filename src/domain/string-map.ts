@@ -18,7 +18,7 @@ export interface StringMapLimits {
  * @param limits - How many entries, and how long each key and value, are allowed.
  * @param refuse - Builds the error to throw, so each caller throws its own typed error.
  *
- * @throws whatever `refuse` returns, when the map has too many entries, an empty or too long key,
+ * @throws Whatever `refuse` returns, when the map has too many entries, an empty or too long key,
  * a value that is not a string, or a value that is too long.
  */
 export function parseStringMap(

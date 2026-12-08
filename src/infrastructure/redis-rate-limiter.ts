@@ -127,7 +127,7 @@ export class RedisRateLimiter implements RateLimiter {
   /**
    * Runs the script on `key`, by its hash first and by its text when Redis does not hold it.
    *
-   * @throws {@link RateLimiterUnavailableError} when Redis fails or answers something else.
+   * @throws {@link RateLimiterUnavailableError} When Redis fails or answers something else.
    */
   async #run(
     key: string,
@@ -168,7 +168,7 @@ function isNoScript(error: unknown): boolean {
 /**
  * Checks that the script answered four integers.
  *
- * @throws {@link Error} when it answered anything else.
+ * @throws {@link Error} When it answered anything else.
  */
 function toScriptReply(reply: unknown): ScriptReply {
   if (

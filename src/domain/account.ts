@@ -55,7 +55,7 @@ export class Account {
   /**
    * Validates and creates an account; the name is trimmed.
    *
-   * @throws {@link InvalidAccountError} when the id, the name or the rate limit breaks its rule.
+   * @throws {@link InvalidAccountError} When the id, the name or the rate limit breaks its rule.
    */
   static create(input: AccountInput): Account {
     const name = input.name.trim();
@@ -86,7 +86,7 @@ export class Account {
 /**
  * Checks that the rate is a positive integer and the burst an integer at least as large.
  *
- * @throws {@link InvalidAccountError} when it is not.
+ * @throws {@link InvalidAccountError} When it is not.
  */
 function requireRateLimit(rateLimit: RateLimit): RateLimit {
   if (

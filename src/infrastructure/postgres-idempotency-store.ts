@@ -70,7 +70,11 @@ function toRecord(row: IdempotencyRow): IdempotencyRecord {
 export class PostgresIdempotencyStore implements IdempotencyStore {
   readonly #pool: Queryable;
 
-  /** @param pool - The client of the transaction the store works in; on a pool, a lock lasts one statement. */
+  /**
+   * Creates a store that reads and writes through `pool`.
+   *
+   * @param pool - The client of the transaction the store works in; on a pool, a lock lasts one statement.
+   */
   constructor(pool: Queryable) {
     this.#pool = pool;
   }

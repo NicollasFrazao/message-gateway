@@ -30,7 +30,7 @@ export function authenticatedAccount(request: FastifyRequest): AuthenticatedAcco
 /**
  * The id of the account the request was authenticated as.
  *
- * @throws {@link Error} when the route is not behind authentication, which is a bug in the route.
+ * @throws {@link Error} When the route is not behind authentication, which is a bug in the route.
  */
 export function authenticatedAccountId(request: FastifyRequest): string {
   const account = accounts.get(request);

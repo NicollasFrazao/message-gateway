@@ -10,7 +10,7 @@ export const IDEMPOTENCY_KEY_MAX_LENGTH = 255;
  * The key is the client's, so its content is not interpreted: a UUID, a hash or an order number all
  * work. Characters are counted as code points, the way PostgreSQL's `length` counts them.
  *
- * @throws {@link InvalidIdempotencyKeyError} when it is empty or too long.
+ * @throws {@link InvalidIdempotencyKeyError} When it is empty or too long.
  */
 export function parseIdempotencyKey(input: string): string {
   const length = Array.from(input).length;

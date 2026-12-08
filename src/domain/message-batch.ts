@@ -57,7 +57,7 @@ function isIdentifier(value: string): boolean {
 /**
  * Checks that a batch of `itemCount` items is allowed: 1 to {@link BATCH_MAX_ITEMS}.
  *
- * @throws {@link InvalidMessageBatchError} when it is empty or too large.
+ * @throws {@link InvalidMessageBatchError} When it is empty or too large.
  */
 export function requireBatchSize(itemCount: number): void {
   if (
@@ -115,7 +115,7 @@ export class MessageBatch {
   /**
    * Creates a batch from the result of each of its items.
    *
-   * @throws {@link InvalidMessageBatchError} when the id or the account is not 1 to 128 characters, or
+   * @throws {@link InvalidMessageBatchError} When the id or the account is not 1 to 128 characters, or
    * there are no results or more than {@link BATCH_MAX_ITEMS}.
    */
   static create(input: MessageBatchInput): MessageBatch {

@@ -24,7 +24,7 @@ export type ProviderChoice =
 /**
  * Creates the route plan of a channel.
  *
- * @throws {@link InvalidRoutePlanError} when the plan has no provider, or lists one twice.
+ * @throws {@link InvalidRoutePlanError} When the plan has no provider, or lists one twice.
  */
 export function createRoutePlan(
   channel: Channel,

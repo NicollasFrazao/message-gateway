@@ -32,8 +32,8 @@ export interface OptOutPage {
  * account already has it, the stored opt-out comes back with `created: false`, its id and creation
  * time unchanged, so a client can retry safely.
  *
- * @throws {@link InvalidRecipientError} when the recipient does not parse for the channel.
- * @throws {@link InvalidOptOutError} when the account id or the channel breaks its rule.
+ * @throws {@link InvalidRecipientError} When the recipient does not parse for the channel.
+ * @throws {@link InvalidOptOutError} When the account id or the channel breaks its rule.
  */
 export async function createOptOut(
   dependencies: CreateOptOutDependencies,

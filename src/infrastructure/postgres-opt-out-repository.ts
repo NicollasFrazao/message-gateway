@@ -51,7 +51,11 @@ function toOptOut(row: OptOutRow): OptOut {
 export class PostgresOptOutRepository implements OptOutRepository {
   readonly #pool: Queryable;
 
-  /** @param pool - The pool, or the client of the transaction the repository works in. */
+  /**
+   * Creates a repository that reads and writes through `pool`.
+   *
+   * @param pool - The pool, or the client of the transaction the repository works in.
+   */
   constructor(pool: Queryable) {
     this.#pool = pool;
   }
@@ -59,7 +63,7 @@ export class PostgresOptOutRepository implements OptOutRepository {
   /**
    * {@inheritDoc OptOutRepository.insertOrGet}
    *
-   * @throws {@link Error} when the row is neither inserted nor found twice in a row, which takes a
+   * @throws {@link Error} When the row is neither inserted nor found twice in a row, which takes a
    * concurrent delete racing every attempt.
    */
   async insertOrGet(optOut: OptOut): Promise<StoredOptOut> {

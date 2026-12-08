@@ -41,7 +41,7 @@ async function fetchDocument(): Promise<Document> {
 /**
  * The operation at `path` and `method`.
  *
- * @throws {@link Error} when the document has none, which fails the test.
+ * @throws {@link Error} When the document has none, which fails the test.
  */
 function operation(
   document: Document,

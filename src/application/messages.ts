@@ -122,10 +122,12 @@ async function decideAndStore(
  * its outbox entry when queued, and the key with the response `respond` serialized, so a retry after
  * the commit gets the same bytes and a crash before it leaves nothing behind. See ADR 0005.
  *
- * @throws {@link InvalidIdempotencyKeyError} when the key is empty or longer than 255 characters.
- * @throws {@link InvalidMessageError}, {@link InvalidRecipientError} or {@link InvalidContentError} when the message breaks a rule.
- * @throws {@link IdempotencyKeyInFlightError} when another request holds the key.
- * @throws {@link IdempotencyKeyReusedError} when the key was used for a request that asked for something else.
+ * @throws {@link InvalidIdempotencyKeyError} When the key is empty or longer than 255 characters.
+ * @throws {@link InvalidMessageError} When the id, the account, the schedule or the metadata is invalid.
+ * @throws {@link InvalidRecipientError} When the recipient does not parse for the channel.
+ * @throws {@link InvalidContentError} When the content does not fit the channel's rules.
+ * @throws {@link IdempotencyKeyInFlightError} When another request holds the key.
+ * @throws {@link IdempotencyKeyReusedError} When the key was used for a request that asked for something else.
  */
 export async function submitMessage(
   dependencies: SubmitMessageDependencies,
