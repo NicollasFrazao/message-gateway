@@ -49,6 +49,10 @@ COMMIT
 - **The HTTP layer serializes the response inside the transaction**, through a `respond` callback the
   use case calls once the message is decided. The application stays free of HTTP and JSON; the bytes
   stored are the bytes sent.
+- **The body is `text`, not `jsonb`.** `idempotency_keys.response_body` is a `text` column because
+  `jsonb` normalises the JSON on write: it reorders keys, drops whitespace and duplicate keys, and
+  rewrites numbers. A replay read back from `jsonb` would be equivalent JSON, but not byte-identical
+  to the first response. `text` keeps the bytes exactly as the HTTP layer serialized them.
 - **A non-blocking lock, not a waiting one or a constraint.** A second request while the first is
   open gets 409 with `Retry-After: 1` at once, instead of holding a connection while it waits. A
   unique constraint alone (option 3) lets both requests do the work before one fails on commit, and
