@@ -21,7 +21,8 @@ scaffoldVersion: "2.0.0"
   `key_hash` bytea, unique, exactly 32 bytes, `key_prefix`, `created_at`, `revoked_at` ≥ `created_at`.
 - `opt_outs` (`004_opt_outs.sql`): `id` text (1 to 128 characters), `account_id` → `accounts`,
   `channel` in (`email`, `sms`, `push`), `recipient` normalised by the domain (1 to 4096 characters,
-  equal to its `btrim`), `created_at`. Primary key (`id`, `created_at`); unique
+  equal to its `btrim`), `created_at`. Primary key (`id`) since `008_opt_outs_primary_key.sql` (it
+  was (`id`, `created_at`)); unique
   (`account_id`, `channel`, `recipient`), which `insertOrGet` relies on through
   `ON CONFLICT ... DO NOTHING`; index (`account_id`, `channel`, `created_at`, `id`) for listing.
 
@@ -30,10 +31,13 @@ scaffoldVersion: "2.0.0"
   `metadata` (jsonb, `jsonb_typeof = 'object'`), `status` in the seven `MessageStatus` values,
   `attempts` ≥ 0, `last_provider`, `scheduled_at`, `created_at`. Primary key (`id`, `created_at`);
   index (`account_id`, `created_at DESC`, `id DESC`) for listing an account's messages newest first.
+  **Partitioned by month** on `created_at` since `007_partition_messages_by_month.sql` (see
+  [Partitions](#partitions)).
 - `message_events`: (`message_id`, `message_created_at`) → `messages(id, created_at)`, `seq` ≥ 1,
   `type` (a status), `at`, `attempt` (null or ≥ 1), `provider`, `reason`. Primary key
   (`message_id`, `message_created_at`, `seq`). **Append-only**: the `message_events_append_only`
   trigger raises `restrict_violation` (23001) on any `UPDATE` or `DELETE`; history is only added to.
+  **Partitioned by month** on `message_created_at` since 007, so an event shares its message's month.
 - `outbox`: primary key and foreign key (`message_id`, `message_created_at`), `partition_key` (the
   account id, 1 to 128), `available_at` (indexed; the schedule or the submission time), `attempts` ≥ 0.
   One row per queued message; a rejected message has none.
@@ -51,10 +55,39 @@ scaffoldVersion: "2.0.0"
   the counts. A batch writes each table with **one** `INSERT ... SELECT FROM unnest(...)`; keep it
   so when adding a column (an array parameter per column, cast to its type).
 
-`accounts` and `api_keys` are small and keep a plain primary key; the large tables (opt-outs,
-messages, events, outbox, batches) carry `created_at` (the message's, in events and outbox) in theirs for
-partitioning. The outbox design is in [ADR 0002](../docs/adr/0002-transactional-outbox-in-postgresql.md);
+`accounts` and `api_keys` are small and keep a plain primary key. `messages` and `message_events`
+are partitioned by month. `outbox` and `message_batches` still carry the (message's) `created_at` in
+their primary key but are not partitioned (the outbox is a queue; `message_batches` is TD-12), and
+`opt_outs` and `idempotency_keys` are state that expires row by row, so they stay plain
+([ADR 0011](../docs/adr/0011-monthly-partitions-and-retention-by-dropping-partitions.md)). The outbox design is in [ADR 0002](../docs/adr/0002-transactional-outbox-in-postgresql.md);
 the idempotency design in [ADR 0005](../docs/adr/0005-idempotency-stored-with-the-response.md).
+
+## Partitions
+
+- One partition per UTC month, `<table>_YYYY_MM` with bounds `[YYYY-MM-01 00:00+00, next month)`,
+  and `<table>_default` for a row whose month has none. Constraints, indexes and the append-only
+  trigger are declared **on the parent**, never on a partition, so new partitions inherit them.
+- `ensure_monthly_partition(parent regclass, month date) RETURNS text` creates a month's partition
+  and answers `created`, `exists` or `blocked`. `blocked` means the default partition holds rows of
+  that month; the function changes nothing, raises a `WARNING`, and does not fail. Its DDL is built
+  with `format('%I')` and `%L` only.
+- `npm run maintenance` (`PostgresDatabaseMaintenance` behind the `DatabaseMaintenance` port) keeps
+  the current month + 3 ahead. A new table partitioned by month is added to
+  `MONTHLY_PARTITIONED_TABLES` in `src/infrastructure/postgres-database-maintenance.ts`, parents first.
+- A key violation names the partition's index (`messages_2026_12_pkey`); a test matches the pattern,
+  not `messages_pkey`.
+- A unique key on a partitioned table must contain the partition key. A uniqueness rule that does not
+  (like `opt_outs`' (`account_id`, `channel`, `recipient`)) means the table stays unpartitioned.
+- Retention drops `message_events_YYYY_MM`, then `ALTER TABLE messages DETACH PARTITION
+  messages_YYYY_MM` and drops it: an attached `messages` partition cannot be dropped, because the
+  foreign keys of `message_events` and `outbox` depend on it, and the `DETACH` fails while either
+  still references one of its rows. Never a `DELETE` by age on these tables (the trigger refuses it on events anyway). Rows in a default
+  partition are not moved by anything yet (TD-13).
+- To partition another table: a migration that renames the old table with its constraints and
+  indexes, creates the partitioned parent with the same definitions and a default partition, calls
+  `ensure_monthly_partition` from the oldest month present through the current month + 3, copies with
+  explicit column lists, compares the counts in a `DO` block that raises, then drops the old table and
+  recreates the foreign keys that pointed at it (`007_partition_messages_by_month.sql` is the model).
 
 ## The submission transaction
 
@@ -90,5 +123,7 @@ this transaction, never through the pool.
 ## Verifying a change
 
 `npm run test:integration` recreates `<database>_test` from the migrations, so a broken migration
-fails at global setup. `migrate.test.ts` covers the runner itself: order, idempotence, concurrency,
+fails at global setup. A migration that moves data is tested on a scratch database migrated up to
+the file before it, seeded, then migrated the rest of the way, comparing the count and a checksum of
+every table it touches (`schema-partitions.test.ts`). `migrate.test.ts` covers the runner itself: order, idempotence, concurrency,
 rollback of a failing file and the name rule.

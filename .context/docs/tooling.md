@@ -26,6 +26,7 @@ scaffoldVersion: "2.0.0"
 | `gate` | every check above, in the CI order, stopping at the first failure | — |
 | `migrate`, `start:api`, `start:worker` | `tsx` on `src/migrate.ts`, `src/api.ts`, `src/worker.ts` | — |
 | `account:create` | `tsx src/create-account.ts --name <name>` | — |
+| `maintenance` | `tsx src/maintenance.ts` | creates the monthly partitions of `messages` and `message_events` for the current UTC month and the three after it; idempotent, prints a `blocked:` line on stderr for a month whose rows sit in a default partition and still exits 0 ([ADR 0011](adr/0011-monthly-partitions-and-retention-by-dropping-partitions.md)) |
 
 ## ESLint (`eslint.config.js`)
 
