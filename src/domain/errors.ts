@@ -7,7 +7,8 @@ type DomainErrorCode =
   | 'illegal_transition'
   | 'invalid_account'
   | 'invalid_opt_out'
-  | 'invalid_idempotency_key';
+  | 'invalid_idempotency_key'
+  | 'invalid_message_batch';
 
 /**
  * Base class of every error the domain throws, so a caller can tell a broken rule from a bug.
@@ -117,6 +118,16 @@ export class InvalidIdempotencyKeyError extends DomainError {
   constructor(message: string) {
     super(
       'invalid_idempotency_key',
+      message,
+    );
+  }
+}
+
+/** A batch with no item, too many items, or results that do not match its items. */
+export class InvalidMessageBatchError extends DomainError {
+  constructor(message: string) {
+    super(
+      'invalid_message_batch',
       message,
     );
   }

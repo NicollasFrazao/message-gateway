@@ -1,4 +1,5 @@
 import Fastify, { type FastifyInstance } from 'fastify';
+import type { MessageBatchUseCases } from '../application/message-batches.js';
 import type { MessageUseCases } from '../application/messages.js';
 import type { OptOutUseCases } from '../application/opt-outs.js';
 import type { IdGenerator } from '../application/ports.js';
@@ -9,6 +10,7 @@ import { installProblemHandling } from './problem.js';
 import { installRequestIdEcho, requestIdGenerator } from './request-id.js';
 import { registerAccountRoutes, type AccountLookup } from './routes/account.js';
 import { registerHealthRoutes, type Probe } from './routes/health.js';
+import { registerMessageBatchRoutes } from './routes/message-batches.js';
 import { registerMessageRoutes } from './routes/messages.js';
 import { registerOpenApiRoute } from './routes/openapi.js';
 import { registerOptOutRoutes } from './routes/opt-outs.js';
@@ -24,6 +26,8 @@ export interface AppDependencies {
   optOuts: OptOutUseCases;
   /** The message use cases behind `/v1/messages`. */
   messages: MessageUseCases;
+  /** The batch use cases behind `/v1/message-batches`. */
+  batches: MessageBatchUseCases;
   /** The hash the `ETag` of a conditional `GET` is made from, such as SHA-256. */
   digest: Digest;
   /** Each dependency `GET /health/ready` asks, by name. */
@@ -96,6 +100,12 @@ export function buildApp(dependencies: AppDependencies): FastifyInstance {
     app,
     routes,
     dependencies.messages,
+  );
+
+  registerMessageBatchRoutes(
+    app,
+    routes,
+    dependencies.batches,
   );
 
   registerOpenApiRoute(

@@ -1,4 +1,4 @@
-import type { OptOutListQuery, OptOutRepository, StoredOptOut } from '../application/ports.js';
+import type { OptOutCandidate, OptOutListQuery, OptOutRepository, StoredOptOut } from '../application/ports.js';
 import type { Channel } from '../domain/channel.js';
 import { OptOut } from '../domain/opt-out.js';
 import type { Queryable } from './database.js';
@@ -157,5 +157,30 @@ export class PostgresOptOutRepository implements OptOutRepository {
     );
 
     return row?.exists === true;
+  }
+
+  /** {@inheritDoc OptOutRepository.findOptedOut} */
+  async findOptedOut(
+    accountId: string,
+    candidates: readonly OptOutCandidate[],
+  ): Promise<OptOutCandidate[]> {
+    if (candidates.length === 0) {
+      return [];
+    }
+
+    const { rows } = await this.#pool.query<OptOutCandidate>(
+      `SELECT DISTINCT o.channel, o.recipient
+         FROM opt_outs o
+         JOIN unnest($2::text[], $3::text[]) AS c(channel, recipient)
+           ON o.channel = c.channel AND o.recipient = c.recipient
+        WHERE o.account_id = $1`,
+      [
+        accountId,
+        candidates.map((candidate) => candidate.channel),
+        candidates.map((candidate) => candidate.recipient),
+      ],
+    );
+
+    return rows;
   }
 }

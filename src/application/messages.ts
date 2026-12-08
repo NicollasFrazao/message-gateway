@@ -51,12 +51,20 @@ export interface SubmissionResult {
   replayed: boolean;
 }
 
-/** The read model of a message that was just created and has not been stored yet. */
-function storedMessageOf(message: Message): StoredMessage {
+/**
+ * The read model of a message that was just created and has not been stored yet.
+ *
+ * @param message - The message, as created.
+ * @param batchId - The batch it is submitted in, or `null` for a single submission.
+ */
+export function storedMessageOf(
+  message: Message,
+  batchId: string | null,
+): StoredMessage {
   return {
     id: message.id,
     accountId: message.accountId,
-    batchId: null,
+    batchId,
     channel: message.channel,
     recipient: message.recipient.value,
     content: message.content,
@@ -166,11 +174,16 @@ export async function submitMessage(
       message,
     );
 
-    const response = input.respond(storedMessageOf(message));
+    const response = input.respond(storedMessageOf(
+      message,
+      null,
+    ));
 
     await scope.idempotency.save({
       accountId: input.accountId,
+      namespace: 'message',
       key,
+      resourceId: message.id,
       fingerprint,
       response,
       createdAt: now,
@@ -205,6 +218,7 @@ export async function getMessage(
   return message;
 }
 
+/** The error of a message the account does not have. */
 function messageNotFound(): ApplicationError {
   return new ApplicationError(
     'not_found',

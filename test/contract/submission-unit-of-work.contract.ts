@@ -45,7 +45,9 @@ async function writeEverything(
 
   await scope.idempotency.save({
     accountId,
+    namespace: 'message',
     key,
+    resourceId: message.id,
     fingerprint: '0123456789abcdef0123456789abcdef',
     response: preparedResponse(message.id),
     createdAt: ACCEPTED_AT,

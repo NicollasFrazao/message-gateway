@@ -315,4 +315,54 @@ export const optOutRepositoryContract: readonly ContractCase<OptOutRepositoryFix
       )).toBe(false);
     },
   },
+  {
+    name: 'finds which of many channel and recipient pairs the account opted out, in one call',
+    check: async ({
+      optOuts,
+      existingAccount,
+    }) => {
+      const accountId = await existingAccount();
+      const optOut = newOptOut(accountId);
+
+      await optOuts.insertOrGet(optOut);
+
+      expect(await optOuts.findOptedOut(
+        accountId,
+        [],
+      )).toEqual([]);
+
+      expect(await optOuts.findOptedOut(
+        accountId,
+        [
+          {
+            channel: 'email',
+            recipient: optOut.recipient,
+          },
+          {
+            channel: 'sms',
+            recipient: optOut.recipient,
+          },
+          {
+            channel: 'email',
+            recipient: 'other@example.com',
+          },
+        ],
+      )).toEqual([
+        {
+          channel: 'email',
+          recipient: optOut.recipient,
+        },
+      ]);
+
+      expect(await optOuts.findOptedOut(
+        await existingAccount(),
+        [
+          {
+            channel: 'email',
+            recipient: optOut.recipient,
+          },
+        ],
+      )).toEqual([]);
+    },
+  },
 ];

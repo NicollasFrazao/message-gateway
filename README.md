@@ -64,6 +64,8 @@ process with the variable's name.
 | `GET` | `/v1/messages` | Bearer | the account's messages, newest first, paginated (`limit`, `cursor`, `status`, `channel`, `batch_id`, `created_from`, `created_to`), with `ETag` |
 | `GET` | `/v1/messages/{id}` | Bearer | one message with its status history, with `ETag`; `404` for another account's |
 | `GET` | `/v1/messages/{id}/events` | Bearer | the message's status history, oldest first, paginated (`limit`, `cursor`), with `ETag`; `404` for another account's |
+| `POST` | `/v1/message-batches` | Bearer | submits 1 to 1000 messages, each with an optional key of its own; needs `Idempotency-Key`: `201` with `Location` and each item's outcome (`accepted`, `rejected`, `replayed` or `invalid` with problem details), never `207` |
+| `GET` | `/v1/message-batches/{id}` | Bearer | one batch with the outcome of each item, with `ETag`; `404` for another account's; its messages are `GET /v1/messages?batch_id=` |
 
 `GET /health` was replaced by `/health/live` and `/health/ready`. Errors are
 `application/problem+json` with a stable `code` and the `request_id`; bodies are snake_case JSON. The

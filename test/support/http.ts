@@ -3,6 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import { afterEach } from 'vitest';
 import { z } from 'zod';
 import { ApplicationError } from '../../src/application/errors.js';
+import { messageBatchUseCases } from '../../src/application/message-batches.js';
 import { messageUseCases } from '../../src/application/messages.js';
 import { optOutUseCases } from '../../src/application/opt-outs.js';
 import { Account } from '../../src/domain/account.js';
@@ -160,6 +161,12 @@ export function testApp(options: TestAppOptions = {}): FastifyInstance {
       messages: unitOfWork.stores.messages,
       clock: new FakeClock(),
       ids: sequentialIds('msg'),
+    }),
+    batches: messageBatchUseCases({
+      unitOfWork,
+      batches: unitOfWork.stores.batches,
+      clock: new FakeClock(),
+      ids: sequentialIds('batch'),
     }),
     digest: (text) => createHash('sha256').update(text).digest(),
     probes: options.probes ?? { database: () => Promise.resolve() },

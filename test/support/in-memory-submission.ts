@@ -1,6 +1,9 @@
 import type {
+  IdempotencyKeyReference,
+  IdempotencyNamespace,
   IdempotencyRecord,
   IdempotencyStore,
+  MessageBatchRepository,
   MessageEventListQuery,
   MessageListQuery,
   MessageRepository,
@@ -9,10 +12,12 @@ import type {
   Outbox,
   OutboxEntry,
   StoredMessage,
+  StoredMessageBatch,
   StoredMessageEvent,
   SubmissionScope,
   SubmissionUnitOfWork,
 } from '../../src/application/ports.js';
+import type { MessageBatch } from '../../src/domain/message-batch.js';
 import type { Message } from '../../src/domain/message.js';
 import { InMemoryOptOutRepository } from './in-memory-repositories.js';
 
@@ -24,23 +29,28 @@ function messageKey(
   return `${id}@${createdAt.toISOString()}`;
 }
 
-/** The key of an idempotency record: the account and the key, which cannot run into each other. */
+/** The key of an idempotency record: the account, the namespace and the key, which cannot run into each other. */
 function idempotencyKey(
   accountId: string,
   key: string,
+  namespace: IdempotencyNamespace = 'message',
 ): string {
   return JSON.stringify([
     accountId,
+    namespace,
     key,
   ]);
 }
 
 /** The read model of a message, as the store would give it back. */
-function storedMessageOf(message: Message): StoredMessage {
+function storedMessageOf(
+  message: Message,
+  batchId: string | null = null,
+): StoredMessage {
   return {
     id: message.id,
     accountId: message.accountId,
-    batchId: null,
+    batchId,
     channel: message.channel,
     recipient: message.recipient.value,
     content: message.content,
@@ -135,6 +145,39 @@ export class InMemoryMessageRepository implements MessageRepository {
     return Promise.resolve();
   }
 
+  /** {@inheritDoc MessageRepository.insertMany} */
+  insertMany(
+    messages: readonly Message[],
+    batchId: string | null,
+  ): Promise<void> {
+    const keys = messages.map((message) => messageKey(
+      message.id,
+      message.acceptedAt,
+    ));
+
+    if (
+      new Set(keys).size !== keys.length
+      || keys.some((key) => this.messages.has(key))
+    ) {
+      return Promise.reject(new Error('duplicate message in the batch'));
+    }
+
+    for (const [
+      index,
+      message,
+    ] of messages.entries()) {
+      this.messages.set(
+        keys[index] ?? '',
+        storedMessageOf(
+          message,
+          batchId,
+        ),
+      );
+    }
+
+    return Promise.resolve();
+  }
+
   /** {@inheritDoc MessageRepository.findById} */
   findById(
     accountId: string,
@@ -218,6 +261,18 @@ export class InMemoryIdempotencyStore implements IdempotencyStore {
     )));
   }
 
+  /** {@inheritDoc IdempotencyStore.tryLockMany} */
+  tryLockMany(
+    accountId: string,
+    keys: readonly IdempotencyKeyReference[],
+  ): Promise<boolean> {
+    return Promise.resolve(keys.every((reference) => !this.#locks.has(idempotencyKey(
+      accountId,
+      reference.key,
+      reference.namespace,
+    ))));
+  }
+
   /** {@inheritDoc IdempotencyStore.find} */
   find(
     accountId: string,
@@ -229,21 +284,51 @@ export class InMemoryIdempotencyStore implements IdempotencyStore {
     )) ?? null);
   }
 
+  /** {@inheritDoc IdempotencyStore.findMany} */
+  findMany(
+    accountId: string,
+    keys: readonly IdempotencyKeyReference[],
+  ): Promise<IdempotencyRecord[]> {
+    return Promise.resolve(keys.flatMap((reference) => {
+      const record = this.records.get(idempotencyKey(
+        accountId,
+        reference.key,
+        reference.namespace,
+      ));
+
+      return record === undefined ? [] : [record];
+    }));
+  }
+
   /** {@inheritDoc IdempotencyStore.save} */
   save(record: IdempotencyRecord): Promise<void> {
-    const key = idempotencyKey(
+    return this.saveMany([record]);
+  }
+
+  /** {@inheritDoc IdempotencyStore.saveMany} */
+  saveMany(records: readonly IdempotencyRecord[]): Promise<void> {
+    const keys = records.map((record) => idempotencyKey(
       record.accountId,
       record.key,
-    );
+      record.namespace,
+    ));
 
-    if (this.records.has(key)) {
-      return Promise.reject(new Error(`duplicate idempotency key ${record.key}`));
+    if (
+      new Set(keys).size !== keys.length
+      || keys.some((key) => this.records.has(key))
+    ) {
+      return Promise.reject(new Error('duplicate idempotency key'));
     }
 
-    this.records.set(
-      key,
+    for (const [
+      index,
       record,
-    );
+    ] of records.entries()) {
+      this.records.set(
+        keys[index] ?? '',
+        record,
+      );
+    }
 
     return Promise.resolve();
   }
@@ -253,10 +338,12 @@ export class InMemoryIdempotencyStore implements IdempotencyStore {
     owner: symbol,
     accountId: string,
     key: string,
+    namespace: IdempotencyNamespace = 'message',
   ): boolean {
     const lockKey = idempotencyKey(
       accountId,
       key,
+      namespace,
     );
 
     const holder = this.#locks.get(lockKey);
@@ -305,6 +392,54 @@ export class InMemoryOutbox implements Outbox {
 
     return Promise.resolve();
   }
+
+  /** {@inheritDoc Outbox.addMany} */
+  async addMany(entries: readonly OutboxEntry[]): Promise<void> {
+    for (const entry of entries) {
+      await this.add(entry);
+    }
+  }
+}
+
+/** Batches in a `Map`, refusing a duplicate (id, creation time) as the primary key does. */
+export class InMemoryMessageBatchRepository implements MessageBatchRepository {
+  /** Every stored batch, by id and creation time. */
+  readonly batches = new Map<string, StoredMessageBatch>();
+
+  /** {@inheritDoc MessageBatchRepository.insert} */
+  insert(batch: MessageBatch): Promise<void> {
+    const key = messageKey(
+      batch.id,
+      batch.createdAt,
+    );
+
+    if (this.batches.has(key)) {
+      return Promise.reject(new Error(`duplicate batch ${batch.id}`));
+    }
+
+    this.batches.set(
+      key,
+      {
+        id: batch.id,
+        accountId: batch.accountId,
+        createdAt: batch.createdAt,
+        itemCount: batch.itemCount,
+        counts: batch.counts,
+        results: batch.results,
+      },
+    );
+
+    return Promise.resolve();
+  }
+
+  /** {@inheritDoc MessageBatchRepository.findById} */
+  findById(
+    accountId: string,
+    id: string,
+  ): Promise<StoredMessageBatch | null> {
+    return Promise.resolve([...this.batches.values()].find((batch) => batch.accountId === accountId
+      && batch.id === id) ?? null);
+  }
 }
 
 /** The stores a unit of work commits into. */
@@ -313,6 +448,7 @@ export interface InMemorySubmissionStores {
   idempotency: InMemoryIdempotencyStore;
   outbox: InMemoryOutbox;
   optOuts: OptOutRepository;
+  batches: InMemoryMessageBatchRepository;
 }
 
 /**
@@ -335,6 +471,7 @@ export class InMemorySubmissionUnitOfWork implements SubmissionUnitOfWork {
       idempotency: stores.idempotency ?? new InMemoryIdempotencyStore(),
       outbox: stores.outbox ?? new InMemoryOutbox(),
       optOuts: stores.optOuts ?? new InMemoryOptOutRepository(),
+      batches: stores.batches ?? new InMemoryMessageBatchRepository(),
     };
   }
 
@@ -346,6 +483,7 @@ export class InMemorySubmissionUnitOfWork implements SubmissionUnitOfWork {
       messages: new InMemoryMessageRepository(),
       idempotency: new InMemoryIdempotencyStore(),
       outbox: new InMemoryOutbox(),
+      batches: new InMemoryMessageBatchRepository(),
     };
 
     const { stores } = this;
@@ -361,6 +499,22 @@ export class InMemorySubmissionUnitOfWork implements SubmissionUnitOfWork {
           }
 
           await staged.messages.insert(message);
+        },
+        insertMany: async (
+          messages,
+          batchId,
+        ) => {
+          if (messages.some((message) => stores.messages.messages.has(messageKey(
+            message.id,
+            message.acceptedAt,
+          )))) {
+            throw new Error('duplicate message in the batch');
+          }
+
+          await staged.messages.insertMany(
+            messages,
+            batchId,
+          );
         },
         findById: async (
           accountId,
@@ -392,6 +546,28 @@ export class InMemorySubmissionUnitOfWork implements SubmissionUnitOfWork {
           accountId,
           key,
         )),
+        tryLockMany: (
+          accountId,
+          keys,
+        ) => Promise.resolve(keys.map((reference) => stores.idempotency.lockFor(
+          owner,
+          accountId,
+          reference.key,
+          reference.namespace,
+        )).every(Boolean)),
+        findMany: async (
+          accountId,
+          keys,
+        ) => [
+          ...await staged.idempotency.findMany(
+            accountId,
+            keys,
+          ),
+          ...await stores.idempotency.findMany(
+            accountId,
+            keys,
+          ),
+        ],
         find: async (
           accountId,
           key,
@@ -412,9 +588,36 @@ export class InMemorySubmissionUnitOfWork implements SubmissionUnitOfWork {
 
           await staged.idempotency.save(record);
         },
+        saveMany: async (records) => {
+          if ((await stores.idempotency.findMany(
+            records[0]?.accountId ?? '',
+            records,
+          )).length > 0
+          ) {
+            throw new Error('duplicate idempotency key');
+          }
+
+          await staged.idempotency.saveMany(records);
+        },
       },
-      outbox: { add: (entry) => staged.outbox.add(entry) },
+      outbox: {
+        add: (entry) => staged.outbox.add(entry),
+        addMany: (entries) => staged.outbox.addMany(entries),
+      },
       optOuts: stores.optOuts,
+      batches: {
+        insert: (batch) => staged.batches.insert(batch),
+        findById: async (
+          accountId,
+          id,
+        ) => await staged.batches.findById(
+          accountId,
+          id,
+        ) ?? stores.batches.findById(
+          accountId,
+          id,
+        ),
+      },
     };
 
     try {
@@ -435,6 +638,16 @@ export class InMemorySubmissionUnitOfWork implements SubmissionUnitOfWork {
       }
 
       stores.outbox.entries.push(...staged.outbox.entries);
+
+      for (const [
+        key,
+        batch,
+      ] of staged.batches.batches) {
+        stores.batches.batches.set(
+          key,
+          batch,
+        );
+      }
 
       this.commits += 1;
 
