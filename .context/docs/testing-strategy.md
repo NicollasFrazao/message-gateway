@@ -32,7 +32,8 @@ start the process.
   run's writes, applies them on success and holds idempotency locks per run, so a test can keep a key
   in flight in one run while it submits in another (`in-memory-submission.ts`); `newMessage` and
   `preparedResponse` (`messages.ts`); `InMemoryRateLimiter` (`in-memory-rate-limiter.ts`), the token
-  bucket of the Redis script over an injected `Clock`; and `testApp({ unitOfWork? })` (`http.ts`), the app over fakes,
+  bucket of the Redis script over an injected `Clock`; and `testApp({ unitOfWork?, accountRateLimit?, ipPolicy?, limiter?, metrics?, failClosed?, logger?, trustProxy? })` (`http.ts`), the app over fakes,
+  with both rate limits `UNLIMITED` unless the test names one,
   with the opt-out and message routes over the in-memory adapters and test-only routes that exercise
   a strict body, a domain error, an unexpected error and a leaking response.
 - `test/contract/` — one list of cases per repository port (`account-repository.contract.ts`,
@@ -65,7 +66,11 @@ start the process.
   never touched; a Redis shared with something else must leave database 15 to the tests.
   `testRedis()` (`helpers.ts`) opens a client on it; each test uses fresh keys.
 - `integrationApp` pings a new `testRedis()` client in its readiness probe and quits it with the app,
-  unless the test passes its own `redis` (the health test passes one on a dead socket).
+  unless the test passes its own `redis` (the health test passes one on a dead socket). Its rate
+  limiter is a `RedisRateLimiter` on that client. Every test file injects from `127.0.0.1`, so the IP
+  policy is a generous one unless the test names its own (and then, a `remoteAddress` of its own);
+  `newAccount(name, rateLimit?)` takes the account's policy, so a test that sends large batches gives
+  its account one they fit in.
 - Files run **one after another** (`fileParallelism: false`): they share one database.
 - `testPool()` opens a pool on the test database; `withScratchDatabase(admin, work)` gives a test a
   brand-new empty database and drops it afterwards, for tests that need a schema of their own (the
@@ -100,6 +105,7 @@ cannot drift from the API.
 | `http/auth.test.ts` | a created key authenticates; missing, malformed and unknown keys get 401 + `WWW-Authenticate: Bearer`; a revoked key works until the 1 s TTL, then 401 |
 | `http/account.test.ts` | `GET /v1/account` in snake_case; two keys see two accounts; a query parameter cannot name another account |
 | `redis-rate-limiter.test.ts` | the rate limiter contract on Redis; two limiters on two clients share one bucket; the key is prefixed and expires once the bucket would be full; after `SCRIPT FLUSH`, `consume` still works through one `EVAL`; a client on a dead socket path, and a script error, reject with `RateLimiterUnavailableError` |
+| `http/rate-limit.test.ts` | two apps on one Redis exhaust an account's burst together, then 429 + `Retry-After`; invalid keys from one address get 429 with at most the IP burst of `findActiveByHash` calls; a limiter on a dead socket lets the request through with one `warn` and one count, or 503 + `Retry-After` when failing closed |
 | `http/health.test.ts` | `/health/ready` 200 with `database` and `redis` up, 503 with a database that does not exist, 503 with `redis: down` on a dead socket; `/health/live` 200 either way |
 | `http/openapi.test.ts` | the document is served without a key, and its schemas compile as JSON Schema 2020-12 |
 | `http/opt-outs.test.ts` | the opt-out routes: idempotent creation, 404 across accounts, pagination, ETags |

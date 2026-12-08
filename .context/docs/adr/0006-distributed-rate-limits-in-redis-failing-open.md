@@ -77,3 +77,20 @@ EVALSHA token_bucket 1 rate_limit:<key> burst perSecond cost      (EVAL on NOSCR
   bucket over a fake clock, and one contract suite runs on both.
 - This record covers the limiter. Enforcing it on the routes (the cost of a batch, the `429` and its
   headers) and logging the fail-open path land in the next sub-issues of #33.
+
+## Amendment (2026-12-08, #45)
+
+Enforcing the limit on the routes kept the decision and added two details:
+
+- **Failing open is the default, not the only mode.** `RATE_LIMIT_FAIL_CLOSED=true` answers a 503
+  `rate_limiter_unavailable` with `Retry-After: 1` instead, for a deployment that prefers refusing to
+  being unlimited. Either way, each request on which the limiter did not answer is logged once at
+  `warn` and counted through a `Metrics` port (`rate_limiter_unavailable`), and no other bucket is
+  asked about it, so an outage costs a request one timeout, not two.
+- **Two buckets, not one.** Besides the account's bucket (`account:<id>`, the account's policy, a
+  batch costing one token per message), every authenticated route has a bucket per client IP
+  (`ip:<address>`, `IP_RATE_LIMIT_PER_SECOND` / `IP_RATE_LIMIT_BURST`), consumed before the API key is
+  looked up, so guessing keys is limited too. Both are the same limiter and the same script.
+
+Where the hooks run and what the headers say: architecture.md, "Rate limits", and
+api-conventions.md, "Rate limits".

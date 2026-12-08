@@ -9,6 +9,12 @@ describe('loadConfig', () => {
       logLevel: 'info',
       apiKeyCacheTtlSeconds: 30,
       redis: { url: 'redis://localhost:6379' },
+      rateLimitFailClosed: false,
+      ipRateLimit: {
+        perSecond: 20,
+        burst: 40,
+      },
+      trustProxy: false,
     });
   });
 
@@ -19,12 +25,22 @@ describe('loadConfig', () => {
       LOG_LEVEL: 'debug',
       API_KEY_CACHE_TTL_SECONDS: '5',
       REDIS_URL: 'redis://cache:6380/2',
+      RATE_LIMIT_FAIL_CLOSED: 'true',
+      IP_RATE_LIMIT_PER_SECOND: '5',
+      IP_RATE_LIMIT_BURST: '5',
+      TRUST_PROXY: 'true',
     })).toEqual({
       databaseUrl: 'postgresql://app:secret@db:5433/messages',
       port: 8080,
       logLevel: 'debug',
       apiKeyCacheTtlSeconds: 5,
       redis: { url: 'redis://cache:6380/2' },
+      rateLimitFailClosed: true,
+      ipRateLimit: {
+        perSecond: 5,
+        burst: 5,
+      },
+      trustProxy: true,
     });
   });
 
@@ -35,7 +51,41 @@ describe('loadConfig', () => {
       LOG_LEVEL: '',
       API_KEY_CACHE_TTL_SECONDS: '',
       REDIS_URL: '',
+      RATE_LIMIT_FAIL_CLOSED: '',
+      IP_RATE_LIMIT_PER_SECOND: '',
+      IP_RATE_LIMIT_BURST: '',
+      TRUST_PROXY: '',
     })).toEqual(loadConfig({}));
+  });
+
+  it.each([
+    'yes',
+    'false',
+  ])('reads RATE_LIMIT_FAIL_CLOSED=%s as a boolean', (value) => {
+    expect(loadConfig({ RATE_LIMIT_FAIL_CLOSED: value }).rateLimitFailClosed).toBe(value === 'yes');
+  });
+
+  it.each([
+    'maybe',
+    '2',
+  ])('refuses RATE_LIMIT_FAIL_CLOSED=%s and TRUST_PROXY=%s', (value) => {
+    expect(() => loadConfig({ RATE_LIMIT_FAIL_CLOSED: value })).toThrow(/RATE_LIMIT_FAIL_CLOSED: /);
+    expect(() => loadConfig({ TRUST_PROXY: value })).toThrow(/TRUST_PROXY: /);
+  });
+
+  it.each([
+    'IP_RATE_LIMIT_PER_SECOND',
+    'IP_RATE_LIMIT_BURST',
+  ])('refuses %s when it is not a positive integer', (name) => {
+    expect(() => loadConfig({ [name]: '0' })).toThrow(new RegExp(`${name}: `));
+    expect(() => loadConfig({ [name]: '1.5' })).toThrow(new RegExp(`${name}: `));
+  });
+
+  it('refuses an IP burst below the IP rate', () => {
+    expect(() => loadConfig({
+      IP_RATE_LIMIT_PER_SECOND: '10',
+      IP_RATE_LIMIT_BURST: '9',
+    })).toThrow(/IP_RATE_LIMIT_BURST: is at least IP_RATE_LIMIT_PER_SECOND/);
   });
 
   it.each([

@@ -1,6 +1,6 @@
 // Composition root of the API process: reads the configuration, opens the
-// pool and the Redis client, wires the repositories, the authenticator and the probes into the
-// HTTP app, and listens. The HTTP layer reaches the infrastructure only
+// pool and the Redis client, wires the repositories, the authenticator, the rate limits and the
+// probes into the HTTP app, and listens. The HTTP layer reaches the infrastructure only
 // through what this file hands it.
 import { Authenticator } from './application/authenticate.js';
 import { getAccount } from './application/get-account.js';
@@ -16,8 +16,10 @@ import { PostgresApiKeyRepository } from './infrastructure/postgres-api-key-repo
 import { PostgresMessageBatchRepository } from './infrastructure/postgres-message-batch-repository.js';
 import { PostgresMessageRepository } from './infrastructure/postgres-message-repository.js';
 import { PostgresOptOutRepository } from './infrastructure/postgres-opt-out-repository.js';
+import { InProcessMetrics } from './infrastructure/in-process-metrics.js';
 import { PostgresSubmissionUnitOfWork } from './infrastructure/postgres-submission-unit-of-work.js';
 import { createRedis, pingRedis } from './infrastructure/redis.js';
+import { RedisRateLimiter } from './infrastructure/redis-rate-limiter.js';
 import { systemClock } from './infrastructure/system-clock.js';
 
 const MS_PER_SECOND = 1000;
@@ -38,6 +40,13 @@ const authenticator = new Authenticator({
 
 const app = buildApp({
   authenticator,
+  rateLimits: {
+    limiter: new RedisRateLimiter(redis),
+    metrics: new InProcessMetrics(),
+    ipPolicy: config.ipRateLimit,
+    failClosed: config.rateLimitFailClosed,
+  },
+  trustProxy: config.trustProxy,
   getAccount: (accountId) => getAccount(
     accounts,
     accountId,

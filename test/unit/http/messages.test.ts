@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ApplicationError } from '../../../src/application/errors.js';
-import { AUTHORIZED, GOOD_KEY, testApp } from '../../support/http.js';
+import { AUTHORIZED, GOOD_KEY, testApp, UNLIMITED } from '../../support/http.js';
 import { InMemorySubmissionUnitOfWork } from '../../support/in-memory-submission.js';
 
 const OTHER_KEY = `mgw_${'O'.repeat(43)}`;
@@ -20,11 +20,17 @@ function twoAccountApp(unitOfWork?: InMemorySubmissionUnitOfWork) {
   return testApp({
     authenticate: (key) => {
       if (key === GOOD_KEY) {
-        return Promise.resolve('acct_unit');
+        return Promise.resolve({
+          accountId: 'acct_unit',
+          rateLimit: UNLIMITED,
+        });
       }
 
       if (key === OTHER_KEY) {
-        return Promise.resolve('acct_other');
+        return Promise.resolve({
+          accountId: 'acct_other',
+          rateLimit: UNLIMITED,
+        });
       }
 
       return Promise.reject(new ApplicationError(

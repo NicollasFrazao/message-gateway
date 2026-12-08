@@ -7,6 +7,7 @@ import { installAuthentication, type RequestAuthenticator } from './auth.js';
 import type { Digest } from './etag.js';
 import { RouteRegistry } from './openapi.js';
 import { installProblemHandling } from './problem.js';
+import { installAccountRateLimit, installIpRateLimit, type RateLimitSettings } from './rate-limit.js';
 import { installRequestIdEcho, requestIdGenerator } from './request-id.js';
 import { registerAccountRoutes, type AccountLookup } from './routes/account.js';
 import { registerHealthRoutes, type Probe } from './routes/health.js';
@@ -18,8 +19,15 @@ import { installContentNegotiation, serializerCompiler, validatorCompiler } from
 
 /** What the HTTP app needs from the composition root. */
 export interface AppDependencies {
-  /** Turns the API key of a request into its account id. */
+  /** Turns the API key of a request into its account and rate limit. */
   authenticator: RequestAuthenticator;
+  /** The per-IP and per-account rate limits of the authenticated routes. */
+  rateLimits: RateLimitSettings;
+  /**
+   * Whether `request.ip` is read from `X-Forwarded-For` rather than the socket; `false` (the
+   * default) unless a proxy in front overwrites the header.
+   */
+  trustProxy?: boolean;
   /** Reads the authenticated account for `GET /v1/account`. */
   getAccount: AccountLookup;
   /** The opt-out use cases behind `/v1/opt-outs`. */
@@ -34,8 +42,14 @@ export interface AppDependencies {
   probes: Readonly<Record<string, Probe>>;
   /** Makes the id of a request that brings no valid `X-Request-Id`. */
   requestIds: IdGenerator;
-  /** Fastify's logger setting: `false` (the default) or the pino options, such as `{ level: 'info' }`. */
-  logger?: boolean | { level: string };
+  /**
+   * Fastify's logger setting: `false` (the default) or the pino options, such as `{ level: 'info' }`,
+   * with the stream the lines are written to (standard output when left out).
+   */
+  logger?: boolean | {
+    level: string;
+    stream?: { write: (line: string) => void };
+  };
   /** Registers more routes before the app starts; tests use it to mount routes of their own. */
   extraRoutes?: (
     app: FastifyInstance,
@@ -49,8 +63,9 @@ export interface AppDependencies {
  * @remarks
  * Everything the API conventions promise is set up here once, for every route: problem details for
  * every error, the request id, the snake_case wire format, strict zod validation, content negotiation,
- * Bearer authentication under `/v1/`, and the OpenAPI document at `/v1/openapi.json`. Fastify's own
- * schema compilers are replaced by the zod ones, so nothing is validated twice.
+ * Bearer authentication under `/v1/` behind a per-IP limit, the per-account limit and its headers,
+ * and the OpenAPI document at `/v1/openapi.json`. Fastify's own schema compilers are replaced by the
+ * zod ones, so nothing is validated twice.
  */
 export function buildApp(dependencies: AppDependencies): FastifyInstance {
   const routes = new RouteRegistry(dependencies.digest);
@@ -59,6 +74,7 @@ export function buildApp(dependencies: AppDependencies): FastifyInstance {
     logger: dependencies.logger ?? false,
     genReqId: requestIdGenerator(dependencies.requestIds),
     requestIdHeader: false,
+    trustProxy: dependencies.trustProxy ?? false,
   });
 
   app.setValidatorCompiler(validatorCompiler);
@@ -72,10 +88,25 @@ export function buildApp(dependencies: AppDependencies): FastifyInstance {
   installRequestIdEcho(app);
   installContentNegotiation(app);
 
+  const isPublic = (url: string): boolean => routes.isPublic(url);
+
+  // The IP limit is added first so it runs before the key lookup it protects.
+  installIpRateLimit(
+    app,
+    dependencies.rateLimits,
+    isPublic,
+  );
+
   installAuthentication(
     app,
     dependencies.authenticator,
-    (url) => routes.isPublic(url),
+    isPublic,
+  );
+
+  installAccountRateLimit(
+    app,
+    dependencies.rateLimits,
+    isPublic,
   );
 
   registerHealthRoutes(

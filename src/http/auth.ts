@@ -1,15 +1,16 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { AuthenticatedAccount } from '../application/authenticate.js';
 import { ApplicationError } from '../application/errors.js';
 import { API_PREFIX, BEARER_SCHEME, HttpHeader } from './http-constants.js';
 
 /** What the HTTP layer needs to authenticate a request: the account that owns an API key. */
 export interface RequestAuthenticator {
   /**
-   * The id of the account that owns `apiKey`.
+   * The account that owns `apiKey`, with the rate limit it submits under.
    *
    * @throws {@link ApplicationError} `unauthenticated` when the key is malformed, unknown or revoked.
    */
-  authenticate(apiKey: string): Promise<string>;
+  authenticate(apiKey: string): Promise<AuthenticatedAccount>;
 }
 
 /** `Bearer <token>`, the scheme in any case, as RFC 9110 allows. */
@@ -19,21 +20,41 @@ const BEARER_CREDENTIALS = new RegExp(
 );
 
 /** The account each authenticated request acts for. */
-const accountIds = new WeakMap<FastifyRequest, string>();
+const accounts = new WeakMap<FastifyRequest, AuthenticatedAccount>();
+
+/** The account the request was authenticated as, or `undefined` when it was not (yet). */
+export function authenticatedAccount(request: FastifyRequest): AuthenticatedAccount | undefined {
+  return accounts.get(request);
+}
 
 /**
- * The account the request was authenticated as.
+ * The id of the account the request was authenticated as.
  *
  * @throws {@link Error} when the route is not behind authentication, which is a bug in the route.
  */
 export function authenticatedAccountId(request: FastifyRequest): string {
-  const accountId = accountIds.get(request);
+  const account = accounts.get(request);
 
-  if (accountId === undefined) {
+  if (account === undefined) {
     throw new Error(`${request.routeOptions.url ?? request.url} is not behind authentication`);
   }
 
-  return accountId;
+  return account.accountId;
+}
+
+/**
+ * Whether a route, by its URL in Fastify's form, needs an API key: it is under `/v1/` and not public.
+ *
+ * @param routeUrl - The route's URL, or `undefined` for a request no route matches.
+ * @param isPublic - Whether a route under `/v1/` is reachable without a key.
+ */
+export function isAuthenticatedRoute(
+  routeUrl: string | undefined,
+  isPublic: (routeUrl: string) => boolean,
+): routeUrl is string {
+  return routeUrl !== undefined
+    && routeUrl.startsWith(API_PREFIX)
+    && !isPublic(routeUrl);
 }
 
 /**
@@ -45,7 +66,7 @@ export function authenticatedAccountId(request: FastifyRequest): string {
  * answer never tells a caller which keys exist. A path no route matches is left to the 404 handler.
  *
  * @param app - The app whose `/v1/` routes are guarded.
- * @param authenticator - Turns a key into its account id.
+ * @param authenticator - Turns a key into its account and rate limit.
  * @param isPublic - Whether a route, by its URL in Fastify's form, is reachable without a key.
  */
 export function installAuthentication(
@@ -56,13 +77,10 @@ export function installAuthentication(
   app.addHook(
     'onRequest',
     async (request) => {
-      const routeUrl = request.routeOptions.url;
-
-      if (
-        routeUrl === undefined
-        || !routeUrl.startsWith(API_PREFIX)
-        || isPublic(routeUrl)
-      ) {
+      if (!isAuthenticatedRoute(
+        request.routeOptions.url,
+        isPublic,
+      )) {
         return;
       }
 
@@ -76,7 +94,7 @@ export function installAuthentication(
         );
       }
 
-      accountIds.set(
+      accounts.set(
         request,
         await authenticator.authenticate(apiKey),
       );

@@ -33,6 +33,8 @@ export interface ApiKeyRecord {
 export interface ActiveApiKey {
   readonly id: string;
   readonly accountId: string;
+  /** The rate limit of the account the key belongs to, read in the same lookup. */
+  readonly rateLimit: RateLimit;
 }
 
 /** Where API keys are stored. */
@@ -44,7 +46,7 @@ export interface ApiKeyRepository {
    */
   create(key: ApiKeyRecord): Promise<void>;
 
-  /** The key with this hash when it exists and is not revoked, or `null`. */
+  /** The key with this hash, and its account's rate limit, when it exists and is not revoked, or `null`. */
   findActiveByHash(keyHash: Uint8Array): Promise<ActiveApiKey | null>;
 
   /** Revokes the key at `at`; revoking a revoked or unknown key changes nothing. */
@@ -481,4 +483,15 @@ export interface RateLimiter {
     cost: number,
     policy: RateLimit,
   ): Promise<RateLimitDecision>;
+}
+
+/**
+ * Counters an operator reads to see what the service did, such as how often a dependency failed.
+ *
+ * @remarks
+ * Fire and forget: counting never fails nor waits, so it is safe on the request path.
+ */
+export interface Metrics {
+  /** Adds one to the counter `name`, which starts at 0. */
+  increment(name: string): void;
 }

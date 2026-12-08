@@ -2,13 +2,14 @@ import { describe, expect, it } from 'vitest';
 import { Authenticator } from '../../../src/application/authenticate.js';
 import { createAccount } from '../../../src/application/create-account.js';
 import { ApplicationError } from '../../../src/application/errors.js';
+import { DEFAULT_RATE_LIMIT } from '../../../src/domain/account.js';
 import { getAccount } from '../../../src/application/get-account.js';
 import { FakeClock, predictableKeys, sequentialIds, UNKNOWN_API_KEY } from '../../support/fakes.js';
 import { InMemoryAccountRepository, InMemoryApiKeyRepository } from '../../support/in-memory-repositories.js';
 
 async function setup(cacheTtlMs = 30_000) {
   const accounts = new InMemoryAccountRepository();
-  const apiKeys = new InMemoryApiKeyRepository();
+  const apiKeys = new InMemoryApiKeyRepository(accounts);
   const clock = new FakeClock();
   const keys = predictableKeys();
 
@@ -46,7 +47,50 @@ describe('Authenticator', () => {
       created,
     } = await setup();
 
-    expect(await authenticator.authenticate(created.apiKey)).toBe(created.account.id);
+    expect(await authenticator.authenticate(created.apiKey)).toEqual({
+      accountId: created.account.id,
+      rateLimit: DEFAULT_RATE_LIMIT,
+    });
+  });
+
+  it('gives the rate limit of the account, from the cache too', async () => {
+    const {
+      accounts,
+      apiKeys,
+      authenticator,
+    } = await setup();
+
+    const created = await createAccount(
+      {
+        accounts,
+        apiKeys,
+        clock: new FakeClock(),
+        ids: sequentialIds('custom'),
+        keys: {
+          ...predictableKeys(),
+          randomSecret: () => 'C'.repeat(43),
+        },
+      },
+      {
+        name: 'Custom',
+        rateLimit: {
+          perSecond: 2,
+          burst: 5,
+        },
+      },
+    );
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      expect(await authenticator.authenticate(created.apiKey)).toEqual({
+        accountId: created.account.id,
+        rateLimit: {
+          perSecond: 2,
+          burst: 5,
+        },
+      });
+    }
+
+    expect(apiKeys.lookups).toBe(1);
   });
 
   it.each([
@@ -116,7 +160,7 @@ describe('Authenticator', () => {
 
     clock.advance(29_999);
 
-    expect(await authenticator.authenticate(created.apiKey)).toBe(created.account.id);
+    expect(await authenticator.authenticate(created.apiKey)).toMatchObject({ accountId: created.account.id });
 
     clock.advance(1);
 

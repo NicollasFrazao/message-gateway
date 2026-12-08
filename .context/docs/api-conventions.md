@@ -48,6 +48,33 @@ and every route inherits them by registering through the route registry (`RouteR
   reads or writes another account.
 - Keys, their storage and the cache in front of the lookup are described in [security.md](security.md).
 
+## Rate limits
+
+Every authenticated route (under `/v1/`, except the document) is limited twice, with token buckets
+shared by every replica ([ADR 0006](adr/0006-distributed-rate-limits-in-redis-failing-open.md)):
+
+- **Per client IP, before the key is looked up**: `IP_RATE_LIMIT_PER_SECOND` (default 20) and
+  `IP_RATE_LIMIT_BURST` (default 40), 1 token a request. Over it: **429** `rate_limited` with
+  `Retry-After`, and no `RateLimit` headers.
+- **Per account**: the account's `rate_limit_per_second` and `burst`. A request costs 1 token; a
+  batch costs one per message (1 to 1000; a body whose `messages` is not an array costs 1), so a batch
+  larger than the account's burst is never accepted. Over it: **429** `rate_limited` with
+  `Retry-After`, the seconds until a request of the same cost could pass.
+- Every response to an authenticated request, 2xx and 4xx alike, tells the account where it stands
+  ([draft-ietf-httpapi-ratelimit-headers](https://datatracker.ietf.org/doc/draft-ietf-httpapi-ratelimit-headers/)):
+
+  ```http
+  RateLimit-Policy: "default";q=20;w=1
+  RateLimit: "default";r=17;t=1
+  ```
+
+  `q` is the burst, `w` the window of the rate in seconds, `r` the requests left now and `t` the
+  seconds until the bucket is full again. A 401, a 406 and the public routes (`/health/*`,
+  `/v1/openapi.json`) carry neither.
+- **When the limiter is unavailable** (Redis down): by default the request passes, without the
+  `RateLimit` headers. With `RATE_LIMIT_FAIL_CLOSED=true` it is a **503**
+  `rate_limiter_unavailable` with `Retry-After: 1`.
+
 ## Wire format
 
 - Request and response bodies are JSON (`application/json`); errors are
@@ -276,7 +303,9 @@ not-found handler:
 | 415 | `unsupported_media_type` | the body is not `application/json` |
 | 422 | `validation_failed` or a domain code | the request does not match its schema, or breaks a domain rule (such as `invalid_idempotency_key`) |
 | 422 | `idempotency_key_reused` | an idempotency key used again for a different request |
+| 429 | `rate_limited` | the client IP or the account is over its rate limit (with `Retry-After`; see [Rate limits](#rate-limits)) |
 | 500 | `internal_error` | anything unexpected; the body says nothing about the cause, the log has it |
+| 503 | `rate_limiter_unavailable` | the rate limiter does not answer and `RATE_LIMIT_FAIL_CLOSED` is set (with `Retry-After: 1`) |
 
 - `code` is stable and meant for clients to branch on; `title` and `detail` are for people and may
   change. `type` is `urn:message-gateway:problem:<code>`.
@@ -301,8 +330,10 @@ Successes are 200, **201** when a request created the resource, **204** when the
 - Written from the route registry: each route's zod schemas become JSON Schema 2020-12 through
   `z.toJSONSchema`, with property names renamed to snake_case. The document adds the problem schema
   (`#/components/schemas/Problem`), the `apiKey` Bearer security scheme, and the problem responses
-  each operation may answer (406 and 500 everywhere, 401 behind authentication, 400/415/422 with a
-  body, plus the route's own). A 401 documents `WWW-Authenticate`, a 409 `Retry-After`.
+  each operation may answer (406 and 500 everywhere, 401, 429 and 503 behind authentication,
+  400/415/422 with a body, plus the route's own). A 401 documents `WWW-Authenticate`, a 409, a 429
+  and the 503 of an authenticated route `Retry-After`. The responses of an authenticated operation
+  document `RateLimit` and `RateLimit-Policy`, except its 401, 406 and 503.
 - Request headers are parameters `in: header`: those a route lists in `requestHeaders`
   (`Idempotency-Key`, required, 1 to 255 characters) and `If-None-Match` on conditional routes.
 - `npm run lint:openapi` dumps the document (`scripts/openapi-dump.ts`) and lints it with Redocly's

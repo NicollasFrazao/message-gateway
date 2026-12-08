@@ -6,7 +6,7 @@ import { InMemoryAccountRepository, InMemoryApiKeyRepository } from '../../suppo
 
 function setup() {
   const accounts = new InMemoryAccountRepository();
-  const apiKeys = new InMemoryApiKeyRepository();
+  const apiKeys = new InMemoryApiKeyRepository(accounts);
   const clock = new FakeClock();
 
   return {

@@ -52,13 +52,25 @@ const sameBytes = (
   index,
 ) => byte === right[index]);
 
-/** API keys in an array, refusing a duplicate hash as the unique constraint does; counts its lookups. */
+/**
+ * API keys in an array, refusing a duplicate hash as the unique constraint does; counts its lookups.
+ *
+ * @remarks
+ * A lookup reads the rate limit from `accounts`, as the table's join does.
+ */
 export class InMemoryApiKeyRepository implements ApiKeyRepository {
   /** Every stored key, in the order it was created. */
   readonly keys: StoredKey[] = [];
 
+  readonly #accounts: InMemoryAccountRepository;
+
   /** How many times {@link InMemoryApiKeyRepository.findActiveByHash} was called. */
   lookups = 0;
+
+  /** @param accounts - The accounts the keys belong to. */
+  constructor(accounts: InMemoryAccountRepository) {
+    this.#accounts = accounts;
+  }
 
   /** {@inheritDoc ApiKeyRepository.create} */
   create(key: ApiKeyRecord): Promise<void> {
@@ -89,11 +101,14 @@ export class InMemoryApiKeyRepository implements ApiKeyRepository {
       keyHash,
     ));
 
-    return Promise.resolve(found === undefined
+    const account = found === undefined ? undefined : this.#accounts.accounts.get(found.record.accountId);
+
+    return Promise.resolve(found === undefined || account === undefined
       ? null
       : {
           id: found.record.id,
           accountId: found.record.accountId,
+          rateLimit: account.rateLimit,
         });
   }
 

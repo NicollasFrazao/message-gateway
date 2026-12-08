@@ -57,7 +57,7 @@ Checked by `npm run check:architecture` (dependency-cruiser, `.dependency-cruise
 | `src/domain/` | The rules of delivery and the account, as pure code (below) |
 | `src/application/` | The ports and the account use cases (below) |
 | `src/worker/` | Nothing yet: the outbox drain lands in a later phase |
-| `src/infrastructure/` | The `pg` pool, the database probe, the migration runner, the PostgreSQL repositories, the Redis client and probe (`redis.ts`), the token bucket (`redis-rate-limiter.ts`), the `node:crypto` adapters (`crypto-key-generator.ts`) and the system clock |
+| `src/infrastructure/` | The `pg` pool, the database probe, the migration runner, the PostgreSQL repositories, the Redis client and probe (`redis.ts`), the token bucket (`redis-rate-limiter.ts`), the in-process counters (`in-process-metrics.ts`, exposed nowhere yet: TD-11), the `node:crypto` adapters (`crypto-key-generator.ts`) and the system clock |
 | `src/http/` | The Fastify app, the API conventions and the routes (below) |
 
 ### The domain
@@ -88,11 +88,11 @@ through ports.
 
 | Module | What it holds |
 | --- | --- |
-| `ports.ts` | `AccountRepository` (`create`, `findById`), `ApiKeyRepository` (`create`, `findActiveByHash`, `revoke`), `OptOutRepository` (with `findOptedOut`, many pairs in one read), `MessageRepository` (`insert`, `insertMany` for a batch, `findById` → the `StoredMessage` read model, `listEvents` by `seq`, `list` newest first → `MessageSummary`), `IdempotencyStore` (`tryLock`, `find`, `save` for a message key; `tryLockMany`, `findMany`, `saveMany` for keys in the `message` or `batch` namespace), `Outbox` (`add`, `addMany`; writer only), `MessageBatchRepository` (`insert`, `findById` → `StoredMessageBatch`), `SubmissionUnitOfWork` (`run(work)`, see [Transactions](#transactions)), `RateLimiter` (`consume(key, cost, policy)` → `RateLimitDecision`, see [Rate limits](#rate-limits)), `Clock`, `IdGenerator`, `KeyGenerator` (random secret, SHA-256) |
+| `ports.ts` | `AccountRepository` (`create`, `findById`), `ApiKeyRepository` (`create`, `findActiveByHash` → the key with its account's `rateLimit`, joined in one query, `revoke`), `OptOutRepository` (with `findOptedOut`, many pairs in one read), `MessageRepository` (`insert`, `insertMany` for a batch, `findById` → the `StoredMessage` read model, `listEvents` by `seq`, `list` newest first → `MessageSummary`), `IdempotencyStore` (`tryLock`, `find`, `save` for a message key; `tryLockMany`, `findMany`, `saveMany` for keys in the `message` or `batch` namespace), `Outbox` (`add`, `addMany`; writer only), `MessageBatchRepository` (`insert`, `findById` → `StoredMessageBatch`), `SubmissionUnitOfWork` (`run(work)`, see [Transactions](#transactions)), `RateLimiter` (`consume(key, cost, policy)` → `RateLimitDecision`, see [Rate limits](#rate-limits)), `Metrics` (`increment(name)`, fire and forget), `Clock`, `IdGenerator`, `KeyGenerator` (random secret, SHA-256) |
 | `errors.ts` | `ApplicationError` with a stable `code`: `unauthenticated`, `not_found`, `idempotency_key_in_flight` (`IdempotencyKeyInFlightError`), `idempotency_key_reused` (`IdempotencyKeyReusedError`); and `RateLimiterUnavailableError`, which is not one: no request is refused, the limit is unknown |
 | `api-key.ts` | The key format: `mgw_` and 32 random bytes in base64url; the 12-character display prefix |
 | `create-account.ts` | `createAccount`: the account, its first key, and the key in clear once |
-| `authenticate.ts` | `Authenticator`: key → account id, with the TTL cache (see [security.md](security.md)) |
+| `authenticate.ts` | `Authenticator`: key → `AuthenticatedAccount` (`{ accountId, rateLimit }`), with the TTL cache (see [security.md](security.md)) |
 | `get-account.ts` | `getAccount`: the account by id, or `not_found` |
 | `opt-outs.ts` | The opt-out use cases: create (idempotent), get, list, delete |
 | `messages.ts` | `submitMessage` (idempotent submission in one transaction, [ADR 0005](adr/0005-idempotency-stored-with-the-response.md)), `getMessage`, `listMessageEvents` and `listMessages` (each reads `limit + 1` rows), bound in `messageUseCases` |
@@ -104,14 +104,15 @@ The conventions every route inherits are in [api-conventions.md](api-conventions
 
 | Module | What it holds |
 | --- | --- |
-| `app.ts` | `buildApp({ authenticator, getAccount, optOuts, messages, batches, digest, probes, requestIds, logger?, extraRoutes? })` |
+| `app.ts` | `buildApp({ authenticator, rateLimits, trustProxy?, getAccount, optOuts, messages, batches, digest, probes, requestIds, logger?, extraRoutes? })` |
 | `http-constants.ts` | Status codes, header names and media types, by name |
 | `problem.ts` | The problem schema, `HttpProblem`, and the error and not-found handlers |
 | `request-id.ts` | `genReqId` from `X-Request-Id` or a new id, and the echo on every response |
 | `case.ts` | Deep snake_case ⇄ camelCase except inside free-form maps, and JSON Pointers |
 | `free-form.ts` | `freeFormMap` marks a zod schema whose keys are the client's data (metadata, push data); `freeFormMapsOf` finds them in a schema |
 | `validation.ts` | The zod validator and serializer compilers, the JSON-only body parser, the `Accept` check |
-| `auth.ts` | The Bearer `onRequest` hook on `/v1/` |
+| `auth.ts` | The Bearer `onRequest` hook on `/v1/`, and `authenticatedAccount` / `authenticatedAccountId` for the routes |
+| `rate-limit.ts` | The per-IP `onRequest` hook (added before authentication), the per-account `preValidation` hook and the `onSend` hook that writes `RateLimit` / `RateLimit-Policy` (see [Rate limits](#rate-limits)) |
 | `openapi.ts` | `RouteRegistry`: registers routes and writes the OpenAPI 3.1 document |
 | `etag.ts` | Weak `ETag`s and the `If-None-Match` 304 |
 | `pagination.ts` | `limit`, the opaque cursor, the page body and the `Link` header |
@@ -121,7 +122,9 @@ The conventions every route inherits are in [api-conventions.md](api-conventions
 
 - `src/api.ts` reads the configuration, opens the pool and the Redis client (`createRedis`), builds
   the repositories, the `PostgresSubmissionUnitOfWork`, the `Authenticator` (with
-  `API_KEY_CACHE_TTL_SECONDS`) and the `database` and `redis` probes, hands them to `buildApp`, and listens on `PORT`. The HTTP layer never imports the pool or `node:crypto`: it
+  `API_KEY_CACHE_TTL_SECONDS`), the rate limits (`RedisRateLimiter`, `InProcessMetrics`, the IP
+  policy and `RATE_LIMIT_FAIL_CLOSED`), `TRUST_PROXY` and the `database` and `redis` probes, hands
+  them to `buildApp`, and listens on `PORT`. The HTTP layer never imports the pool or `node:crypto`: it
   receives functions and objects that implement the application's ports.
 - `src/create-account.ts` is the entry point of `npm run account:create -- --name <name>`: it parses
   `--name` with `node:util` `parseArgs`, wires the PostgreSQL repositories and the crypto adapters
@@ -191,6 +194,27 @@ interface RateLimiter {
   injected `Clock`; both run `test/contract/rate-limiter.contract.ts`.
 - Why Redis, the script, the shared clock and failing open: [ADR 0006](adr/0006-distributed-rate-limits-in-redis-failing-open.md).
 
+Enforced by `src/http/rate-limit.ts` on every authenticated route (under `/v1/`, not public), with
+three hooks:
+
+| Hook | Bucket | Cost | Policy |
+| --- | --- | --- | --- |
+| `onRequest`, added **before** the authentication hook | `ip:<request.ip>` | 1 | `IP_RATE_LIMIT_PER_SECOND` / `IP_RATE_LIMIT_BURST` |
+| `preValidation` (body parsed, not yet validated) | `account:<account id>` | `body.messages.length` clamped to 1..`BATCH_MAX_ITEMS` when it is an array, 1 otherwise | the account's `rateLimit`, from the key lookup |
+| `onSend` | the account's, when `preValidation` never ran (a body that did not parse) | 1 | the account's |
+
+- A refusal is a 429 `rate_limited` with `Retry-After`. The `onSend` hook writes `RateLimit` and
+  `RateLimit-Policy` from the account's decision on every response that has one, errors included.
+- `request.ip` is the socket's address unless `TRUST_PROXY` is set, which hands Fastify's
+  `trustProxy` the value and reads `X-Forwarded-For`.
+- A `RateLimiterUnavailableError` is logged at `warn` and counted
+  (`metrics.increment('rate_limiter_unavailable')`) once per request, and no other bucket is asked
+  about that request. Then the request passes, without `RateLimit` headers, or, with
+  `RATE_LIMIT_FAIL_CLOSED=true`, it is a 503 `rate_limiter_unavailable` with `Retry-After: 1`. Any
+  other error of the limiter is a 500.
+- The account's rate limit travels with the key lookup (`findActiveByHash` joins `accounts`) and is
+  cached with it, so a changed limit applies once the cached entry expires.
+
 ## Configuration
 
 `src/config.ts` is the single place that reads `process.env`, through `loadConfig()`, with a zod
@@ -203,6 +227,10 @@ schema. Every invalid variable is reported at once and stops the process at star
 | `LOG_LEVEL` | `info` | `trace`, `debug`, `info`, `warn`, `error`, `fatal` or `silent` |
 | `API_KEY_CACHE_TTL_SECONDS` | `30` | integer ≥ 0; how long an API key lookup is reused, `0` turns the cache off |
 | `REDIS_URL` | `redis://localhost:6379` (docker compose) | a `redis://` or `rediss://` URL, read by the client as it is, or `unix:///absolute/path[?db=N]`, parsed into `{ path, db }` (`db` an integer ≥ 0, default 0) |
+| `RATE_LIMIT_FAIL_CLOSED` | `false` | a boolean (`true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off`); `true` answers 503 instead of letting a request through while the rate limiter is unavailable |
+| `IP_RATE_LIMIT_PER_SECOND` | `20` | integer ≥ 1; requests a second one client IP may make to the authenticated routes, sustained |
+| `IP_RATE_LIMIT_BURST` | `40` | integer ≥ 1 and at least `IP_RATE_LIMIT_PER_SECOND`; the most such requests at once |
+| `TRUST_PROXY` | `false` | a boolean, as above; `true` reads the client IP from `X-Forwarded-For` (Fastify's `trustProxy`), for a deployment behind a proxy that overwrites it |
 
 An empty variable counts as unset.
 

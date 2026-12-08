@@ -3,7 +3,14 @@ import type { FastifyInstance, FastifyRequest, FastifySchema } from 'fastify';
 import { z } from 'zod';
 import { camelToSnake } from './case.js';
 import { conditionalResponses, type Digest } from './etag.js';
-import { API_PREFIX, BEARER_SCHEME, HttpStatus, IN_FLIGHT_RETRY_AFTER_SECONDS, MediaType } from './http-constants.js';
+import {
+  API_PREFIX,
+  BEARER_SCHEME,
+  HttpStatus,
+  IN_FLIGHT_RETRY_AFTER_SECONDS,
+  MediaType,
+  RATE_LIMITER_UNAVAILABLE_RETRY_AFTER_SECONDS,
+} from './http-constants.js';
 import { problemSchema } from './problem.js';
 
 /** The methods a route may answer. */
@@ -51,6 +58,28 @@ const PROBLEMS_OF_A_BODY: readonly number[] = [
   HttpStatus.unprocessableContent,
 ];
 
+/** What an authenticated operation may answer on top: over a rate limit, or the limiter down while failing closed. */
+const PROBLEMS_OF_AN_AUTHENTICATED_ROUTE: readonly number[] = [
+  HttpStatus.tooManyRequests,
+  HttpStatus.serviceUnavailable,
+];
+
+/**
+ * The statuses of an authenticated operation that never carry the `RateLimit` headers: those answered
+ * before the account is known, and the 503 of a limiter that did not answer.
+ */
+const STATUSES_WITHOUT_RATE_LIMIT_HEADERS: ReadonlySet<number> = new Set([
+  HttpStatus.unauthorized,
+  HttpStatus.notAcceptable,
+  HttpStatus.serviceUnavailable,
+]);
+
+/** The headers that tell an account where its rate limit stands, on every response to an authenticated request. */
+const RATE_LIMIT_HEADERS: Readonly<Record<string, string>> = {
+  'RateLimit-Policy': 'The account\'s policy: `"default";q=<burst>;w=1`, its burst of requests a second. Absent while the rate limiter is unavailable.',
+  RateLimit: 'Where the account stands: `"default";r=<remaining>;t=<seconds until the bucket is full>`. Absent while the rate limiter is unavailable.',
+};
+
 /** A request header a route reads, as the OpenAPI document lists it. */
 interface RequestHeader {
   description: string;
@@ -64,6 +93,12 @@ interface RequestHeader {
 const PROBLEM_HEADERS: Readonly<Partial<Record<number, Readonly<Record<string, string>>>>> = {
   [HttpStatus.unauthorized]: { 'WWW-Authenticate': `Always \`${BEARER_SCHEME}\`.` },
   [HttpStatus.conflict]: { 'Retry-After': `Seconds to wait before retrying; always \`${IN_FLIGHT_RETRY_AFTER_SECONDS}\`.` },
+  [HttpStatus.tooManyRequests]: { 'Retry-After': 'Seconds to wait until a request of the same cost could pass, from the address\'s or the account\'s bucket.' },
+};
+
+/** The headers of the problem statuses particular to an authenticated route, each with its description. */
+const AUTHENTICATED_PROBLEM_HEADERS: Readonly<Partial<Record<number, Readonly<Record<string, string>>>>> = {
+  [HttpStatus.serviceUnavailable]: { 'Retry-After': `Seconds to wait before retrying; always \`${RATE_LIMITER_UNAVAILABLE_RETRY_AFTER_SECONDS}\`.` },
 };
 
 /** What the OpenAPI document says about a route. */
@@ -277,15 +312,51 @@ function headersObject(headers: Readonly<Record<string, string>>): JsonObject {
   ]));
 }
 
-/** The response of a problem status, pointing at the shared problem schema. */
-function problemResponse(status: number): JsonObject {
-  const headers = PROBLEM_HEADERS[status];
+/**
+ * The response of a problem status, pointing at the shared problem schema.
+ *
+ * @param status - The problem status.
+ * @param isAuthenticated - Whether the operation needs an API key, so its problems may carry the rate limit headers.
+ */
+function problemResponse(
+  status: number,
+  isAuthenticated: boolean,
+): JsonObject {
+  const headers = {
+    ...PROBLEM_HEADERS[status],
+    ...(isAuthenticated ? AUTHENTICATED_PROBLEM_HEADERS[status] : {}),
+    ...(isAuthenticated && !STATUSES_WITHOUT_RATE_LIMIT_HEADERS.has(status) ? RATE_LIMIT_HEADERS : {}),
+  };
 
   return {
     description: STATUS_CODES[status] ?? 'Error',
-    ...(headers === undefined ? {} : { headers: headersObject(headers) }),
+    ...(Object.keys(headers).length === 0 ? {} : { headers: headersObject(headers) }),
     content: { [MediaType.problem]: { schema: { $ref: PROBLEM_REFERENCE } } },
   };
+}
+
+/** The problem statuses an operation may answer, in ascending order. */
+function problemStatuses(
+  route: RouteDocumentation,
+  isAuthenticated: boolean,
+): number[] {
+  const problems = new Set([
+    ...PROBLEMS_OF_EVERY_ROUTE,
+    ...(isAuthenticated
+      ? [
+          HttpStatus.unauthorized,
+          ...PROBLEMS_OF_AN_AUTHENTICATED_ROUTE,
+        ]
+      : []),
+    ...(route.body === undefined ? [] : PROBLEMS_OF_A_BODY),
+    ...(route.query === undefined ? [] : [HttpStatus.unprocessableContent]),
+    ...route.problems ?? [],
+  ]);
+
+  return [...problems].sort((
+    left,
+    right,
+  ) => left - right);
 }
 
 /** The header parameters of a route: those it lists, and `If-None-Match` when it is conditional. */
@@ -455,19 +526,17 @@ export class RouteRegistry {
   #operation(route: RouteDocumentation): JsonObject {
     const isAuthenticated = route.url.startsWith(API_PREFIX) && route.isPublic !== true;
 
-    const problems = new Set([
-      ...PROBLEMS_OF_EVERY_ROUTE,
-      ...(isAuthenticated ? [HttpStatus.unauthorized] : []),
-      ...(route.body === undefined ? [] : PROBLEMS_OF_A_BODY),
-      ...(route.query === undefined ? [] : [HttpStatus.unprocessableContent]),
-      ...route.problems ?? [],
-    ]);
+    const problems = problemStatuses(
+      route,
+      isAuthenticated,
+    );
 
     const responses: Record<string, JsonObject> = {};
 
     const headers = headersObject({
       ...route.headers,
       ...(route.isConditional === true ? { ETag: 'The weak entity tag of the body, to send back as `If-None-Match`.' } : {}),
+      ...(isAuthenticated ? RATE_LIMIT_HEADERS : {}),
     });
 
     const { result } = route;
@@ -497,15 +566,18 @@ export class RouteRegistry {
     if (route.isConditional === true) {
       responses[String(HttpStatus.notModified)] = {
         description: 'The representation the `If-None-Match` names is still current; no body.',
-        headers: { ETag: headers.ETag },
+        headers: {
+          ETag: headers.ETag,
+          ...(isAuthenticated ? headersObject(RATE_LIMIT_HEADERS) : {}),
+        },
       };
     }
 
-    for (const status of [...problems].sort((
-      left,
-      right,
-    ) => left - right)) {
-      responses[String(status)] = problemResponse(status);
+    for (const status of problems) {
+      responses[String(status)] = problemResponse(
+        status,
+        isAuthenticated,
+      );
     }
 
     return {
