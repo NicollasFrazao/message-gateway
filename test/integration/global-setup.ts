@@ -1,12 +1,22 @@
 import pg from 'pg';
 import type { TestProject } from 'vitest/node';
+import { loadConfig } from '../../src/config.js';
 import { createPool } from '../../src/infrastructure/database.js';
 import { migrate } from '../../src/infrastructure/migrate.js';
+import { createRedis } from '../../src/infrastructure/redis.js';
+
+/**
+ * The Redis database index the suite owns: it is flushed at every run, so it must hold nothing else.
+ * Development data lives in database 0.
+ */
+const TEST_REDIS_DATABASE = 15;
 
 declare module 'vitest' {
   /** Values the global setup hands to every test file through `inject`. */
   export interface ProvidedContext {
     databaseUrl: string;
+    /** `REDIS_URL` with the dedicated test database selected, in the same form. */
+    redisUrl: string;
   }
 }
 
@@ -51,4 +61,37 @@ export default async function setup(project: TestProject): Promise<void> {
     'databaseUrl',
     testUrl.toString(),
   );
+
+  project.provide(
+    'redisUrl',
+    await prepareRedis(),
+  );
+}
+
+/**
+ * Selects the dedicated test database on the Redis in REDIS_URL and empties it, so every run starts
+ * with no bucket, and gives its URL.
+ */
+async function prepareRedis(): Promise<string> {
+  const url = new URL(process.env.REDIS_URL ?? 'redis://localhost:6379');
+
+  if (url.protocol === 'unix:') {
+    url.searchParams.set(
+      'db',
+      String(TEST_REDIS_DATABASE),
+    );
+  } else {
+    url.pathname = `/${TEST_REDIS_DATABASE}`;
+  }
+
+  const redisUrl = url.toString();
+  const redis = createRedis(loadConfig({ REDIS_URL: redisUrl }).redis);
+
+  try {
+    await redis.flushdb();
+  } finally {
+    await redis.quit();
+  }
+
+  return redisUrl;
 }

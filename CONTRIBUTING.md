@@ -10,7 +10,7 @@ This page is the short version.
 
 ```bash
 npm ci                         # installs dependencies and the git hooks
-docker compose up -d --wait    # PostgreSQL 16 for the integration tests
+docker compose up -d --wait    # PostgreSQL 16 and Redis 7 for the integration tests
 ```
 
 ## Branches

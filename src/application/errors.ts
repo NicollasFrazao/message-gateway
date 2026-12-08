@@ -44,3 +44,22 @@ export class IdempotencyKeyReusedError extends ApplicationError {
     );
   }
 }
+
+/**
+ * The store behind the rate limits did not answer, so no decision was made.
+ *
+ * @remarks
+ * Not an {@link ApplicationError}: the request is not refused. The caller decides what an unknown
+ * limit means (ADR 0006: the API lets the request through and logs it). The store's own error is the
+ * `cause`.
+ */
+export class RateLimiterUnavailableError extends Error {
+  constructor(cause: unknown) {
+    super(
+      'the rate limiter is unavailable',
+      { cause },
+    );
+
+    this.name = new.target.name;
+  }
+}

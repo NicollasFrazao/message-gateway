@@ -16,7 +16,7 @@ scaffoldVersion: "2.0.0"
 | --- | --- | --- |
 | `lint` | `eslint . --max-warnings 0` | type-aware errors, sonarjs bugs and smells, unused code, complexity, missing TSDoc, layout |
 | `typecheck` | `tsc --noEmit` | type errors, strict mode, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes` |
-| `check:architecture` | `depcruise src test` | layer violations, cycles, orphans, unresolvable imports |
+| `check:architecture` | `depcruise src test` | layer violations (including `ioredis` outside `src/infrastructure/`), cycles, orphans, unresolvable imports |
 | `check:unused` | `knip` | unused files, exports, types and dependencies |
 | `lint:openapi` | `tsx scripts/openapi-dump.ts tmp/openapi.json`, then `redocly lint` (recommended rules, `redocly.yaml`, telemetry off) | an OpenAPI document that is not valid 3.1, or breaks Redocly's recommended rules |
 | `test` / `test:coverage` | Vitest, all projects (with the 80% gate) | behaviour |
@@ -55,7 +55,8 @@ scaffoldVersion: "2.0.0"
 ## CI (`.github/workflows/ci.yml`)
 
 One job per check: `lint`, `typecheck`, `architecture`, `unused`, `test` (with coverage, against a
-`postgres:16-alpine` service), `audit` (`npm audit --omit=dev --audit-level=high`), `context`, and
+`postgres:16-alpine` service and a `redis:7-alpine` service with
+`REDIS_URL: redis://localhost:6379`), `audit` (`npm audit --omit=dev --audit-level=high`), `context`, and
 `commitlint` (pull requests only, every commit of the PR). `lint:openapi` runs in `npm run gate` but
 has no CI job yet ([tech-debt.md](tech-debt.md), TD-08). CodeQL runs in its own workflow
 (`codeql.yml`), the board sync and the delivery agent in `pipeline.yml`, and Dependabot opens weekly

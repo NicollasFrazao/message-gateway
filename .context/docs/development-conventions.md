@@ -17,7 +17,7 @@ anything prompting it, written as commands.
 ## Quality gate
 
 **Before every commit, run the gate** (the integration tests need `docker compose up -d --wait`
-first, or any PostgreSQL 16 reachable through `DATABASE_URL`):
+first, or any PostgreSQL 16 reachable through `DATABASE_URL` and Redis 7 through `REDIS_URL`):
 
 ```bash
 npm run gate

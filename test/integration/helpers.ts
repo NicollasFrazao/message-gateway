@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto';
+import type { Redis } from 'ioredis';
 import type pg from 'pg';
 import { inject } from 'vitest';
+import { loadConfig } from '../../src/config.js';
 import { createPool } from '../../src/infrastructure/database.js';
+import { createRedis } from '../../src/infrastructure/redis.js';
 
 /** A pool on the test database the global setup prepared. */
 export function testPool(): pg.Pool {
@@ -9,6 +12,11 @@ export function testPool(): pg.Pool {
     inject('databaseUrl'),
     5,
   );
+}
+
+/** A new client on the Redis test database the global setup emptied; the caller quits it. */
+export function testRedis(): Redis {
+  return createRedis(loadConfig({ REDIS_URL: inject('redisUrl') }).redis);
 }
 
 /** The test database's URL with another database name on the same server. */

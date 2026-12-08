@@ -16,7 +16,7 @@ Vitest 5, three projects in `vitest.config.ts`:
 | --- | --- | --- | --- |
 | `unit` | `test/unit/**/*.test.ts` | nothing | configuration parsing, every domain rule (`test/unit/domain/`), the use cases on in-memory adapters (`test/unit/application/`), the HTTP conventions and routes over fakes (`test/unit/http/`), and the repository contracts in memory |
 | `tooling` | `eslint-rules/*.test.mjs`, `scripts/*.test.mjs` | nothing | the local ESLint rules (RuleTester) and the context-surface script |
-| `integration` | `test/integration/**/*.test.ts` | PostgreSQL | the migration runner, the schema constraints, the repository contracts in PostgreSQL, and the HTTP routes wired as `src/api.ts` wires them |
+| `integration` | `test/integration/**/*.test.ts` | PostgreSQL, Redis | the migration runner, the schema constraints, the repository contracts in PostgreSQL, the rate limiter contract in Redis, and the HTTP routes wired as `src/api.ts` wires them |
 
 `npm test` runs all three; `npm run test:coverage` adds the V8 coverage gate: **80% on lines,
 branches, functions and statements** over `src/`. The entry points `src/api.ts`, `src/worker.ts`
@@ -31,7 +31,8 @@ start the process.
   `InMemoryIdempotencyStore`, `InMemoryOutbox` and `InMemorySubmissionUnitOfWork`, which stages a
   run's writes, applies them on success and holds idempotency locks per run, so a test can keep a key
   in flight in one run while it submits in another (`in-memory-submission.ts`); `newMessage` and
-  `preparedResponse` (`messages.ts`); and `testApp({ unitOfWork? })` (`http.ts`), the app over fakes,
+  `preparedResponse` (`messages.ts`); `InMemoryRateLimiter` (`in-memory-rate-limiter.ts`), the token
+  bucket of the Redis script over an injected `Clock`; and `testApp({ unitOfWork? })` (`http.ts`), the app over fakes,
   with the opt-out and message routes over the in-memory adapters and test-only routes that exercise
   a strict body, a domain error, an unexpected error and a leaking response.
 - `test/contract/` — one list of cases per repository port (`account-repository.contract.ts`,
@@ -40,7 +41,11 @@ start the process.
   each filter and the cursor), `idempotency-store.contract.ts` (with the `...Many` methods and namespaces), `outbox.contract.ts`,
   `message-batch-repository.contract.ts`,
   `submission-unit-of-work.contract.ts`: commit, rollback, the scope seeing its own writes, and a key
-  held until the transaction ends). `test/unit/repositories.in-memory.test.ts` and
+  held until the transaction ends), and one for the `RateLimiter` port (`rate-limiter.contract.ts`:
+  the burst, the refill capped at the burst, a cost above 1 taken whole and nothing taken by a refused
+  consume, one bucket per key). Its fixture's `advance(ms)` moves the fake clock in memory and sleeps
+  on Redis, whose `TIME` is the clock; the rate limiter runs in memory in the unit runner and on Redis
+  in `test/integration/redis-rate-limiter.test.ts`. `test/unit/repositories.in-memory.test.ts` and
   `test/integration/repositories.postgres.test.ts` run every case with `it.each`, so the in-memory
   fakes the unit tests trust behave like PostgreSQL.
 - `test/integration/http/setup.ts` — `integrationApp(pool, { cacheTtlMs?, clock? })` builds the app
@@ -54,6 +59,13 @@ start the process.
   in `DATABASE_URL`, and migrates it from `migrations/`. Every run starts from an empty schema, a
   broken migration fails the run at setup, and development data is never touched. CI uses a
   `services: postgres` container.
+- The same setup reads `REDIS_URL` (default `redis://localhost:6379`), selects a **dedicated database
+  index, 15**, runs `FLUSHDB` on it, and provides its URL as `redisUrl` (same form, `/15` or
+  `?db=15`). Every run starts with no bucket, and database 0, where development buckets live, is
+  never touched; a Redis shared with something else must leave database 15 to the tests.
+  `testRedis()` (`helpers.ts`) opens a client on it; each test uses fresh keys.
+- `integrationApp` pings a new `testRedis()` client in its readiness probe and quits it with the app,
+  unless the test passes its own `redis` (the health test passes one on a dead socket).
 - Files run **one after another** (`fileParallelism: false`): they share one database.
 - `testPool()` opens a pool on the test database; `withScratchDatabase(admin, work)` gives a test a
   brand-new empty database and drops it afterwards, for tests that need a schema of their own (the
@@ -87,7 +99,8 @@ cannot drift from the API.
 | `create-account.test.ts` | the stored `key_hash` is the SHA-256 of the key, and the key is nowhere in the table |
 | `http/auth.test.ts` | a created key authenticates; missing, malformed and unknown keys get 401 + `WWW-Authenticate: Bearer`; a revoked key works until the 1 s TTL, then 401 |
 | `http/account.test.ts` | `GET /v1/account` in snake_case; two keys see two accounts; a query parameter cannot name another account |
-| `http/health.test.ts` | `/health/ready` 200 with the test database, 503 with a database that does not exist; `/health/live` 200 either way |
+| `redis-rate-limiter.test.ts` | the rate limiter contract on Redis; two limiters on two clients share one bucket; the key is prefixed and expires once the bucket would be full; after `SCRIPT FLUSH`, `consume` still works through one `EVAL`; a client on a dead socket path, and a script error, reject with `RateLimiterUnavailableError` |
+| `http/health.test.ts` | `/health/ready` 200 with `database` and `redis` up, 503 with a database that does not exist, 503 with `redis: down` on a dead socket; `/health/live` 200 either way |
 | `http/openapi.test.ts` | the document is served without a key, and its schemas compile as JSON Schema 2020-12 |
 | `http/opt-outs.test.ts` | the opt-out routes: idempotent creation, 404 across accounts, pagination, ETags |
 | `http/messages.test.ts` | 20 concurrent submissions with one key give one message and one outbox row, each answer a 201 with the same bytes or a 409 with `Retry-After`; a replay after the commit is byte for byte with the same `Location`; another body is 422 `idempotency_key_reused`; no key 400, a key over 255 characters 422; an unknown property 422 with its pointer; an opted-out recipient 201 `rejected` without an outbox row; a schedule sets `available_at`; metadata and push data keys unchanged; 304; 404 across accounts |
