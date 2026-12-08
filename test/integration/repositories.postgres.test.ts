@@ -4,6 +4,7 @@ import { PostgresAccountRepository } from '../../src/infrastructure/postgres-acc
 import type { OutboxEntry } from '../../src/application/ports.js';
 import { PostgresApiKeyRepository } from '../../src/infrastructure/postgres-api-key-repository.js';
 import { PostgresIdempotencyStore } from '../../src/infrastructure/postgres-idempotency-store.js';
+import { PostgresMessageBatchRepository } from '../../src/infrastructure/postgres-message-batch-repository.js';
 import { PostgresMessageRepository } from '../../src/infrastructure/postgres-message-repository.js';
 import { PostgresOptOutRepository } from '../../src/infrastructure/postgres-opt-out-repository.js';
 import { PostgresOutbox } from '../../src/infrastructure/postgres-outbox.js';
@@ -11,6 +12,7 @@ import { PostgresSubmissionUnitOfWork } from '../../src/infrastructure/postgres-
 import { accountRepositoryContract } from '../contract/account-repository.contract.js';
 import { apiKeyRepositoryContract } from '../contract/api-key-repository.contract.js';
 import { idempotencyStoreContract } from '../contract/idempotency-store.contract.js';
+import { messageBatchRepositoryContract } from '../contract/message-batch-repository.contract.js';
 import { messageRepositoryContract } from '../contract/message-repository.contract.js';
 import { optOutRepositoryContract } from '../contract/opt-out-repository.contract.js';
 import { outboxContract } from '../contract/outbox.contract.js';
@@ -83,6 +85,15 @@ describe('MessageRepository in PostgreSQL', () => {
   it.each(messageRepositoryContract)('$name', async ({ check }) => {
     await check({
       messages: new PostgresMessageRepository(pool),
+      existingAccount,
+    });
+  });
+});
+
+describe('MessageBatchRepository in PostgreSQL', () => {
+  it.each(messageBatchRepositoryContract)('$name', async ({ check }) => {
+    await check({
+      batches: new PostgresMessageBatchRepository(pool),
       existingAccount,
     });
   });

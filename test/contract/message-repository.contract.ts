@@ -11,6 +11,14 @@ export interface MessageRepositoryFixture {
   existingAccount: () => Promise<string>;
 }
 
+/** Compares two texts, for a sort. */
+function byText(
+  left: string,
+  right: string,
+): number {
+  return left.localeCompare(right);
+}
+
 /** The ids `list` answers for `query`, in its order. */
 async function listedIds(
   messages: MessageRepository,
@@ -503,6 +511,62 @@ export const messageRepositoryContract: readonly ContractCase<MessageRepositoryF
           status: 'queued',
         },
       )).toEqual([oldest]);
+    },
+  },
+  {
+    name: 'stores the messages of a batch with their events in one call, and lists them by batch',
+    check: async ({
+      messages,
+      existingAccount,
+    }) => {
+      const accountId = await existingAccount();
+      const batchId = `batch-${randomUUID()}`;
+
+      const batch = [
+        newMessage(accountId),
+        newMessage(
+          accountId,
+          { status: 'rejected' },
+        ),
+      ];
+
+      await messages.insertMany(
+        [],
+        batchId,
+      );
+
+      await messages.insertMany(
+        batch,
+        batchId,
+      );
+
+      const [first] = batch;
+
+      expect(await messages.findById(
+        accountId,
+        first?.id ?? '',
+      )).toMatchObject({
+        batchId,
+        status: 'queued',
+        events: first?.events,
+      });
+
+      expect((await listedIds(
+        messages,
+        {
+          accountId,
+          batchId,
+          limit: 10,
+        },
+      )).toSorted(byText)).toEqual(batch.map((message) => message.id).toSorted(byText));
+
+      await expect(messages.insertMany(
+        [newMessage(
+          accountId,
+          { id: first?.id ?? '' },
+        )],
+        null,
+      )).rejects.toThrow();
     },
   },
 ];

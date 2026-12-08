@@ -1,4 +1,4 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { MessageSubmission, MessageUseCases } from '../../application/messages.js';
 import type { MessageSummary, PreparedResponse, StoredMessage } from '../../application/ports.js';
@@ -8,7 +8,7 @@ import { IDEMPOTENCY_KEY_MAX_LENGTH } from '../../domain/idempotency-key.js';
 import { authenticatedAccountId } from '../auth.js';
 import { freeFormMap } from '../free-form.js';
 import { HttpHeader, HttpStatus, MediaType } from '../http-constants.js';
-import type { RouteRegistry } from '../openapi.js';
+import type { RouteDocumentation, RouteRegistry } from '../openapi.js';
 import { encodeCursor, encodeEventCursor, eventPaginationQuery, nextPageLink, pageSchema, paginationQuery } from '../pagination.js';
 import { HttpProblem } from '../problem.js';
 import { serializerFor } from '../validation.js';
@@ -58,32 +58,51 @@ const envelope = {
   scheduledAt: z.iso.datetime({ offset: true }).optional().describe('When to send the message; as soon as possible when left out.'),
 };
 
+const emailSubmissionSchema = z.strictObject({
+  channel: z.literal('email'),
+  ...envelope,
+  content: z.strictObject({
+    subject: z.string(),
+    text: z.string().describe('The plain-text body.'),
+    html: z.string().optional().describe('An HTML body, sent next to the text one.'),
+  }),
+});
+
+const smsSubmissionSchema = z.strictObject({
+  channel: z.literal('sms'),
+  ...envelope,
+  content: z.strictObject({ text: z.string().describe('Up to 1600 characters; sent in as many segments as it needs.') }),
+});
+
+const pushSubmissionSchema = z.strictObject({
+  channel: z.literal('push'),
+  ...envelope,
+  content: z.strictObject({
+    title: z.string(),
+    body: z.string(),
+    data: stringMap(PUSH_DATA_DESCRIPTION).optional(),
+  }),
+});
+
 const submitBodySchema = z.discriminatedUnion(
   'channel',
   [
-    z.strictObject({
-      channel: z.literal('email'),
-      ...envelope,
-      content: z.strictObject({
-        subject: z.string(),
-        text: z.string().describe('The plain-text body.'),
-        html: z.string().optional().describe('An HTML body, sent next to the text one.'),
-      }),
-    }),
-    z.strictObject({
-      channel: z.literal('sms'),
-      ...envelope,
-      content: z.strictObject({ text: z.string().describe('Up to 1600 characters; sent in as many segments as it needs.') }),
-    }),
-    z.strictObject({
-      channel: z.literal('push'),
-      ...envelope,
-      content: z.strictObject({
-        title: z.string(),
-        body: z.string(),
-        data: stringMap(PUSH_DATA_DESCRIPTION).optional(),
-      }),
-    }),
+    emailSubmissionSchema,
+    smsSubmissionSchema,
+    pushSubmissionSchema,
+  ],
+);
+
+/** The key a batch item may carry, checked by the use case so a bad one fails only its item. */
+const itemKey = { idempotencyKey: z.string().optional().describe(`The item's own idempotency key, 1 to ${IDEMPOTENCY_KEY_MAX_LENGTH} characters, shared with single submissions: the same key and message replay the message, another message makes the item invalid.`) };
+
+/** One message of a batch: a submission, as `POST /v1/messages` takes it, and its own optional key. */
+export const batchItemSchema = z.discriminatedUnion(
+  'channel',
+  [
+    emailSubmissionSchema.extend(itemKey),
+    smsSubmissionSchema.extend(itemKey),
+    pushSubmissionSchema.extend(itemKey),
   ],
 );
 
@@ -314,8 +333,8 @@ function registerEventsRoute(
   );
 }
 
-/** A validated body as the use case takes it: dates parsed, absent fields left out. */
-function toSubmission(body: z.output<typeof submitBodySchema>): MessageSubmission {
+/** A validated body, or batch item, as the use case takes it: dates parsed, absent fields left out. */
+export function toSubmission(body: z.output<typeof submitBodySchema>): MessageSubmission {
   const common = {
     recipient: body.recipient,
     ...(body.metadata === undefined ? {} : { metadata: body.metadata }),
@@ -352,14 +371,57 @@ function toSubmission(body: z.output<typeof submitBodySchema>): MessageSubmissio
   }
 }
 
+const serializeMessage = serializerFor(messageSchema);
+
+/** The response a submission of `message` gets: 201, its `Location`, and its body as the serializer writes it. */
+export function messageResponse(message: StoredMessage): PreparedResponse {
+  return {
+    status: HttpStatus.created,
+    headers: { [HttpHeader.location]: `${COLLECTION_URL}/${encodeURIComponent(message.id)}` },
+    body: serializeMessage(toBody(message)),
+  };
+}
+
+/** How the document describes the `Idempotency-Key` header of a submission. */
+export function idempotencyKeyHeader(description: string): NonNullable<RouteDocumentation['requestHeaders']> {
+  return {
+    [IDEMPOTENCY_KEY_HEADER]: {
+      description: `${description} 1 to ${IDEMPOTENCY_KEY_MAX_LENGTH} characters; the same key and body get the first response again, and another body gets a 422.`,
+      required: true,
+      schema: {
+        type: 'string',
+        minLength: 1,
+        maxLength: IDEMPOTENCY_KEY_MAX_LENGTH,
+      },
+    },
+  };
+}
+
+/**
+ * The `Idempotency-Key` of a submission request.
+ *
+ * @throws {@link HttpProblem} 400 `idempotency_key_missing` when the request has none.
+ */
+export function requireIdempotencyKey(request: FastifyRequest): string {
+  const idempotencyKey = request.headers[HttpHeader.idempotencyKey];
+
+  if (typeof idempotencyKey !== 'string') {
+    throw new HttpProblem({
+      status: HttpStatus.badRequest,
+      code: 'idempotency_key_missing',
+      detail: `a submission needs an ${IDEMPOTENCY_KEY_HEADER} header`,
+    });
+  }
+
+  return idempotencyKey;
+}
+
 /** Registers `POST /v1/messages`, which sends a prepared body so a replay is the same bytes. */
 function registerSubmitRoute(
   app: FastifyInstance,
   routes: RouteRegistry,
   operations: MessageUseCases,
 ): void {
-  const serialize = serializerFor(messageSchema);
-
   routes.describe({
     method: 'POST',
     url: COLLECTION_URL,
@@ -370,17 +432,7 @@ function registerSubmitRoute(
     result: messageSchema,
     statuses: { [HttpStatus.created]: 'The message, `queued` or `rejected`; a retry with the same key and body gets the same response, byte for byte.' },
     headers: { Location: 'The URL of the message.' },
-    requestHeaders: {
-      [IDEMPOTENCY_KEY_HEADER]: {
-        description: `A key of the client's choosing, 1 to ${IDEMPOTENCY_KEY_MAX_LENGTH} characters, that makes a retry safe: the same key and body get the first response again, and another body gets a 422.`,
-        required: true,
-        schema: {
-          type: 'string',
-          minLength: 1,
-          maxLength: IDEMPOTENCY_KEY_MAX_LENGTH,
-        },
-      },
-    },
+    requestHeaders: idempotencyKeyHeader('A key of the client\'s choosing that makes a retry safe, shared with the keys of batch items:'),
     problems: [HttpStatus.conflict],
   });
 
@@ -392,25 +444,11 @@ function registerSubmitRoute(
       request,
       reply,
     ) => {
-      const idempotencyKey = request.headers[HttpHeader.idempotencyKey];
-
-      if (typeof idempotencyKey !== 'string') {
-        throw new HttpProblem({
-          status: HttpStatus.badRequest,
-          code: 'idempotency_key_missing',
-          detail: `a submission needs an ${IDEMPOTENCY_KEY_HEADER} header`,
-        });
-      }
-
       const { response } = await operations.submit({
         accountId: authenticatedAccountId(request),
-        idempotencyKey,
+        idempotencyKey: requireIdempotencyKey(request),
         submission: toSubmission(request.body as z.output<typeof submitBodySchema>),
-        respond: (message): PreparedResponse => ({
-          status: HttpStatus.created,
-          headers: { [HttpHeader.location]: `${COLLECTION_URL}/${encodeURIComponent(message.id)}` },
-          body: serialize(toBody(message)),
-        }),
+        respond: messageResponse,
       });
 
       return reply.code(response.status).headers(response.headers).type(MediaType.json).send(response.body);

@@ -72,7 +72,8 @@ parameter), no package. Every refusal is a `DomainError` subclass with a stable 
 | `routing.ts` | `RoutePlan` per channel and `nextProvider`, which skips open breakers and the provider just tried |
 | `circuit-breaker.ts` | `CircuitBreaker`, an immutable value: closed, open, half-open |
 | `retry-policy.ts` | Result classification, exponential backoff with full jitter, attempts and the `expiresAt` deadline |
-| `fingerprint.ts` | `messageFingerprint`, the idempotency fingerprint of a normalised message |
+| `fingerprint.ts` | `messageFingerprint`, the idempotency fingerprint of a normalised message; `batchFingerprint`, that of a batch's items as submitted |
+| `message-batch.ts` | `MessageBatch` (1 to 1000 items, `BATCH_MAX_ITEMS`), the four outcomes of an item (`BatchItemResult`) and the counts derived from them, so they always add up to the item count |
 | `idempotency-key.ts` | `parseIdempotencyKey`: 1 to 255 characters (`IDEMPOTENCY_KEY_MAX_LENGTH`), or `InvalidIdempotencyKeyError` |
 | `account.ts` | `Account` (`id`, trimmed `name`, `rateLimit` with `perSecond` and `burst`) and `DEFAULT_RATE_LIMIT`; `Account.create` checks the same rules as the `accounts` CHECKs |
 | `errors.ts` | `DomainError` and its typed subclasses |
@@ -84,7 +85,7 @@ through ports.
 
 | Module | What it holds |
 | --- | --- |
-| `ports.ts` | `AccountRepository` (`create`, `findById`), `ApiKeyRepository` (`create`, `findActiveByHash`, `revoke`), `OptOutRepository`, `MessageRepository` (`insert`, `findById` → the `StoredMessage` read model, `listEvents` by `seq`, `list` newest first → `MessageSummary`), `IdempotencyStore` (`tryLock`, `find`, `save`), `Outbox` (`add`; writer only), `SubmissionUnitOfWork` (`run(work)`, see [Transactions](#transactions)), `Clock`, `IdGenerator`, `KeyGenerator` (random secret, SHA-256) |
+| `ports.ts` | `AccountRepository` (`create`, `findById`), `ApiKeyRepository` (`create`, `findActiveByHash`, `revoke`), `OptOutRepository` (with `findOptedOut`, many pairs in one read), `MessageRepository` (`insert`, `insertMany` for a batch, `findById` → the `StoredMessage` read model, `listEvents` by `seq`, `list` newest first → `MessageSummary`), `IdempotencyStore` (`tryLock`, `find`, `save` for a message key; `tryLockMany`, `findMany`, `saveMany` for keys in the `message` or `batch` namespace), `Outbox` (`add`, `addMany`; writer only), `MessageBatchRepository` (`insert`, `findById` → `StoredMessageBatch`), `SubmissionUnitOfWork` (`run(work)`, see [Transactions](#transactions)), `Clock`, `IdGenerator`, `KeyGenerator` (random secret, SHA-256) |
 | `errors.ts` | `ApplicationError` with a stable `code`: `unauthenticated`, `not_found`, `idempotency_key_in_flight` (`IdempotencyKeyInFlightError`), `idempotency_key_reused` (`IdempotencyKeyReusedError`) |
 | `api-key.ts` | The key format: `mgw_` and 32 random bytes in base64url; the 12-character display prefix |
 | `create-account.ts` | `createAccount`: the account, its first key, and the key in clear once |
@@ -92,6 +93,7 @@ through ports.
 | `get-account.ts` | `getAccount`: the account by id, or `not_found` |
 | `opt-outs.ts` | The opt-out use cases: create (idempotent), get, list, delete |
 | `messages.ts` | `submitMessage` (idempotent submission in one transaction, [ADR 0005](adr/0005-idempotency-stored-with-the-response.md)), `getMessage`, `listMessageEvents` and `listMessages` (each reads `limit + 1` rows), bound in `messageUseCases` |
+| `message-batches.ts` | `submitBatch` (each item validated and its key checked as a single submission's; one multi-row write per table in one transaction) and `getBatch`, bound in `messageBatchUseCases` |
 
 ### The HTTP layer
 
@@ -99,7 +101,7 @@ The conventions every route inherits are in [api-conventions.md](api-conventions
 
 | Module | What it holds |
 | --- | --- |
-| `app.ts` | `buildApp({ authenticator, getAccount, optOuts, messages, digest, probes, requestIds, logger?, extraRoutes? })` |
+| `app.ts` | `buildApp({ authenticator, getAccount, optOuts, messages, batches, digest, probes, requestIds, logger?, extraRoutes? })` |
 | `http-constants.ts` | Status codes, header names and media types, by name |
 | `problem.ts` | The problem schema, `HttpProblem`, and the error and not-found handlers |
 | `request-id.ts` | `genReqId` from `X-Request-Id` or a new id, and the echo on every response |
@@ -110,7 +112,7 @@ The conventions every route inherits are in [api-conventions.md](api-conventions
 | `openapi.ts` | `RouteRegistry`: registers routes and writes the OpenAPI 3.1 document |
 | `etag.ts` | Weak `ETag`s and the `If-None-Match` 304 |
 | `pagination.ts` | `limit`, the opaque cursor, the page body and the `Link` header |
-| `routes/` | `health.ts`, `account.ts`, `opt-outs.ts`, `messages.ts`, `openapi.ts` |
+| `routes/` | `health.ts`, `account.ts`, `opt-outs.ts`, `messages.ts`, `message-batches.ts`, `openapi.ts` |
 
 ## Composition roots
 
@@ -137,7 +139,7 @@ the repositories themselves. `SubmissionUnitOfWork` is the first:
 interface SubmissionUnitOfWork {
   run<Result>(work: (scope: SubmissionScope) => Promise<Result>): Promise<Result>;
 }
-// SubmissionScope: { messages, idempotency, outbox, optOuts }, all bound to one transaction
+// SubmissionScope: { messages, idempotency, outbox, optOuts, batches }, all bound to one transaction
 ```
 
 - `run` opens a transaction, hands `work` a **scope** of repositories bound to it, commits when
@@ -154,6 +156,11 @@ interface SubmissionUnitOfWork {
 - The in-memory adapter (`test/support/in-memory-submission.ts`) stages the writes and applies them
   on success, and holds idempotency locks per run, so the unit tests see commit, rollback and a key
   in flight. Both run the same contract (`test/contract/submission-unit-of-work.contract.ts`).
+- `submitMessage` and `submitBatch` share it. A batch writes through the `...Many` methods, whose
+  PostgreSQL adapters send each column as an array and `INSERT ... SELECT FROM unnest(...)`, so a
+  batch of 1000 messages is one statement per table (`messages`, `message_events`, `outbox`,
+  `message_batches`, `idempotency_keys`), and takes every key with one `pg_try_advisory_xact_lock`
+  statement.
 - A new transactional use case declares its own unit of work port with the scope it needs, rather
   than widening this one.
 
@@ -191,10 +198,11 @@ An empty variable counts as unset.
 | `messages` | `005_messages.sql` | `id` (1 to 128), `account_id` → `accounts`, `batch_id` (nullable, 1 to 128, no foreign key), `channel`, `recipient` (as in `opt_outs`), `content` and `metadata` (jsonb objects), `status` (the seven of `MessageStatus`), `attempts` ≥ 0, `last_provider`, `scheduled_at`, `created_at`; primary key (`id`, `created_at`), indexed by (`account_id`, `created_at DESC`, `id DESC`) |
 | `message_events` | `005_messages.sql` | (`message_id`, `message_created_at`) → `messages`, `seq` ≥ 1, `type` (a status), `at`, `attempt` (null or ≥ 1), `provider`, `reason`; primary key (`message_id`, `message_created_at`, `seq`); **append-only**: a trigger refuses `UPDATE` and `DELETE` |
 | `outbox` | `005_messages.sql` | (`message_id`, `message_created_at`) → `messages` and primary key, `partition_key` (the account id, 1 to 128), `available_at` (indexed), `attempts` ≥ 0 |
-| `idempotency_keys` | `005_messages.sql` | `account_id` → `accounts`, `key` (1 to 255), `fingerprint`, `response_status` (100 to 599), `response_headers` (jsonb object), `response_body` (text, the exact bytes), `created_at` (indexed); primary key (`account_id`, `key`) |
+| `idempotency_keys` | `005_messages.sql`, `006_message_batches.sql` | `account_id` → `accounts`, `namespace` (`message` or `batch`, default `message`, since 006), `key` (1 to 255), `resource_id` (the message or batch the key created; nullable, 1 to 128, since 006), `fingerprint`, `response_status` (100 to 599), `response_headers` (jsonb object), `response_body` (text, the exact bytes), `created_at` (indexed); primary key (`account_id`, `namespace`, `key`) |
+| `message_batches` | `006_message_batches.sql` | `id` (1 to 128), `account_id` → `accounts`, `item_count` (1 to 1000), `accepted_count`, `replayed_count`, `rejected_count`, `invalid_count` (each ≥ 0, adding up to `item_count`), `results` (a jsonb array of `item_count` results), `created_at`; primary key (`id`, `created_at`), indexed by (`account_id`, `created_at`, `id`) |
 
 `accounts` and `api_keys` are small, so they keep a plain primary key and are not partitioned.
-`opt_outs`, `messages`, `message_events` and `outbox` are large tables: the (message's) `created_at`
+`opt_outs`, `messages`, `message_events`, `outbox` and `message_batches` are large tables: the (message's) `created_at`
 is in their primary key, ready for partitioning by it (#10).
 Ids are server-generated UUIDs stored as `text`.
 

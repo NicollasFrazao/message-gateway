@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { messageFingerprint } from '../../../src/domain/fingerprint.js';
+import { batchFingerprint, messageFingerprint } from '../../../src/domain/fingerprint.js';
 import { Message, type MessageDraft } from '../../../src/domain/message.js';
 
 const NOW = new Date('2026-12-06T10:00:00.000Z');
@@ -182,5 +182,86 @@ describe('messageFingerprint', () => {
     });
 
     expect(first).not.toBe(second);
+  });
+});
+
+describe('batchFingerprint', () => {
+  const SCHEDULED_AT = new Date('2026-12-08T10:00:00.000Z');
+
+  const SMS_ITEM = {
+    submission: {
+      channel: 'sms' as const,
+      recipient: '+5511987654321',
+      content: { text: 'Hi' },
+      scheduledAt: SCHEDULED_AT,
+      metadata: {
+        a: '1',
+        b: '2',
+      },
+    },
+    idempotencyKey: 'item-1',
+  };
+
+  const PUSH_ITEM = {
+    submission: {
+      channel: 'push' as const,
+      recipient: 'd'.repeat(64),
+      content: {
+        title: 'T',
+        body: 'B',
+      },
+    },
+  };
+
+  const ITEMS = [
+    SMS_ITEM,
+    PUSH_ITEM,
+  ];
+
+  it('is the same for the same items, whatever the order of their keys', () => {
+    const reordered = [
+      {
+        idempotencyKey: 'item-1',
+        submission: {
+          metadata: {
+            b: '2',
+            a: '1',
+          },
+          scheduledAt: new Date(SCHEDULED_AT),
+          content: { text: 'Hi' },
+          recipient: '+5511987654321',
+          channel: 'sms' as const,
+        },
+      },
+      PUSH_ITEM,
+    ];
+
+    expect(batchFingerprint(reordered)).toBe(batchFingerprint(ITEMS));
+    expect(batchFingerprint(ITEMS)).toMatch(/^[0-9a-f]{32}$/u);
+  });
+
+  it('changes with the order of the items, an item key or a schedule', () => {
+    const fingerprint = batchFingerprint(ITEMS);
+
+    expect(batchFingerprint(ITEMS.toReversed())).not.toBe(fingerprint);
+
+    expect(batchFingerprint([
+      {
+        ...SMS_ITEM,
+        idempotencyKey: 'item-2',
+      },
+      PUSH_ITEM,
+    ])).not.toBe(fingerprint);
+
+    expect(batchFingerprint([
+      {
+        ...SMS_ITEM,
+        submission: {
+          ...SMS_ITEM.submission,
+          scheduledAt: new Date('2026-12-08T10:00:00.001Z'),
+        },
+      },
+      PUSH_ITEM,
+    ])).not.toBe(fingerprint);
   });
 });

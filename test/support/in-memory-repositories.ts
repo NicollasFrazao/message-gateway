@@ -3,6 +3,7 @@ import type {
   AccountRepository,
   ApiKeyRecord,
   ApiKeyRepository,
+  OptOutCandidate,
   OptOutListQuery,
   OptOutRepository,
   StoredOptOut,
@@ -222,5 +223,20 @@ export class InMemoryOptOutRepository implements OptOutRepository {
     return Promise.resolve(this.optOuts.some((stored) => stored.accountId === accountId
       && stored.channel === channel
       && stored.recipient === recipient));
+  }
+
+  /** {@inheritDoc OptOutRepository.findOptedOut} */
+  findOptedOut(
+    accountId: string,
+    candidates: readonly OptOutCandidate[],
+  ): Promise<OptOutCandidate[]> {
+    return Promise.resolve(this.optOuts
+      .filter((stored) => stored.accountId === accountId
+        && candidates.some((candidate) => candidate.channel === stored.channel
+          && candidate.recipient === stored.recipient))
+      .map((stored) => ({
+        channel: stored.channel,
+        recipient: stored.recipient,
+      })));
   }
 }

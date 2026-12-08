@@ -1,6 +1,7 @@
 import type pg from 'pg';
 import type { SubmissionScope, SubmissionUnitOfWork } from '../application/ports.js';
 import { PostgresIdempotencyStore } from './postgres-idempotency-store.js';
+import { PostgresMessageBatchRepository } from './postgres-message-batch-repository.js';
 import { PostgresMessageRepository } from './postgres-message-repository.js';
 import { PostgresOptOutRepository } from './postgres-opt-out-repository.js';
 import { PostgresOutbox } from './postgres-outbox.js';
@@ -47,6 +48,7 @@ export class PostgresSubmissionUnitOfWork implements SubmissionUnitOfWork {
         idempotency: new PostgresIdempotencyStore(client),
         outbox: new PostgresOutbox(client),
         optOuts: new PostgresOptOutRepository(client),
+        batches: new PostgresMessageBatchRepository(client),
       });
 
       await client.query('COMMIT');

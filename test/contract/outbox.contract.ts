@@ -61,4 +61,26 @@ export const outboxContract: readonly ContractCase<OutboxFixture>[] = [
       expect(await fixture.entriesOf(entry.messageId)).toHaveLength(1);
     },
   },
+  {
+    name: 'adds the work of many messages in one call, and nothing for none',
+    check: async (fixture) => {
+      const entries = [
+        await entryOfStoredMessage(
+          fixture,
+          ACCEPTED_AT,
+        ),
+        await entryOfStoredMessage(
+          fixture,
+          new Date('2026-12-08T09:30:00.000Z'),
+        ),
+      ];
+
+      await fixture.outbox.addMany([]);
+      await fixture.outbox.addMany(entries);
+
+      for (const entry of entries) {
+        expect(await fixture.entriesOf(entry.messageId)).toEqual([entry]);
+      }
+    },
+  },
 ];

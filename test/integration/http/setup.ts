@@ -3,6 +3,7 @@ import type pg from 'pg';
 import { Authenticator } from '../../../src/application/authenticate.js';
 import { createAccount, type CreatedAccount } from '../../../src/application/create-account.js';
 import { getAccount } from '../../../src/application/get-account.js';
+import { messageBatchUseCases } from '../../../src/application/message-batches.js';
 import { messageUseCases } from '../../../src/application/messages.js';
 import { optOutUseCases } from '../../../src/application/opt-outs.js';
 import type { Clock } from '../../../src/application/ports.js';
@@ -11,6 +12,7 @@ import { cryptoKeyGenerator, uuidIdGenerator } from '../../../src/infrastructure
 import { pingDatabase } from '../../../src/infrastructure/database.js';
 import { PostgresAccountRepository } from '../../../src/infrastructure/postgres-account-repository.js';
 import { PostgresApiKeyRepository } from '../../../src/infrastructure/postgres-api-key-repository.js';
+import { PostgresMessageBatchRepository } from '../../../src/infrastructure/postgres-message-batch-repository.js';
 import { PostgresMessageRepository } from '../../../src/infrastructure/postgres-message-repository.js';
 import { PostgresOptOutRepository } from '../../../src/infrastructure/postgres-opt-out-repository.js';
 import { PostgresSubmissionUnitOfWork } from '../../../src/infrastructure/postgres-submission-unit-of-work.js';
@@ -48,6 +50,7 @@ export async function integrationApp(
   const apiKeys = new PostgresApiKeyRepository(pool);
   const optOuts = new PostgresOptOutRepository(pool);
   const cacheTtlMs = options.cacheTtlMs ?? 30_000;
+  const unitOfWork = new PostgresSubmissionUnitOfWork(pool);
 
   const app = buildApp({
     authenticator: new Authenticator({
@@ -66,8 +69,14 @@ export async function integrationApp(
       ids: uuidIdGenerator,
     }),
     messages: messageUseCases({
-      unitOfWork: new PostgresSubmissionUnitOfWork(pool),
+      unitOfWork,
       messages: new PostgresMessageRepository(pool),
+      clock: options.clock ?? systemClock,
+      ids: uuidIdGenerator,
+    }),
+    batches: messageBatchUseCases({
+      unitOfWork,
+      batches: new PostgresMessageBatchRepository(pool),
       clock: options.clock ?? systemClock,
       ids: uuidIdGenerator,
     }),

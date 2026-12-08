@@ -1,6 +1,7 @@
 import type { Account } from '../domain/account.js';
 import type { Channel } from '../domain/channel.js';
 import type { EmailContent, PushContent, SmsContent } from '../domain/content.js';
+import type { BatchCounts, BatchItemResult, MessageBatch } from '../domain/message-batch.js';
 import type { Message, MessageEvent, MessageStatus } from '../domain/message.js';
 import type { OptOut } from '../domain/opt-out.js';
 
@@ -133,6 +134,18 @@ export interface OptOutRepository {
     channel: Channel,
     recipient: string,
   ): Promise<boolean>;
+
+  /** Those of the `candidates` the account has opted out, in one read; each at most once, in no set order. */
+  findOptedOut(
+    accountId: string,
+    candidates: readonly OptOutCandidate[],
+  ): Promise<OptOutCandidate[]>;
+}
+
+/** A channel and a normalised recipient, which an opt-out may cover. */
+export interface OptOutCandidate {
+  readonly channel: Channel;
+  readonly recipient: string;
 }
 
 /**
@@ -145,7 +158,7 @@ export interface OptOutRepository {
 export interface MessageSummary {
   readonly id: string;
   readonly accountId: string;
-  /** The batch the message was submitted in; `null` for a single submission, the only kind today. */
+  /** The batch the message was submitted in; `null` for a single submission. */
   readonly batchId: string | null;
   readonly channel: Channel;
   /** The normalised recipient: an e-mail address, an E.164 phone number or a device token. */
@@ -219,6 +232,19 @@ export interface MessageRepository {
    */
   insert(message: Message): Promise<void>;
 
+  /**
+   * Stores new messages of one batch and every event they recorded, with one write per table.
+   *
+   * @param messages - The new messages; none writes nothing.
+   * @param batchId - The batch the messages were submitted in, or `null` for none.
+   *
+   * @throws whatever the store throws when one of the messages exists, or an account does not.
+   */
+  insertMany(
+    messages: readonly Message[],
+    batchId: string | null,
+  ): Promise<void>;
+
   /** The account's message with this id, with its events, or `null` when it has none. */
   findById(
     accountId: string,
@@ -248,11 +274,26 @@ export interface PreparedResponse {
   readonly body: string;
 }
 
+/**
+ * What an idempotency key stands for: a single message (the keys batch items carry too) or a whole
+ * batch. The same key may be used once in each.
+ */
+export type IdempotencyNamespace = 'message' | 'batch';
+
+/** An idempotency key, in its namespace. */
+export interface IdempotencyKeyReference {
+  readonly namespace: IdempotencyNamespace;
+  readonly key: string;
+}
+
 /** The first request made under an idempotency key, and the response it got. */
 export interface IdempotencyRecord {
   readonly accountId: string;
+  readonly namespace: IdempotencyNamespace;
   readonly key: string;
-  /** What the request asked for; see `messageFingerprint`. */
+  /** The id of what the request created, the message or the batch; `null` for a key stored before ids were. */
+  readonly resourceId: string | null;
+  /** What the request asked for; see `messageFingerprint` and `batchFingerprint`. */
   readonly fingerprint: string;
   readonly response: PreparedResponse;
   readonly createdAt: Date;
@@ -266,7 +307,7 @@ export interface IdempotencyRecord {
  */
 export interface IdempotencyStore {
   /**
-   * Takes the key for the rest of the current transaction, without waiting.
+   * Takes the message key for the rest of the current transaction, without waiting.
    *
    * @returns `true` when this transaction holds it now, `false` when another transaction does.
    */
@@ -275,11 +316,27 @@ export interface IdempotencyStore {
     key: string,
   ): Promise<boolean>;
 
-  /** The record stored under the account's key, or `null` when there is none. */
+  /**
+   * Takes every key for the rest of the current transaction, without waiting.
+   *
+   * @returns `true` when this transaction holds them all now, `false` when another transaction holds one.
+   */
+  tryLockMany(
+    accountId: string,
+    keys: readonly IdempotencyKeyReference[],
+  ): Promise<boolean>;
+
+  /** The record stored under the account's message key, or `null` when there is none. */
   find(
     accountId: string,
     key: string,
   ): Promise<IdempotencyRecord | null>;
+
+  /** The records stored under those of the account's keys that have one, in one read, in no set order. */
+  findMany(
+    accountId: string,
+    keys: readonly IdempotencyKeyReference[],
+  ): Promise<IdempotencyRecord[]>;
 
   /**
    * Stores the record.
@@ -287,6 +344,13 @@ export interface IdempotencyStore {
    * @throws whatever the store throws when the account already has the key, or the account does not exist.
    */
   save(record: IdempotencyRecord): Promise<void>;
+
+  /**
+   * Stores the records with one write.
+   *
+   * @throws whatever the store throws when one of the keys is stored already, or an account does not exist.
+   */
+  saveMany(records: readonly IdempotencyRecord[]): Promise<void>;
 }
 
 /** The delivery work of a queued message, as the outbox stores it. */
@@ -308,6 +372,45 @@ export interface Outbox {
    * @throws whatever the store throws when the message has work already, or does not exist.
    */
   add(entry: OutboxEntry): Promise<void>;
+
+  /**
+   * Adds the delivery work of many messages with one write.
+   *
+   * @throws whatever the store throws when one of the messages has work already, or does not exist.
+   */
+  addMany(entries: readonly OutboxEntry[]): Promise<void>;
+}
+
+/** A batch as stored: the read model the API answers a batch with. */
+export interface StoredMessageBatch {
+  readonly id: string;
+  readonly accountId: string;
+  readonly createdAt: Date;
+  readonly itemCount: number;
+  readonly counts: BatchCounts;
+  /** One result per item, in the order of the request. */
+  readonly results: readonly BatchItemResult[];
+}
+
+/**
+ * Where message batches are stored.
+ *
+ * @remarks
+ * Every read takes the account id, so an account never reaches another account's batch.
+ */
+export interface MessageBatchRepository {
+  /**
+   * Stores a new batch.
+   *
+   * @throws whatever the store throws when a batch with the same id and creation time exists, or the account does not.
+   */
+  insert(batch: MessageBatch): Promise<void>;
+
+  /** The account's batch with this id, or `null` when it has none. */
+  findById(
+    accountId: string,
+    id: string,
+  ): Promise<StoredMessageBatch | null>;
 }
 
 /** The repositories a submission uses, all bound to one transaction. */
@@ -316,6 +419,7 @@ export interface SubmissionScope {
   readonly idempotency: IdempotencyStore;
   readonly outbox: Outbox;
   readonly optOuts: OptOutRepository;
+  readonly batches: MessageBatchRepository;
 }
 
 /**

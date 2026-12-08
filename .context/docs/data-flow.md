@@ -58,6 +58,37 @@ submitMessage           parseIdempotencyKey (1..255, else 422), Message.create (
   -> 201, the prepared body sent as is (no serializer), Location: /v1/messages/{id}
 ```
 
+## Today: `POST /v1/message-batches`
+
+```
+auth hook -> account id
+validator compiler      {messages: 1..1000 items}, each a strict per-channel schema plus an optional
+                        idempotency_key -> or 422 + pointers (no item or 1001 items: /messages)
+handler                 Idempotency-Key header missing -> 400 idempotency_key_missing
+submitBatch             parseIdempotencyKey(batch key), requireBatchSize; per item: parseIdempotencyKey
+                        and Message.create -> a message, or an invalid result with its field;
+                        batchFingerprint over the items as sent -- all before the transaction
+  BEGIN ISOLATION LEVEL READ COMMITTED                  (the same unit of work as a single message)
+    SELECT bool_and(pg_try_advisory_xact_lock(...)) FROM unnest(namespaces, keys)
+                               the batch key (seed 1) and every item key (seed 0, as a single message)
+      false                    -> ROLLBACK; 409 idempotency_key_in_flight + Retry-After: 1
+    SELECT ... FROM idempotency_keys WHERE (namespace, key) IN (unnest(...))
+      batch key found, same fingerprint  -> COMMIT; replay the stored batch response
+      batch key found, other fingerprint -> ROLLBACK; 422 idempotency_key_reused
+    item by item, in order: a known item key with the same message -> replayed (its message id);
+                            with another message -> invalid idempotency_key_reused; otherwise new
+    SELECT DISTINCT channel, recipient FROM opt_outs JOIN unnest(...)   -> reject or enqueue each
+    INSERT INTO messages SELECT FROM unnest(...)            (batch_id = the batch)  one statement
+    INSERT INTO message_events SELECT FROM unnest(...)                              one statement
+    INSERT INTO outbox SELECT FROM unnest(...)              queued messages only    one statement
+    INSERT INTO message_batches (counts, results)                                   one statement
+    INSERT INTO idempotency_keys SELECT FROM unnest(...)    each new item's key with the response
+                                                            a single submission would get, and
+                                                            the batch key with the batch response
+  COMMIT
+  -> 201, the prepared body, Location: /v1/message-batches/{id}; never 207
+```
+
 ## Today: `GET /v1/messages/{id}`
 
 ```

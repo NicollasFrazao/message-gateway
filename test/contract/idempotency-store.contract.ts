@@ -18,7 +18,9 @@ function newRecord(
 ): IdempotencyRecord {
   return {
     accountId,
+    namespace: 'message',
     key,
+    resourceId: 'msg-1',
     fingerprint: '0123456789abcdef0123456789abcdef',
     response: preparedResponse(),
     createdAt: ACCEPTED_AT,
@@ -115,6 +117,98 @@ export const idempotencyStoreContract: readonly ContractCase<IdempotencyStoreFix
       expect(await store.tryLock(
         await existingAccount(),
         'free',
+      )).toBe(true);
+    },
+  },
+  {
+    name: 'saves and finds many keys in one call, each in its namespace',
+    check: async ({
+      store,
+      existingAccount,
+    }) => {
+      const accountId = await existingAccount();
+      const message = newRecord(accountId);
+
+      const batch: IdempotencyRecord = {
+        ...newRecord(
+          accountId,
+          message.key,
+        ),
+        namespace: 'batch',
+        resourceId: 'batch-1',
+      };
+
+      await store.saveMany([]);
+
+      await store.saveMany([
+        message,
+        batch,
+      ]);
+
+      expect(await store.findMany(
+        accountId,
+        [],
+      )).toEqual([]);
+
+      const found = await store.findMany(
+        accountId,
+        [
+          {
+            namespace: 'batch',
+            key: message.key,
+          },
+          {
+            namespace: 'message',
+            key: message.key,
+          },
+          {
+            namespace: 'message',
+            key: 'never-used',
+          },
+        ],
+      );
+
+      expect(found.toSorted((
+        left,
+        right,
+      ) => left.namespace.localeCompare(right.namespace))).toEqual([
+        batch,
+        message,
+      ]);
+
+      expect(await store.find(
+        accountId,
+        message.key,
+      )).toEqual(message);
+
+      await expect(store.saveMany([batch])).rejects.toThrow();
+    },
+  },
+  {
+    name: 'takes many keys no transaction holds, and none at all',
+    check: async ({
+      store,
+      existingAccount,
+    }) => {
+      const accountId = await existingAccount();
+
+      expect(await store.tryLockMany(
+        accountId,
+        [],
+      )).toBe(true);
+
+      expect(await store.tryLockMany(
+        accountId,
+        [
+          {
+            namespace: 'batch',
+            key: 'free',
+          },
+          {
+            namespace: 'message',
+            key: 'free',
+          },
+        ],
       )).toBe(true);
     },
   },

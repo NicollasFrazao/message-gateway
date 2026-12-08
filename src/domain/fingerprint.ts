@@ -1,4 +1,4 @@
-import type { Message } from './message.js';
+import type { Message, MessageDraft } from './message.js';
 
 /** FNV-1a, 128-bit variant: the offset basis and the prime its specification gives. */
 const FNV_OFFSET_BASIS = 0x6c62272e07bb014262b821756295c58dn;
@@ -14,23 +14,40 @@ const HEX_RADIX = 16;
 const HASH_HEX_LENGTH = 32;
 
 /** A value that {@link canonicalJson} writes. */
-type CanonicalValue = string | number | null | { readonly [key: string]: CanonicalValue };
+type CanonicalValue =
+  | string
+  | number
+  | boolean
+  | null
+  | Date
+  | readonly CanonicalValue[]
+  | { readonly [key: string]: CanonicalValue | undefined };
 
 /**
  * JSON with the keys of every object sorted, so two equal values always give the same text,
  * whatever order their keys were written in.
  */
 function canonicalJson(value: CanonicalValue): string {
+  if (value instanceof Date) {
+    return JSON.stringify(value.toISOString());
+  }
+
+  if (Array.isArray(value)) {
+    return `[${(value as readonly CanonicalValue[]).map((item) => canonicalJson(item)).join(',')}]`;
+  }
+
   if (
     typeof value === 'object'
     && value !== null
   ) {
+    const object = value as Readonly<Record<string, CanonicalValue | undefined>>;
+
     const fields = Object.keys(value)
       .sort((
         left,
         right,
       ) => (left < right ? -1 : 1))
-      .map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key] ?? null)}`);
+      .map((key) => `${JSON.stringify(key)}:${canonicalJson(object[key] ?? null)}`);
 
     return `{${fields.join(',')}}`;
   }
@@ -73,4 +90,23 @@ export function messageFingerprint(message: Message): string {
     scheduledAt: message.scheduledAt?.toISOString() ?? null,
     metadata: message.metadata,
   }));
+}
+
+/** One item of a batch as a client submitted it, before any rule ran: a draft without its ids, and its own key. */
+export interface BatchFingerprintItem {
+  readonly submission: Omit<MessageDraft, 'id' | 'accountId'>;
+  readonly idempotencyKey?: string;
+}
+
+/**
+ * A stable hash of what a batch submission asked for: every item, in order, with its idempotency key.
+ *
+ * @remarks
+ * Unlike {@link messageFingerprint}, it is computed from the items as submitted, not as validated: a
+ * batch may hold items no rule accepts, and those must count too. The same batch sent again gets the
+ * same fingerprint, whatever order the keys of its objects were written in; the order of the items
+ * matters, as each result answers the item at its position.
+ */
+export function batchFingerprint(items: readonly BatchFingerprintItem[]): string {
+  return fnv1a128(canonicalJson(items as unknown as readonly CanonicalValue[]));
 }

@@ -27,6 +27,7 @@ Use these words in code, tests, logs and docs, with these meanings.
 | **request id** | The id of one HTTP request: the client's valid `X-Request-Id`, or a new UUID; echoed in the response and in problem bodies. |
 | **submission** | Accepting a message: validated, stored with its outbox record, and acknowledged. |
 | **idempotency key** | The client-chosen key that makes a retried submission return the first one's result. |
+| **batch** | Up to 1000 messages submitted in one request (`POST /v1/message-batches`), each with its own outcome: `accepted`, `rejected`, `replayed` or `invalid`. `MessageBatch` in `src/domain/message-batch.ts`, stored in `message_batches`; its messages carry its id as `batch_id`. |
 | **fingerprint** | A stable hash of a submission's normalised channel, recipient, content, schedule and metadata, which tells a repeated idempotency key with the same body from one with another. |
 | **outbox** | The table of work still to do (a message to send, a webhook to deliver), written in the same transaction as the message it belongs to and drained by the worker. |
 | **worker** | The process that drains the outbox: claims due records and delivers them. |

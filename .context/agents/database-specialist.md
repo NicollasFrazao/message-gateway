@@ -37,12 +37,22 @@ scaffoldVersion: "2.0.0"
 - `outbox`: primary key and foreign key (`message_id`, `message_created_at`), `partition_key` (the
   account id, 1 to 128), `available_at` (indexed; the schedule or the submission time), `attempts` ≥ 0.
   One row per queued message; a rejected message has none.
-- `idempotency_keys`: primary key (`account_id`, `key`), `account_id` → `accounts`, `key` 1 to 255,
-  `fingerprint`, `response_status` 100 to 599, `response_headers` (jsonb object), `response_body`
-  (text, never re-encoded, so a replay is byte for byte), `created_at` (indexed, for expiry).
+- `idempotency_keys`: primary key (`account_id`, `namespace`, `key`) since `006_message_batches.sql`,
+  `account_id` → `accounts`, `namespace` (`message` or `batch`, default `message`), `key` 1 to 255,
+  `resource_id` (the message or batch the key created; nullable, 1 to 128), `fingerprint`,
+  `response_status` 100 to 599, `response_headers` (jsonb object), `response_body` (text, never
+  re-encoded, so a replay is byte for byte), `created_at` (indexed, for expiry).
+- `message_batches` (`006_message_batches.sql`): `id` (1 to 128), `account_id` → `accounts`,
+  `item_count` 1 to 1000, `accepted_count`, `replayed_count`, `rejected_count`, `invalid_count` (each
+  ≥ 0; `message_batches_counts_sum` makes them add up to `item_count`), `results` (jsonb array of
+  `item_count` entries, `message_batches_one_result_per_item`, guarded by a `CASE` so a non-array
+  fails the CHECK instead of raising), `created_at`. Primary key (`id`, `created_at`); index
+  (`account_id`, `created_at`, `id`). `MessageBatch.create` repeats the item-count rule and derives
+  the counts. A batch writes each table with **one** `INSERT ... SELECT FROM unnest(...)`; keep it
+  so when adding a column (an array parameter per column, cast to its type).
 
 `accounts` and `api_keys` are small and keep a plain primary key; the large tables (opt-outs,
-messages, events, outbox) carry `created_at` (the message's, in events and outbox) in theirs for
+messages, events, outbox, batches) carry `created_at` (the message's, in events and outbox) in theirs for
 partitioning. The outbox design is in [ADR 0002](../docs/adr/0002-transactional-outbox-in-postgresql.md);
 the idempotency design in [ADR 0005](../docs/adr/0005-idempotency-stored-with-the-response.md).
 

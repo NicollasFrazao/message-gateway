@@ -1,0 +1,392 @@
+import pg from 'pg';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { testPool } from '../helpers.js';
+import { integrationApp } from './setup.js';
+
+const pool = testPool();
+const subject = await integrationApp(pool);
+
+afterAll(async () => {
+  await subject.app.close();
+  await pool.end();
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+/** Compares two texts, for a sort. */
+function byText(
+  left: string,
+  right: string,
+): number {
+  return left.localeCompare(right);
+}
+
+/** The `Authorization` of a new account's key. */
+async function newAuthorization(name: string): Promise<string> {
+  const created = await subject.newAccount(name);
+
+  return `Bearer ${created.apiKey}`;
+}
+
+/** An SMS to `recipient`, as a batch item or a single submission takes it. */
+function sms(
+  recipient: string,
+  extra: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return {
+    channel: 'sms',
+    recipient,
+    content: { text: 'Your code is 1234' },
+    ...extra,
+  };
+}
+
+const EMAIL = {
+  channel: 'email',
+  recipient: 'ana@example.com',
+  content: {
+    subject: 'Welcome',
+    text: 'Hello',
+  },
+};
+
+/** Sends `body` to `url` for `authorization`, under `key`. */
+async function post(
+  url: string,
+  authorization: string,
+  key: string,
+  body: Record<string, unknown>,
+) {
+  return subject.client.inject({
+    method: 'POST',
+    url,
+    headers: {
+      authorization,
+      'idempotency-key': key,
+    },
+    payload: body,
+  });
+}
+
+/** Reads `url` for `authorization`. */
+async function read(
+  url: string,
+  authorization: string,
+) {
+  return subject.client.inject({
+    method: 'GET',
+    url,
+    headers: { authorization },
+  });
+}
+
+interface BatchBody {
+  id: string;
+  item_count: number;
+  accepted_count: number;
+  replayed_count: number;
+  rejected_count: number;
+  invalid_count: number;
+  results: {
+    outcome: string;
+    message_id: string | null;
+    problem: {
+      code: string;
+      errors: { pointer: string }[];
+    } | null;
+  }[];
+}
+
+describe('POST /v1/message-batches against PostgreSQL', () => {
+  it('answers each item with its outcome, and the batch and its messages read back', async () => {
+    const authorization = await newAuthorization('Batch Ltd');
+
+    await subject.client.inject({
+      method: 'POST',
+      url: '/v1/opt-outs',
+      headers: { authorization },
+      payload: {
+        channel: 'sms',
+        recipient: '+5511900000003',
+      },
+    });
+
+    const single = await post(
+      '/v1/messages',
+      authorization,
+      'earlier',
+      sms('+5511900000002'),
+    );
+
+    const batchBody = {
+      messages: [
+        sms('+5511900000000'),
+        sms('not a phone number'),
+        sms(
+          '+5511900000002',
+          { idempotency_key: 'earlier' },
+        ),
+        sms('+5511900000003'),
+        {
+          ...EMAIL,
+          idempotency_key: 'item-key',
+        },
+        sms(
+          '+5511900000005',
+          { idempotency_key: 'earlier' },
+        ),
+      ],
+    };
+
+    const created = await post(
+      '/v1/message-batches',
+      authorization,
+      'batch-1',
+      batchBody,
+    );
+
+    expect(created.statusCode).toBe(201);
+
+    const batch = created.json<BatchBody>();
+
+    expect(created.headers.location).toBe(`/v1/message-batches/${batch.id}`);
+
+    expect(batch).toMatchObject({
+      item_count: 6,
+      accepted_count: 2,
+      replayed_count: 1,
+      rejected_count: 1,
+      invalid_count: 2,
+    });
+
+    expect(batch.results.map((result) => result.outcome)).toEqual([
+      'accepted',
+      'invalid',
+      'replayed',
+      'rejected',
+      'accepted',
+      'invalid',
+    ]);
+
+    expect(batch.results[1]?.problem).toMatchObject({
+      code: 'invalid_recipient',
+      status: 422,
+      errors: [{ pointer: '/messages/1/recipient' }],
+    });
+
+    expect(batch.results[5]?.problem).toMatchObject({
+      code: 'idempotency_key_reused',
+      errors: [{ pointer: '/messages/5/idempotency_key' }],
+    });
+
+    expect(batch.results[2]?.message_id).toBe(single.json<{ id: string }>().id);
+
+    const readBack = await read(
+      String(created.headers.location),
+      authorization,
+    );
+
+    expect(readBack.statusCode).toBe(200);
+    expect(readBack.body).toBe(created.body);
+
+    const revalidated = await subject.client.inject({
+      method: 'GET',
+      url: String(created.headers.location),
+      headers: {
+        authorization,
+        'if-none-match': String(readBack.headers.etag),
+      },
+    });
+
+    expect(revalidated.statusCode).toBe(304);
+
+    const listed = await read(
+      `/v1/messages?batch_id=${batch.id}`,
+      authorization,
+    );
+
+    const createdIds = [
+      0,
+      3,
+      4,
+    ].map((index) => String(batch.results[index]?.message_id));
+
+    const listedIds = listed.json<{ data: { id: string }[] }>().data.map((message) => message.id);
+
+    expect(listedIds.toSorted(byText)).toEqual(createdIds.toSorted(byText));
+
+    const replay = await post(
+      '/v1/message-batches',
+      authorization,
+      'batch-1',
+      batchBody,
+    );
+
+    expect(replay.statusCode).toBe(201);
+    expect(replay.body).toBe(created.body);
+
+    const itemReplayedAlone = await post(
+      '/v1/messages',
+      authorization,
+      'item-key',
+      EMAIL,
+    );
+
+    expect(itemReplayedAlone.statusCode).toBe(201);
+    expect(itemReplayedAlone.json<{ id: string }>().id).toBe(batch.results[4]?.message_id);
+  });
+
+  it('refuses the batch key with another body with 422, and keeps it apart from message keys', async () => {
+    const authorization = await newAuthorization('Batch Keys Ltd');
+
+    await post(
+      '/v1/messages',
+      authorization,
+      'shared',
+      sms('+5511900000010'),
+    );
+
+    const first = await post(
+      '/v1/message-batches',
+      authorization,
+      'shared',
+      { messages: [sms('+5511900000011')] },
+    );
+
+    const other = await post(
+      '/v1/message-batches',
+      authorization,
+      'shared',
+      { messages: [sms('+5511900000012')] },
+    );
+
+    expect(first.statusCode).toBe(201);
+    expect(first.json()).toMatchObject({ accepted_count: 1 });
+    expect(other.statusCode).toBe(422);
+    expect(other.json()).toMatchObject({ code: 'idempotency_key_reused' });
+  });
+
+  it('refuses 1001 items, no item, and a missing key, with nothing stored', async () => {
+    const authorization = await newAuthorization('Batch Limits Ltd');
+
+    const tooMany = await post(
+      '/v1/message-batches',
+      authorization,
+      'too-many',
+      {
+        messages: Array.from(
+          { length: 1001 },
+          (
+            _item,
+            index,
+          ) => sms(`+55117${String(index).padStart(
+            8,
+            '0',
+          )}`),
+        ),
+      },
+    );
+
+    const none = await post(
+      '/v1/message-batches',
+      authorization,
+      'none',
+      { messages: [] },
+    );
+
+    const missingKey = await subject.client.inject({
+      method: 'POST',
+      url: '/v1/message-batches',
+      headers: { authorization },
+      payload: { messages: [sms('+5511900000020')] },
+    });
+
+    expect(tooMany.statusCode).toBe(422);
+
+    expect(tooMany.json()).toMatchObject({
+      code: 'validation_failed',
+      errors: [{ pointer: '/messages' }],
+    });
+
+    expect(none.statusCode).toBe(422);
+    expect(missingKey.statusCode).toBe(400);
+    expect(missingKey.json()).toMatchObject({ code: 'idempotency_key_missing' });
+
+    const { rows: [row] } = await pool.query<{ count: number }>("SELECT count(*)::int AS count FROM messages WHERE recipient LIKE '+55117%'");
+
+    expect(row?.count).toBe(0);
+  });
+
+  it('writes each table with one INSERT, however many items the batch holds', async () => {
+    const authorization = await newAuthorization('Batch Inserts Ltd');
+
+    const query = vi.spyOn(
+      pg.Client.prototype,
+      'query',
+    );
+
+    const response = await post(
+      '/v1/message-batches',
+      authorization,
+      'counted',
+      {
+        messages: Array.from(
+          { length: 50 },
+          (
+            _item,
+            index,
+          ) => sms(
+            `+55118${String(index).padStart(
+              8,
+              '0',
+            )}`,
+            { idempotency_key: `counted-${index}` },
+          ),
+        ),
+      },
+    );
+
+    expect(response.statusCode).toBe(201);
+    expect(response.json()).toMatchObject({ accepted_count: 50 });
+
+    const inserts = query.mock.calls
+      .map(([statement]) => (typeof statement === 'string' ? statement : ''))
+      .flatMap((statement) => /INSERT INTO (\w+)/u.exec(statement)?.[1] ?? [])
+      .toSorted(byText);
+
+    expect(inserts).toEqual([
+      'idempotency_keys',
+      'message_batches',
+      'message_events',
+      'messages',
+      'outbox',
+    ]);
+  });
+
+  it('answers 404 to another account and for an unknown id', async () => {
+    const mine = await newAuthorization('Batch Owner Ltd');
+    const theirs = await newAuthorization('Batch Stranger Ltd');
+
+    const created = await post(
+      '/v1/message-batches',
+      mine,
+      'private',
+      { messages: [sms('+5511900000030')] },
+    );
+
+    const other = await read(
+      String(created.headers.location),
+      theirs,
+    );
+
+    const unknown = await read(
+      '/v1/message-batches/does-not-exist',
+      mine,
+    );
+
+    expect(other.statusCode).toBe(404);
+    expect(unknown.statusCode).toBe(404);
+  });
+});

@@ -65,6 +65,22 @@ const INSERT_EVENT = `
   INSERT INTO message_events (message_id, message_created_at, seq, type, at, attempt, provider, reason)
   VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`;
 
+/**
+ * Many messages of one batch in one statement: each column is an array, and `unnest` turns the arrays
+ * into rows. The batch id is the same for every row.
+ */
+const INSERT_MESSAGES = `
+  INSERT INTO messages (id, account_id, batch_id, channel, recipient, content, metadata, status, attempts, last_provider, scheduled_at, created_at)
+  SELECT m.id, m.account_id, $3, m.channel, m.recipient, m.content, m.metadata, m.status, m.attempts, m.last_provider, m.scheduled_at, m.created_at
+    FROM unnest($1::text[], $2::text[], $4::text[], $5::text[], $6::jsonb[], $7::jsonb[], $8::text[], $9::integer[], $10::text[], $11::timestamptz[], $12::timestamptz[])
+      AS m(id, account_id, channel, recipient, content, metadata, status, attempts, last_provider, scheduled_at, created_at)`;
+
+/** The events of many messages in one statement, as for {@link INSERT_MESSAGES}. */
+const INSERT_EVENTS = `
+  INSERT INTO message_events (message_id, message_created_at, seq, type, at, attempt, provider, reason)
+  SELECT *
+    FROM unnest($1::text[], $2::timestamptz[], $3::integer[], $4::text[], $5::timestamptz[], $6::integer[], $7::text[], $8::text[])`;
+
 /** The message and its events, oldest first, in one statement, so both come from one snapshot. */
 const FIND_BY_ID = `
   SELECT ${SUMMARY_COLUMNS},
@@ -199,6 +215,63 @@ export class PostgresMessageRepository implements MessageRepository {
         ],
       );
     }
+  }
+
+  /**
+   * {@inheritDoc MessageRepository.insertMany}
+   *
+   * @remarks
+   * Two statements, one per table, whatever the number of messages; nothing is written when there are
+   * none. As for {@link PostgresMessageRepository.insert}, they are atomic only in a transaction.
+   */
+  async insertMany(
+    messages: readonly Message[],
+    batchId: string | null,
+  ): Promise<void> {
+    if (messages.length === 0) {
+      return;
+    }
+
+    await this.#pool.query(
+      INSERT_MESSAGES,
+      [
+        messages.map((message) => message.id),
+        messages.map((message) => message.accountId),
+        batchId,
+        messages.map((message) => message.channel),
+        messages.map((message) => message.recipient.value),
+        messages.map((message) => JSON.stringify(message.content)),
+        messages.map((message) => JSON.stringify(message.metadata)),
+        messages.map((message) => message.status),
+        messages.map((message) => message.attempts),
+        messages.map((message) => message.lastProvider),
+        messages.map((message) => message.scheduledAt),
+        messages.map((message) => message.acceptedAt),
+      ],
+    );
+
+    const events = messages.flatMap((message) => message.events.map((
+      event,
+      index,
+    ) => ({
+      message,
+      event,
+      seq: index + 1,
+    })));
+
+    await this.#pool.query(
+      INSERT_EVENTS,
+      [
+        events.map((row) => row.message.id),
+        events.map((row) => row.message.acceptedAt),
+        events.map((row) => row.seq),
+        events.map((row) => row.event.type),
+        events.map((row) => row.event.at),
+        events.map((row) => row.event.attempt),
+        events.map((row) => row.event.provider),
+        events.map((row) => row.event.reason),
+      ],
+    );
   }
 
   /** {@inheritDoc MessageRepository.findById} */

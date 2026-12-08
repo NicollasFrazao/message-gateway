@@ -1,10 +1,12 @@
-import type { IdempotencyRecord, IdempotencyStore } from '../application/ports.js';
+import type { IdempotencyKeyReference, IdempotencyNamespace, IdempotencyRecord, IdempotencyStore } from '../application/ports.js';
 import type { Queryable } from './database.js';
 
 /** A row of `idempotency_keys`, as `pg` returns it. */
 interface IdempotencyRow {
   account_id: string;
+  namespace: IdempotencyNamespace;
   key: string;
+  resource_id: string | null;
   fingerprint: string;
   response_status: number;
   response_headers: Record<string, string>;
@@ -12,16 +14,57 @@ interface IdempotencyRow {
   created_at: Date;
 }
 
+/** The namespace of the keys {@link PostgresIdempotencyStore.tryLock} and `find` take. */
+const MESSAGE_NAMESPACE: IdempotencyNamespace = 'message';
+
 /**
- * Takes a transaction-scoped advisory lock on the account's key, without waiting.
+ * The advisory lock id of an account's key in a namespace: a 64-bit hash of the account and the key.
  *
  * @remarks
- * The lock id is a 64-bit hash of the account and the key. The account is prefixed with its length,
- * so no pair of account and key writes the same text as another pair (`ab` + `c` and `a` + `bc`
- * differ). A hash collision between two keys only makes one of them wait for the other's retry.
+ * The account is prefixed with its length, so no pair of account and key writes the same text as
+ * another pair (`ab` + `c` and `a` + `bc` differ). The namespace is the seed of the hash (0 for
+ * messages, 1 for batches), so a batch key and a message key that read alike get unrelated ids. A
+ * hash collision between two keys only makes one of them wait for the other's retry.
  */
+const LOCK_ID = `
+  hashtextextended(
+    length($1::text) || ':' || $1::text || keys.key,
+    CASE keys.namespace WHEN 'message' THEN 0 ELSE 1 END
+  )`;
+
+/** Takes transaction-scoped advisory locks on every key at once, without waiting. */
 const TRY_LOCK = `
-  SELECT pg_try_advisory_xact_lock(hashtextextended(length($1::text) || ':' || $1::text || $2::text, 0)) AS locked`;
+  SELECT bool_and(pg_try_advisory_xact_lock(${LOCK_ID})) AS locked
+    FROM unnest($2::text[], $3::text[]) AS keys(namespace, key)`;
+
+const COLUMNS = 'account_id, namespace, key, resource_id, fingerprint, response_status, response_headers, response_body, created_at';
+
+const FIND = `
+  SELECT ${COLUMNS}
+    FROM idempotency_keys
+   WHERE account_id = $1
+     AND (namespace, key) IN (SELECT * FROM unnest($2::text[], $3::text[]))`;
+
+const SAVE = `
+  INSERT INTO idempotency_keys (${COLUMNS})
+  SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::integer[], $7::jsonb[], $8::text[], $9::timestamptz[])`;
+
+/** The record of a row. */
+function toRecord(row: IdempotencyRow): IdempotencyRecord {
+  return {
+    accountId: row.account_id,
+    namespace: row.namespace,
+    key: row.key,
+    resourceId: row.resource_id,
+    fingerprint: row.fingerprint,
+    response: {
+      status: row.response_status,
+      headers: row.response_headers,
+      body: row.response_body,
+    },
+    createdAt: row.created_at,
+  };
+}
 
 /** Idempotency keys in the `idempotency_keys` table, locked with PostgreSQL advisory locks. */
 export class PostgresIdempotencyStore implements IdempotencyStore {
@@ -37,11 +80,38 @@ export class PostgresIdempotencyStore implements IdempotencyStore {
     accountId: string,
     key: string,
   ): Promise<boolean> {
-    const { rows: [row] } = await this.#pool.query<{ locked: boolean }>(
+    return this.tryLockMany(
+      accountId,
+      [
+        {
+          namespace: MESSAGE_NAMESPACE,
+          key,
+        },
+      ],
+    );
+  }
+
+  /**
+   * {@inheritDoc IdempotencyStore.tryLockMany}
+   *
+   * @remarks
+   * One statement for every key. The locks it did take before finding one held stay held until the
+   * transaction ends, which the caller does at once by failing the submission.
+   */
+  async tryLockMany(
+    accountId: string,
+    keys: readonly IdempotencyKeyReference[],
+  ): Promise<boolean> {
+    if (keys.length === 0) {
+      return true;
+    }
+
+    const { rows: [row] } = await this.#pool.query<{ locked: boolean | null }>(
       TRY_LOCK,
       [
         accountId,
-        key,
+        keys.map((reference) => reference.namespace),
+        keys.map((reference) => reference.key),
       ],
     );
 
@@ -53,46 +123,63 @@ export class PostgresIdempotencyStore implements IdempotencyStore {
     accountId: string,
     key: string,
   ): Promise<IdempotencyRecord | null> {
-    const { rows: [row] } = await this.#pool.query<IdempotencyRow>(
-      `SELECT account_id, key, fingerprint, response_status, response_headers, response_body, created_at
-         FROM idempotency_keys
-        WHERE account_id = $1 AND key = $2`,
+    const [record] = await this.findMany(
+      accountId,
       [
-        accountId,
-        key,
+        {
+          namespace: MESSAGE_NAMESPACE,
+          key,
+        },
       ],
     );
 
-    if (row === undefined) {
-      return null;
+    return record ?? null;
+  }
+
+  /** {@inheritDoc IdempotencyStore.findMany} */
+  async findMany(
+    accountId: string,
+    keys: readonly IdempotencyKeyReference[],
+  ): Promise<IdempotencyRecord[]> {
+    if (keys.length === 0) {
+      return [];
     }
 
-    return {
-      accountId: row.account_id,
-      key: row.key,
-      fingerprint: row.fingerprint,
-      response: {
-        status: row.response_status,
-        headers: row.response_headers,
-        body: row.response_body,
-      },
-      createdAt: row.created_at,
-    };
+    const { rows } = await this.#pool.query<IdempotencyRow>(
+      FIND,
+      [
+        accountId,
+        keys.map((reference) => reference.namespace),
+        keys.map((reference) => reference.key),
+      ],
+    );
+
+    return rows.map(toRecord);
   }
 
   /** {@inheritDoc IdempotencyStore.save} */
   async save(record: IdempotencyRecord): Promise<void> {
+    await this.saveMany([record]);
+  }
+
+  /** {@inheritDoc IdempotencyStore.saveMany} */
+  async saveMany(records: readonly IdempotencyRecord[]): Promise<void> {
+    if (records.length === 0) {
+      return;
+    }
+
     await this.#pool.query(
-      `INSERT INTO idempotency_keys (account_id, key, fingerprint, response_status, response_headers, response_body, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      SAVE,
       [
-        record.accountId,
-        record.key,
-        record.fingerprint,
-        record.response.status,
-        JSON.stringify(record.response.headers),
-        record.response.body,
-        record.createdAt,
+        records.map((record) => record.accountId),
+        records.map((record) => record.namespace),
+        records.map((record) => record.key),
+        records.map((record) => record.resourceId),
+        records.map((record) => record.fingerprint),
+        records.map((record) => record.response.status),
+        records.map((record) => JSON.stringify(record.response.headers)),
+        records.map((record) => record.response.body),
+        records.map((record) => record.createdAt),
       ],
     );
   }

@@ -3,6 +3,7 @@ import { describe, it } from 'vitest';
 import { accountRepositoryContract } from '../contract/account-repository.contract.js';
 import { apiKeyRepositoryContract } from '../contract/api-key-repository.contract.js';
 import { idempotencyStoreContract } from '../contract/idempotency-store.contract.js';
+import { messageBatchRepositoryContract } from '../contract/message-batch-repository.contract.js';
 import { messageRepositoryContract } from '../contract/message-repository.contract.js';
 import { optOutRepositoryContract } from '../contract/opt-out-repository.contract.js';
 import { outboxContract } from '../contract/outbox.contract.js';
@@ -10,6 +11,7 @@ import { submissionUnitOfWorkContract } from '../contract/submission-unit-of-wor
 import { InMemoryAccountRepository, InMemoryApiKeyRepository, InMemoryOptOutRepository } from '../support/in-memory-repositories.js';
 import {
   InMemoryIdempotencyStore,
+  InMemoryMessageBatchRepository,
   InMemoryMessageRepository,
   InMemoryOutbox,
   InMemorySubmissionUnitOfWork,
@@ -46,6 +48,15 @@ describe('MessageRepository in memory', () => {
   it.each(messageRepositoryContract)('$name', async ({ check }) => {
     await check({
       messages: new InMemoryMessageRepository(),
+      existingAccount,
+    });
+  });
+});
+
+describe('MessageBatchRepository in memory', () => {
+  it.each(messageBatchRepositoryContract)('$name', async ({ check }) => {
+    await check({
+      batches: new InMemoryMessageBatchRepository(),
       existingAccount,
     });
   });

@@ -35,6 +35,8 @@ and every route inherits them by registering through the route registry (`RouteR
 | `GET` | `/v1/messages` | Bearer | a page of the account's messages, **newest first**, without their events; filters `status`, `channel`, `batch_id`, `created_from`, `created_to` (see [Messages](#messages)) |
 | `GET` | `/v1/messages/{id}` | Bearer | one message of the account with its events; `404` for an unknown id or another account's |
 | `GET` | `/v1/messages/{id}/events` | Bearer | a page of the message's events, oldest first; `404` for an unknown id or another account's |
+| `POST` | `/v1/message-batches` | Bearer | `201` with the outcome of each of 1 to 1000 messages and `Location`, never `207`; needs `Idempotency-Key` (see [Message batches](#message-batches)) |
+| `GET` | `/v1/message-batches/{id}` | Bearer | one batch of the account, with the outcome of each item; `404` for an unknown id or another account's |
 
 ## Authentication
 
@@ -117,8 +119,8 @@ client receives, so any change to the resource, or to which items a page holds, 
   **304** with no body and the same `ETag`.
 - Only 200s are tagged; errors never carry an `ETag`.
 - The document lists `If-None-Match` as an optional header parameter of every conditional route.
-- Today: `GET /v1/opt-outs`, `GET /v1/opt-outs/{id}`, `GET /v1/messages`, `GET /v1/messages/{id}`
-  and `GET /v1/messages/{id}/events`.
+- Today: `GET /v1/opt-outs`, `GET /v1/opt-outs/{id}`, `GET /v1/messages`, `GET /v1/messages/{id}`,
+  `GET /v1/messages/{id}/events` and `GET /v1/message-batches/{id}`.
 
 ## Opt-outs
 
@@ -173,16 +175,57 @@ An opt-out is a recipient an account must no longer send to on one channel.
   | --- | --- |
   | `status` | in this status: `accepted`, `queued`, `sending`, `sent`, `delivered`, `failed`, `rejected` |
   | `channel` | of this channel: `email`, `sms`, `push` |
-  | `batch_id` | of this batch, 1 to 128 characters; every message is a single submission today, so any value matches nothing |
+  | `batch_id` | submitted in this batch, 1 to 128 characters: the messages the batch created, not those its items replayed |
   | `created_from` | created at or after this ISO 8601 date-time with an offset (inclusive) |
   | `created_to` | created before this date-time (exclusive) |
 
   A `created_from` at or after `created_to` is a 422 pointing at `/created_to`; an unknown status or
   channel, or a date-time without an offset, is a 422 pointing at its parameter.
 
+## Message batches
+
+- `POST /v1/message-batches` takes `{"messages": [...]}`: 1 to 1000 messages, each as
+  `POST /v1/messages` takes it, plus an optional `idempotency_key` of its own.
+- The answer is **201** with `Location: /v1/message-batches/{id}` whatever became of the items,
+  **never 207**: the status says the batch was stored, and each item has its own result.
+
+  ```json
+  {
+    "id": "…", "item_count": 3, "accepted_count": 1, "replayed_count": 0,
+    "rejected_count": 1, "invalid_count": 1, "created_at": "2026-12-08T10:00:00.000Z",
+    "results": [
+      { "outcome": "accepted", "message_id": "…", "problem": null },
+      { "outcome": "invalid", "message_id": null, "problem": {
+          "type": "urn:message-gateway:problem:invalid_recipient", "title": "Unprocessable Entity",
+          "status": 422, "code": "invalid_recipient", "detail": "…",
+          "errors": [{ "pointer": "/messages/1/recipient", "detail": "…" }] } },
+      { "outcome": "rejected", "message_id": "…", "problem": null }
+    ]
+  }
+  ```
+
+  | Outcome | The item |
+  | --- | --- |
+  | `accepted` | is a new message, queued |
+  | `rejected` | is a new message whose recipient opted out, refused at once (as a single submission would be) |
+  | `replayed` | carried a key used before for the same message, which is not created again; `message_id` is that message's |
+  | `invalid` | broke a rule; no message, and `problem` says why, as problem details without a `request_id`, its pointer into the item: `/messages/3/recipient`, `/messages/3/content`, `/messages/3/idempotency_key`, or `/messages/3` for the item as a whole |
+
+  The four counts add up to `item_count`, and `results` is in the order of the request.
+- An item's `idempotency_key` is checked as a single submission's key ([Idempotency](#idempotency)):
+  the keys share one namespace, so a key used for `POST /v1/messages` and the same message is a
+  replay, another message under it is `invalid` with `idempotency_key_reused`, and a single
+  submission under a batch item's key replays that item's message. Two items of a batch with the
+  same key behave as two submissions in order. An item key held by a request still running makes
+  the whole batch a **409**.
+- Only a batch that is wrong as a whole fails: no `Idempotency-Key` (400), a body that does not
+  match the schema, no item or more than 1000 (422 at `/messages`).
+- `GET /v1/message-batches/{id}` answers the same representation, with a weak `ETag`. The messages
+  a batch created are listed with `GET /v1/messages?batch_id={id}`.
+
 ## Idempotency
 
-Every `POST /v1/messages` needs an `Idempotency-Key` header: any text of 1 to 255 characters the
+Every `POST /v1/messages` and `POST /v1/message-batches` needs an `Idempotency-Key` header: any text of 1 to 255 characters the
 client chooses, such as a UUID per logical message ([ADR 0005](adr/0005-idempotency-stored-with-the-response.md)).
 
 | Case | Answer |
@@ -197,6 +240,9 @@ client chooses, such as a UUID per logical message ([ADR 0005](adr/0005-idempote
 - "The same request" is compared by fingerprint, after normalisation: the phone number written with
   separators, or metadata keys in another order, are the same request.
 - Keys are per account: two accounts may use the same key.
+- The key of a batch lives in a namespace of its own: the same text used as a batch key and as a
+  message key stands for two unrelated requests. A batch's fingerprint covers its items as sent, in
+  order, with their keys.
 - A request refused before the transaction (validation, a domain rule) stores nothing, so the key
   can be used again once the request is fixed.
 

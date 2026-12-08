@@ -4,6 +4,7 @@
 // through what this file hands it.
 import { Authenticator } from './application/authenticate.js';
 import { getAccount } from './application/get-account.js';
+import { messageBatchUseCases } from './application/message-batches.js';
 import { messageUseCases } from './application/messages.js';
 import { optOutUseCases } from './application/opt-outs.js';
 import { loadConfig } from './config.js';
@@ -12,6 +13,7 @@ import { cryptoKeyGenerator, uuidIdGenerator } from './infrastructure/crypto-key
 import { createPool, pingDatabase } from './infrastructure/database.js';
 import { PostgresAccountRepository } from './infrastructure/postgres-account-repository.js';
 import { PostgresApiKeyRepository } from './infrastructure/postgres-api-key-repository.js';
+import { PostgresMessageBatchRepository } from './infrastructure/postgres-message-batch-repository.js';
 import { PostgresMessageRepository } from './infrastructure/postgres-message-repository.js';
 import { PostgresOptOutRepository } from './infrastructure/postgres-opt-out-repository.js';
 import { PostgresSubmissionUnitOfWork } from './infrastructure/postgres-submission-unit-of-work.js';
@@ -23,6 +25,7 @@ const config = loadConfig();
 const pool = createPool(config.databaseUrl);
 const accounts = new PostgresAccountRepository(pool);
 const optOuts = new PostgresOptOutRepository(pool);
+const unitOfWork = new PostgresSubmissionUnitOfWork(pool);
 
 const authenticator = new Authenticator({
   apiKeys: new PostgresApiKeyRepository(pool),
@@ -43,8 +46,14 @@ const app = buildApp({
     ids: uuidIdGenerator,
   }),
   messages: messageUseCases({
-    unitOfWork: new PostgresSubmissionUnitOfWork(pool),
+    unitOfWork,
     messages: new PostgresMessageRepository(pool),
+    clock: systemClock,
+    ids: uuidIdGenerator,
+  }),
+  batches: messageBatchUseCases({
+    unitOfWork,
+    batches: new PostgresMessageBatchRepository(pool),
     clock: systemClock,
     ids: uuidIdGenerator,
   }),

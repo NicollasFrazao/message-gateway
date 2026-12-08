@@ -37,7 +37,8 @@ start the process.
 - `test/contract/` — one list of cases per repository port (`account-repository.contract.ts`,
   `api-key-repository.contract.ts`, `opt-out-repository.contract.ts`,
   `message-repository.contract.ts` (including `listEvents` by `seq` and `list` newest first with
-  each filter and the cursor), `idempotency-store.contract.ts`, `outbox.contract.ts`,
+  each filter and the cursor), `idempotency-store.contract.ts` (with the `...Many` methods and namespaces), `outbox.contract.ts`,
+  `message-batch-repository.contract.ts`,
   `submission-unit-of-work.contract.ts`: commit, rollback, the scope seeing its own writes, and a key
   held until the transaction ends). `test/unit/repositories.in-memory.test.ts` and
   `test/integration/repositories.postgres.test.ts` run every case with `it.each`, so the in-memory
@@ -81,6 +82,7 @@ cannot drift from the API.
 | `schema-accounts.test.ts` | raw SQL against each constraint of `accounts` and `api_keys`: burst below the rate, rate 0, id and name lengths, a hash of 31 or 33 bytes, a duplicate hash, a key for an unknown account, a revocation before the creation |
 | `schema-opt-outs.test.ts` | raw SQL against each constraint of `opt_outs` |
 | `schema-messages.test.ts` | raw SQL against every CHECK, foreign key and primary key of `messages`, `message_events`, `outbox` and `idempotency_keys`, the indexes, and the trigger that refuses `UPDATE` and `DELETE` on `message_events` |
+| `schema-message-batches.test.ts` | raw SQL against every CHECK of `message_batches` (1 to 1000 items, counts ≥ 0 adding up, one result per item, a jsonb array), its primary key and index, and the `namespace` and `resource_id` of `idempotency_keys` |
 | `repositories.postgres.test.ts` | the repository contracts against PostgreSQL |
 | `create-account.test.ts` | the stored `key_hash` is the SHA-256 of the key, and the key is nowhere in the table |
 | `http/auth.test.ts` | a created key authenticates; missing, malformed and unknown keys get 401 + `WWW-Authenticate: Bearer`; a revoked key works until the 1 s TTL, then 401 |
@@ -89,6 +91,7 @@ cannot drift from the API.
 | `http/openapi.test.ts` | the document is served without a key, and its schemas compile as JSON Schema 2020-12 |
 | `http/opt-outs.test.ts` | the opt-out routes: idempotent creation, 404 across accounts, pagination, ETags |
 | `http/messages.test.ts` | 20 concurrent submissions with one key give one message and one outbox row, each answer a 201 with the same bytes or a 409 with `Retry-After`; a replay after the commit is byte for byte with the same `Location`; another body is 422 `idempotency_key_reused`; no key 400, a key over 255 characters 422; an unknown property 422 with its pointer; an opted-out recipient 201 `rejected` without an outbox row; a schedule sets `available_at`; metadata and push data keys unchanged; 304; 404 across accounts |
+| `http/message-batches.test.ts` | a batch of valid, invalid, replayed (a key of an earlier single submission) and opted-out items: the counts, each outcome, the pointers `/messages/1/recipient` and `/messages/5/idempotency_key`, read back through `Location` byte for byte, 304, `GET /v1/messages?batch_id=` listing exactly the created messages, a batch replay, a single submission replaying an item's key; the batch key apart from message keys, 422 for another body; 1001 items and none 422, no key 400; one `INSERT` per table for a batch of 50 (counted on `pg.Client.prototype.query`); 404 across accounts |
 | `http/message-lists.test.ts` | events oldest first (`accepted` then `queued`; `accepted` then `rejected` with `opted_out`), a page at a time with `Link`, 304, 404 across accounts, a message-list cursor refused at `/cursor`; the message list newest first across three pages with no message twice and none of another account, without events, 304; each filter (`status`, `channel`, `batch_id`, `created_from` inclusive, `created_to` exclusive); 422 for `created_from >= created_to` at `/created_to` and for each invalid parameter. A ticking clock makes the creation times one second apart |
 
 ## Writing a new test

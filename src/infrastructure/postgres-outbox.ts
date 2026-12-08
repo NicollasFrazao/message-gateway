@@ -22,4 +22,22 @@ export class PostgresOutbox implements Outbox {
       ],
     );
   }
+
+  /** {@inheritDoc Outbox.addMany} */
+  async addMany(entries: readonly OutboxEntry[]): Promise<void> {
+    if (entries.length === 0) {
+      return;
+    }
+
+    await this.#pool.query(
+      `INSERT INTO outbox (message_id, message_created_at, partition_key, available_at)
+       SELECT * FROM unnest($1::text[], $2::timestamptz[], $3::text[], $4::timestamptz[])`,
+      [
+        entries.map((entry) => entry.messageId),
+        entries.map((entry) => entry.messageCreatedAt),
+        entries.map((entry) => entry.partitionKey),
+        entries.map((entry) => entry.availableAt),
+      ],
+    );
+  }
 }
