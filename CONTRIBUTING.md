@@ -87,7 +87,7 @@ Code, comments, docs, commits, issues and pull requests are in English.
 After the repository is published, configure on GitHub:
 
 - **Branch ruleset on `master`**: require a pull request; require the status checks `lint`,
-  `typecheck`, `architecture`, `unused`, `test`, `audit`, `context`, `commitlint` and
+  `typecheck`, `architecture`, `unused`, `openapi`, `test`, `audit`, `context`, `commitlint` and
   `CodeQL`; block force pushes; require linear history.
 - **Code security**: enable secret scanning, push protection, Dependabot alerts and private
   vulnerability reporting (used by [SECURITY.md](SECURITY.md)).

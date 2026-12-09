@@ -57,10 +57,10 @@ scaffoldVersion: "2.0.0"
 
 ## CI (`.github/workflows/ci.yml`)
 
-One job per check: `lint`, `typecheck`, `architecture`, `unused`, `test` (with coverage, against a
+One job per check: `lint`, `typecheck`, `architecture`, `unused`, `openapi` (`npm run lint:openapi`:
+the document `scripts/openapi-dump.ts` dumps, linted by Redocly with the rules in `redocly.yaml`), `test` (with coverage, against a
 `postgres:16-alpine` service and a `redis:7-alpine` service with
 `REDIS_URL: redis://localhost:6379`), `audit` (`npm audit --omit=dev --audit-level=high`), `context`, and
-`commitlint` (pull requests only, every commit of the PR). `lint:openapi` runs in `npm run gate` but
-has no CI job yet ([tech-debt.md](tech-debt.md), TD-08). CodeQL runs in its own workflow
+`commitlint` (pull requests only, every commit of the PR). CodeQL runs in its own workflow
 (`codeql.yml`), the board sync and the delivery agent in `pipeline.yml`, and Dependabot opens weekly
 updates for npm (grouped), GitHub Actions and the docker compose image.
