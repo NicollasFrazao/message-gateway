@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { QueueIncident } from '../../../src/application/ports.js';
-import type { LeasedDelivery, LeaseStore } from '../../../src/infrastructure/lease-consumer.js';
+import type { LeasedDelivery, LeaseStore, SettleEntry } from '../../../src/infrastructure/lease-consumer.js';
 import { consumeLeases } from '../../../src/infrastructure/lease-consumer.js';
 import { FakeClock, ManualTimer } from '../../support/fakes.js';
 
@@ -25,9 +25,7 @@ const LEASED: LeasedDelivery = {
 function storeWith(overrides: Partial<LeaseStore>): LeaseStore {
   return {
     claim: vi.fn().mockResolvedValue([]),
-    ack: vi.fn().mockResolvedValue(true),
-    retryLater: vi.fn().mockResolvedValue(true),
-    release: vi.fn().mockResolvedValue(true),
+    settle: vi.fn((entries: readonly SettleEntry[]) => Promise.resolve(entries.map(() => true))),
     ...overrides,
   };
 }
@@ -111,7 +109,7 @@ describe('consumeLeases', () => {
   it('releases the rows of a claim that returns after the abort, without handling them', async () => {
     const controller = new AbortController();
     const handler = vi.fn();
-    const release = vi.fn().mockResolvedValue(true);
+    const settle = vi.fn().mockResolvedValue([true]);
 
     const summary = await consumeLeases(
       {
@@ -121,7 +119,7 @@ describe('consumeLeases', () => {
 
             return Promise.resolve([LEASED]);
           },
-          release,
+          settle,
         }),
         clock: new FakeClock(),
         timer: new ManualTimer(),
@@ -137,10 +135,12 @@ describe('consumeLeases', () => {
 
     expect(handler).not.toHaveBeenCalled();
 
-    expect(release).toHaveBeenCalledWith(
-      LEASED,
-      undefined,
-    );
+    expect(settle).toHaveBeenCalledWith([
+      {
+        leased: LEASED,
+        verdict: { kind: 'release' },
+      },
+    ]);
 
     expect(summary.released).toBe(1);
   });
@@ -156,7 +156,7 @@ describe('consumeLeases', () => {
           claim: vi.fn()
             .mockResolvedValueOnce([LEASED])
             .mockResolvedValue([]),
-          ack: () => {
+          settle: () => {
             controller.abort();
 
             return Promise.reject(failure);
@@ -166,7 +166,7 @@ describe('consumeLeases', () => {
         timer: new ManualTimer(),
         timing: TIMING,
       },
-      () => Promise.resolve({ kind: 'ack' }),
+      () => Promise.resolve([{ kind: 'ack' }]),
       {
         concurrency: 1,
         signal: controller.signal,

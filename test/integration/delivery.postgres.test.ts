@@ -602,8 +602,6 @@ describe('delivery through the PostgreSQL outbox', () => {
         EMAIL,
       );
 
-      const smsIds = await addQueued(10);
-
       const slow = new ScriptedProvider(
         'email_slow',
         'email',
@@ -640,8 +638,16 @@ describe('delivery through the PostgreSQL outbox', () => {
         8,
       );
 
-      // The slow provider holds its two calls; the time does not move, so the e-mails it turned away
-      // are not due again, and the fast provider's messages take the other slots.
+      // The e-mails come as one batch, which keeps its six slots while the slow provider holds two of
+      // its calls; the time does not move, so the e-mails it turned away are not due again.
+      await until(
+        timer,
+        () => Promise.resolve(slow.calls.length === 2),
+      );
+
+      // Queued after: the fast provider's messages come in later batches and take the two other slots.
+      const smsIds = await addQueued(10);
+
       await until(
         timer,
         async () => (await Promise.all(smsIds.map(statusOf))).every((status) => status === 'sent'),

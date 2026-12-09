@@ -3,13 +3,13 @@ import type {
   Clock,
   ConsumeOptions,
   ConsumeSummary,
-  DeliveryHandler,
+  DeliveryBatchHandler,
   MessageQueue,
   OutboxEntry,
   QueueSnapshot,
   Timer,
 } from '../../src/application/ports.js';
-import type { ClaimRequest, LeasedDelivery, LeaseStore, LeaseTiming } from '../../src/infrastructure/lease-consumer.js';
+import type { ClaimRequest, LeasedDelivery, LeaseStore, LeaseTiming, SettleEntry } from '../../src/infrastructure/lease-consumer.js';
 import { consumeLeases } from '../../src/infrastructure/lease-consumer.js';
 import type { InMemoryOutbox, OutboxDrainState } from './in-memory-submission.js';
 
@@ -41,7 +41,7 @@ export class InMemoryMessageQueue implements MessageQueue {
 
   /** {@inheritDoc MessageQueue.consume} */
   consume(
-    handler: DeliveryHandler,
+    handler: DeliveryBatchHandler,
     options: ConsumeOptions,
   ): Promise<ConsumeSummary> {
     return consumeLeases(
@@ -137,81 +137,52 @@ export class InMemoryMessageQueue implements MessageQueue {
   }
 
   #store(): LeaseStore {
-    const { entries } = this.#outbox;
-
     return {
       claim: (request) => Promise.resolve(this.#claim(request)),
-      ack: (leased) => {
-        const entry = this.#claimedEntry(leased);
-
-        if (entry !== undefined) {
-          entries.splice(
-            entries.indexOf(entry),
-            1,
-          );
-        }
-
-        return Promise.resolve(entry !== undefined);
-      },
-      retryLater: (
-        leased,
-        at,
-      ) => {
-        const entry = this.#claimedEntry(leased);
-
-        if (entry !== undefined) {
-          const retried = {
-            ...entry,
-            availableAt: at,
-          };
-
-          entries.splice(
-            entries.indexOf(entry),
-            1,
-            retried,
-          );
-
-          this.#outbox.drainState.set(
-            retried,
-            { attempts: this.#stateOf(entry).attempts + 1 },
-          );
-        }
-
-        return Promise.resolve(entry !== undefined);
-      },
-      release: (
-        leased,
-        at,
-      ) => {
-        const entry = this.#claimedEntry(leased);
-
-        if (entry !== undefined) {
-          const state = this.#stateOf(entry);
-
-          delete state.claim;
-
-          if (at !== undefined) {
-            const released = {
-              ...entry,
-              availableAt: at,
-            };
-
-            entries.splice(
-              entries.indexOf(entry),
-              1,
-              released,
-            );
-
-            this.#outbox.drainState.set(
-              released,
-              state,
-            );
-          }
-        }
-
-        return Promise.resolve(entry !== undefined);
-      },
+      settle: (entries) => Promise.resolve(entries.map((entry) => this.#settleOne(entry))),
     };
+  }
+
+  /** Applies `entry`'s verdict while its claim is held, and gives whether it was. */
+  #settleOne({
+    leased,
+    verdict,
+  }: SettleEntry): boolean {
+    const entry = this.#claimedEntry(leased);
+
+    if (entry === undefined) {
+      return false;
+    }
+
+    const { entries } = this.#outbox;
+    const state = this.#stateOf(entry);
+
+    if (verdict.kind === 'ack') {
+      entries.splice(
+        entries.indexOf(entry),
+        1,
+      );
+
+      return true;
+    }
+
+    const requeued = {
+      ...entry,
+      availableAt: verdict.at ?? entry.availableAt,
+    };
+
+    entries.splice(
+      entries.indexOf(entry),
+      1,
+      requeued,
+    );
+
+    this.#outbox.drainState.set(
+      requeued,
+      { attempts: state.attempts + (verdict.kind === 'retry_later' ? 1 : 0) },
+    );
+
+    return true;
   }
 }
 

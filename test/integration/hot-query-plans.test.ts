@@ -314,7 +314,7 @@ const HOT_QUERIES: readonly HotQuery[] = [
         () => {
           controller.abort();
 
-          return Promise.resolve({ kind: 'release' });
+          return Promise.resolve([{ kind: 'release' }]);
         },
         {
           concurrency: 8,

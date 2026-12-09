@@ -678,11 +678,23 @@ export type DeliveryVerdict =
 export type DeliveryHandler = (delivery: ClaimedDelivery) => Promise<DeliveryVerdict>;
 
 /**
+ * Handles the deliveries of one claimed batch and says what becomes of each row, in the order the
+ * deliveries were given.
+ *
+ * @remarks
+ * A throw, or a result whose length differs from the batch's, retries every row of the batch.
+ */
+export type DeliveryBatchHandler = (deliveries: readonly ClaimedDelivery[]) => Promise<readonly DeliveryVerdict[]>;
+
+/**
  * Something that went wrong while consuming, which the loop survived.
  *
  * @remarks
  * `lost_lease`: the row's claim was no longer this consumer's when its verdict arrived (the lease
- * expired and another consumer claimed it, or the row is gone), so the verdict changed nothing. `handler_failed`: the handler threw, and the row was retried as `retry_later` would.
+ * expired and another consumer claimed it, or the row is gone), so the verdict changed nothing; it is
+ * reported row by row, so the other rows of a batch still apply. `handler_failed`: the batch handler
+ * threw or gave a result of the wrong length, and the row was retried as `retry_later` would; it is
+ * reported once for each row of the batch.
  * `store_failed`: claiming or applying a verdict failed; the lease expiring makes the row due again.
  */
 export type QueueIncident =
@@ -702,11 +714,11 @@ export type QueueIncident =
 
 /** How {@link MessageQueue.consume} runs. */
 export interface ConsumeOptions {
-  /** The most handlers running at once, a positive integer. */
+  /** The most deliveries in flight at once, over every batch being handled, a positive integer. */
   readonly concurrency: number;
   /** Stops the loop: nothing is claimed after it aborts. */
   readonly signal: AbortSignal;
-  /** How long, after `signal` aborts, the handlers still running may take before their rows are released. */
+  /** How long, after `signal` aborts, the batches still running may take before their rows are released. */
   readonly shutdownDeadlineMs: number;
   /** Told about each {@link QueueIncident}, such as to log it; it must not throw. */
   readonly onIncident?: (incident: QueueIncident) => void;
@@ -731,20 +743,22 @@ export interface ConsumeSummary {
  */
 export interface MessageQueue {
   /**
-   * Claims due rows and hands each one to `handler`, until `options.signal` aborts.
+   * Claims due rows and hands each claim's rows to `handler` as one batch, until `options.signal` aborts.
    *
    * @remarks
-   * On abort, it stops claiming, waits up to `shutdownDeadlineMs` for the handlers still running,
-   * then releases the rows of those that have not finished; their late verdicts are ignored. A
-   * handler that throws has its row retried, and the loop keeps running.
+   * The verdicts of a batch are settled together, each fenced by its own row's claim. A handler that
+   * throws, or that returns a result of the wrong length, has every row of its batch retried, and the
+   * loop keeps running. On abort, it stops claiming, waits up to `shutdownDeadlineMs` for the batches
+   * still running, then releases every row of those that have not finished; their late verdicts are
+   * ignored.
    *
-   * @param handler - What to do with each claimed delivery.
+   * @param handler - What to do with the deliveries of each claimed batch.
    * @param options - The concurrency, the stop signal and the shutdown deadline.
    *
    * @returns What was done, once the loop has stopped and the unfinished rows are released.
    */
   consume(
-    handler: DeliveryHandler,
+    handler: DeliveryBatchHandler,
     options: ConsumeOptions,
   ): Promise<ConsumeSummary>;
 

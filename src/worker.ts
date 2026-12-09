@@ -1,5 +1,5 @@
 // Composition root of the worker process. It drains the outbox: claims due
-// rows under leases and delivers each message through the simulated providers
+// rows under leases, in batches, and delivers each message through the simulated providers
 // of the configuration, routed past the providers whose circuit breaker,
 // shared with every worker in Redis, is open. At most WORKER_MAX_IN_FLIGHT
 // deliveries run at once, and at most PROVIDER_<NAME>_CONCURRENCY of them call
@@ -12,6 +12,7 @@
 // up to WORKER_SHUTDOWN_DEADLINE_MS, releases the rows of those that have not
 // finished, and only then closes the pool.
 import { Bulkheads } from './application/bulkheads.js';
+import { deliverEach } from './application/deliver-batch.js';
 import { deliverMessage } from './application/deliver-message.js';
 import { maintenanceWarnings, runMaintenance } from './application/maintenance.js';
 import { loadConfig } from './config.js';
@@ -40,8 +41,8 @@ const LEASE_MS = 60_000;
 // How long an idle drain waits before looking for due rows again.
 const POLL_INTERVAL_MS = 500;
 
-// How long after a delivery threw (the database or a provider unreachable)
-// its row is due again.
+// How long after a delivery threw (the database or a provider unreachable),
+// or its whole batch failed, its row is due again.
 const FAILURE_RETRY_DELAY_MS = 5000;
 
 // How long a message whose provider is at its bulkhead limit waits before it is
@@ -141,10 +142,30 @@ const delivery = {
 
 const draining = new AbortController();
 
+// Each claimed batch is delivered message by message, all at once; a delivery that throws is retried
+// alone, and each message's delivery is its own transaction.
 const drain = queue.consume(
-  async (claimed) => deliverMessage(
-    delivery,
-    claimed,
+  deliverEach(
+    async (claimed) => deliverMessage(
+      delivery,
+      claimed,
+    ),
+    {
+      clock: systemClock,
+      failureRetryDelayMs: FAILURE_RETRY_DELAY_MS,
+      onDeliveryFailed: (
+        claimed,
+        error,
+      ) => {
+        console.error(
+          'worker delivery failed',
+          {
+            messageId: claimed.messageId,
+            error,
+          },
+        );
+      },
+    },
   ),
   {
     concurrency: config.workerMaxInFlight,

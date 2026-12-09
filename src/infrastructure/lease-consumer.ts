@@ -3,7 +3,7 @@ import type {
   Clock,
   ConsumeOptions,
   ConsumeSummary,
-  DeliveryHandler,
+  DeliveryBatchHandler,
   DeliveryVerdict,
   QueueIncident,
   Timer,
@@ -25,12 +25,18 @@ export interface ClaimRequest {
   readonly leaseExpiresAt: Date;
 }
 
+/** A verdict to apply to the row of a claim. */
+export interface SettleEntry {
+  readonly leased: LeasedDelivery;
+  readonly verdict: DeliveryVerdict;
+}
+
 /**
- * The few operations on stored rows the consume loop needs, each one atomic.
+ * The few operations on stored rows the consume loop needs.
  *
  * @remarks
- * `ack`, `retryLater` and `release` apply only while the row still carries the claim's token, and
- * answer whether they did; `false` means the claim was lost.
+ * A verdict applies only while its row still carries the claim's token; `settle` answers, row by row,
+ * whether it did, and `false` means that row's claim was lost.
  */
 export interface LeaseStore {
   /**
@@ -41,32 +47,18 @@ export interface LeaseStore {
   claim(request: ClaimRequest): Promise<LeasedDelivery[]>;
 
   /**
-   * Removes the row.
+   * Applies each entry's verdict to its row, and ends its claim: `ack` removes the row, `retry_later`
+   * makes it due at its time and counts a delivery, `release` counts none and makes it due at its time
+   * when given, leaving it due as it was otherwise.
+   *
+   * @remarks
+   * Atomic row by row, not as a whole: a row whose claim was lost is left alone and the others apply.
+   *
+   * @returns Whether each entry's claim was still held, in the order of `entries`.
    *
    * @throws Whatever the store throws when it cannot be reached.
    */
-  ack(leased: LeasedDelivery): Promise<boolean>;
-
-  /**
-   * Makes the row due at `at`, counts a delivery and ends the claim.
-   *
-   * @throws Whatever the store throws when it cannot be reached.
-   */
-  retryLater(
-    leased: LeasedDelivery,
-    at: Date,
-  ): Promise<boolean>;
-
-  /**
-   * Ends the claim without counting a delivery, making the row due at `at` when given and leaving it
-   * due as it was otherwise.
-   *
-   * @throws Whatever the store throws when it cannot be reached.
-   */
-  release(
-    leased: LeasedDelivery,
-    at?: Date,
-  ): Promise<boolean>;
+  settle(entries: readonly SettleEntry[]): Promise<readonly boolean[]>;
 }
 
 /** The durations a queue runs with. */
@@ -75,7 +67,7 @@ export interface LeaseTiming {
   readonly leaseMs: number;
   /** How long an idle consumer waits before it looks for due rows again. */
   readonly pollIntervalMs: number;
-  /** How long after a handler throws its row becomes due again. */
+  /** How long after a batch handler fails the rows of its batch become due again. */
   readonly failureRetryDelayMs: number;
 }
 
@@ -87,9 +79,9 @@ export interface LeaseConsumerDependencies {
   readonly timing: LeaseTiming;
 }
 
-/** A delivery being handled, and whether its handler has returned. */
+/** A claimed batch being handled, and whether its handler has returned. */
 interface InFlight {
-  readonly leased: LeasedDelivery;
+  readonly batch: readonly LeasedDelivery[];
   readonly done: Promise<void>;
   isHandled: boolean;
 }
@@ -102,18 +94,21 @@ interface Counts {
   lostLeases: number;
 }
 
-/** One call of `consume`: its in-flight deliveries, its counts, and the abort it watches for. */
+/** The verdict that ends a claim without counting a delivery, leaving the row due as it was. */
+const RELEASE: DeliveryVerdict = { kind: 'release' };
+
+/** One call of `consume`: its batches in flight, its counts, and the abort it watches for. */
 class ConsumeRun {
   readonly #dependencies: LeaseConsumerDependencies;
 
-  readonly #handler: DeliveryHandler;
+  readonly #handler: DeliveryBatchHandler;
 
   readonly #options: ConsumeOptions;
 
   readonly #inFlight = new Set<InFlight>();
 
-  // Released at the deadline: their late verdicts are ignored, since the claim is no longer theirs.
-  readonly #abandoned = new Set<LeasedDelivery>();
+  // Released at the deadline: their late verdicts are ignored, since the claims are no longer theirs.
+  readonly #abandoned = new Set<InFlight>();
 
   readonly #aborted: Promise<void>;
 
@@ -126,7 +121,7 @@ class ConsumeRun {
 
   constructor(
     dependencies: LeaseConsumerDependencies,
-    handler: DeliveryHandler,
+    handler: DeliveryBatchHandler,
     options: ConsumeOptions,
   ) {
     this.#dependencies = dependencies;
@@ -160,22 +155,36 @@ class ConsumeRun {
     return { ...this.#counts };
   }
 
-  // Claims what the free slots allow, then waits: for a slot when every one is busy, or for the poll
-  // interval (or a handler finishing) when fewer rows were due than slots were free.
+  // The deliveries of every batch in flight: what the concurrency bounds.
+  #deliveriesInFlight(): number {
+    let count = 0;
+
+    for (const entry of this.#inFlight) {
+      count += entry.batch.length;
+    }
+
+    return count;
+  }
+
+  // Claims what the free slots allow as one batch, then waits: for a batch to finish when every slot
+  // is busy, or for the poll interval (or a batch finishing) when fewer rows were due than slots were free.
   async #step(): Promise<void> {
-    const free = this.#options.concurrency - this.#inFlight.size;
+    const free = this.#options.concurrency - this.#deliveriesInFlight();
 
     if (free > 0) {
       const claimed = await this.#claim(free);
 
       if (this.#options.signal.aborted) {
-        await Promise.all(claimed.map(async (leased) => this.#release(leased)));
+        await this.#settle(claimed.map((leased) => ({
+          leased,
+          verdict: RELEASE,
+        })));
 
         return;
       }
 
-      for (const leased of claimed) {
-        this.#start(leased);
+      if (claimed.length > 0) {
+        this.#start(claimed);
       }
 
       if (claimed.length === free) {
@@ -187,11 +196,11 @@ class ConsumeRun {
   }
 
   async #waitForWork(): Promise<void> {
-    const handlers = [...this.#inFlight].map((entry) => entry.done);
+    const batches = [...this.#inFlight].map((entry) => entry.done);
 
-    if (this.#inFlight.size >= this.#options.concurrency) {
+    if (this.#deliveriesInFlight() >= this.#options.concurrency) {
       await Promise.race([
-        ...handlers,
+        ...batches,
         this.#aborted,
       ]);
 
@@ -201,7 +210,7 @@ class ConsumeRun {
     const woken = new AbortController();
 
     await Promise.race([
-      ...handlers,
+      ...batches,
       this.#dependencies.timer.wait(
         this.#dependencies.timing.pollIntervalMs,
         AbortSignal.any([
@@ -233,19 +242,26 @@ class ConsumeRun {
     }
   }
 
-  #start(leased: LeasedDelivery): void {
+  #start(batch: readonly LeasedDelivery[]): void {
     const entry: InFlight = {
-      leased,
+      batch,
       isHandled: false,
       done: Promise.resolve().then(async () => {
-        const verdict = await this.#verdictOf(leased);
+        const verdicts = await this.#verdictsOf(batch);
 
         entry.isHandled = true;
 
-        await this.#apply(
+        if (this.#abandoned.has(entry)) {
+          return;
+        }
+
+        await this.#settle(batch.map((
           leased,
-          verdict,
-        );
+          index,
+        ) => ({
+          leased,
+          verdict: verdicts[index] ?? RELEASE,
+        })));
       }).finally(() => {
         this.#inFlight.delete(entry);
       }),
@@ -254,10 +270,34 @@ class ConsumeRun {
     this.#inFlight.add(entry);
   }
 
-  async #verdictOf(leased: LeasedDelivery): Promise<DeliveryVerdict> {
+  async #verdictsOf(batch: readonly LeasedDelivery[]): Promise<readonly DeliveryVerdict[]> {
     try {
-      return await this.#handler(leased.delivery);
+      const verdicts = await this.#handler(batch.map((leased) => leased.delivery));
+
+      if (verdicts.length === batch.length) {
+        return verdicts;
+      }
+
+      return this.#failed(
+        batch,
+        new Error(`The batch handler returned ${String(verdicts.length)} verdicts for ${String(batch.length)} deliveries.`),
+      );
     } catch (error) {
+      return this.#failed(
+        batch,
+        error,
+      );
+    }
+  }
+
+  // Every row of a failed batch is retried and reported: the handler said nothing usable about any of them.
+  #failed(
+    batch: readonly LeasedDelivery[],
+    error: unknown,
+  ): DeliveryVerdict[] {
+    const at = new Date(this.#dependencies.clock.now().getTime() + this.#dependencies.timing.failureRetryDelayMs);
+
+    return batch.map((leased) => {
       this.#report({
         kind: 'handler_failed',
         delivery: leased.delivery,
@@ -266,78 +306,42 @@ class ConsumeRun {
 
       return {
         kind: 'retry_later',
-        at: new Date(this.#dependencies.clock.now().getTime() + this.#dependencies.timing.failureRetryDelayMs),
+        at,
       };
-    }
+    });
   }
 
-  async #apply(
-    leased: LeasedDelivery,
-    verdict: DeliveryVerdict,
-  ): Promise<void> {
-    if (this.#abandoned.has(leased)) {
+  async #settle(entries: readonly SettleEntry[]): Promise<void> {
+    if (entries.length === 0) {
       return;
     }
 
-    await this.#settle(
-      leased,
-      verdict,
-    );
-  }
+    let applied: readonly boolean[];
 
-  async #settle(
-    leased: LeasedDelivery,
-    verdict: DeliveryVerdict,
-  ): Promise<void> {
     try {
-      const isApplied = await this.#write(
-        leased,
-        verdict,
-      );
-
-      if (isApplied) {
-        this.#count(verdict);
-
-        return;
-      }
-
-      this.#counts.lostLeases += 1;
-
-      this.#report({
-        kind: 'lost_lease',
-        delivery: leased.delivery,
-      });
+      applied = await this.#dependencies.store.settle(entries);
     } catch (error) {
       this.#report({
         kind: 'store_failed',
         error,
       });
+
+      return;
     }
-  }
 
-  #write(
-    leased: LeasedDelivery,
-    verdict: DeliveryVerdict,
-  ): Promise<boolean> {
-    const { store } = this.#dependencies;
+    for (const [
+      index,
+      entry,
+    ] of entries.entries()) {
+      if (applied[index] === true) {
+        this.#count(entry.verdict);
+      } else {
+        this.#counts.lostLeases += 1;
 
-    switch (verdict.kind) {
-      case 'ack': {
-        return store.ack(leased);
-      }
-
-      case 'retry_later': {
-        return store.retryLater(
-          leased,
-          verdict.at,
-        );
-      }
-
-      case 'release': {
-        return store.release(
-          leased,
-          verdict.at,
-        );
+        this.#report({
+          kind: 'lost_lease',
+          delivery: entry.leased.delivery,
+        });
       }
     }
   }
@@ -361,7 +365,7 @@ class ConsumeRun {
     }
   }
 
-  // After the abort: waits for the handlers until the deadline, releases the rows of those still
+  // After the abort: waits for the batches until the deadline, releases every row of those still
   // running, and waits for the verdicts of those that returned to be written.
   async #stop(): Promise<void> {
     const finished = new AbortController();
@@ -380,22 +384,18 @@ class ConsumeRun {
     const unfinished = remaining.filter((entry) => !entry.isHandled);
 
     for (const entry of unfinished) {
-      this.#abandoned.add(entry.leased);
+      this.#abandoned.add(entry);
     }
 
     await Promise.all([
-      ...unfinished.map(async (entry) => this.#release(entry.leased)),
+      this.#settle(unfinished.flatMap((entry) => entry.batch.map((leased) => ({
+        leased,
+        verdict: RELEASE,
+      })))),
       ...remaining
         .filter((entry) => entry.isHandled)
         .map((entry) => entry.done),
     ]);
-  }
-
-  async #release(leased: LeasedDelivery): Promise<void> {
-    await this.#settle(
-      leased,
-      { kind: 'release' },
-    );
   }
 
   #report(incident: QueueIncident): void {
@@ -405,18 +405,19 @@ class ConsumeRun {
 
 /**
  * Runs the consume loop of a {@link MessageQueue} over `dependencies.store`, until `options.signal`
- * aborts and the unfinished deliveries are released.
+ * aborts and the unfinished batches are released.
  *
  * @remarks
- * Every adapter of the port shares this loop, so they differ only in how rows are stored.
+ * Every adapter of the port shares this loop, so they differ only in how rows are stored. Each claim
+ * is one batch: one handler call, and one `settle` of all its verdicts.
  *
  * @param dependencies - The store, the clock leases are measured on, the timer and the durations.
- * @param handler - What to do with each claimed delivery.
+ * @param handler - What to do with the deliveries of each claimed batch.
  * @param options - The concurrency, the stop signal and the shutdown deadline.
  */
 export async function consumeLeases(
   dependencies: LeaseConsumerDependencies,
-  handler: DeliveryHandler,
+  handler: DeliveryBatchHandler,
   options: ConsumeOptions,
 ): Promise<ConsumeSummary> {
   return new ConsumeRun(

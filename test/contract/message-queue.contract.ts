@@ -2,6 +2,7 @@ import { expect } from 'vitest';
 import type {
   ClaimedDelivery,
   ConsumeSummary,
+  DeliveryBatchHandler,
   DeliveryHandler,
   DeliveryVerdict,
   MessageQueue,
@@ -49,10 +50,15 @@ interface Consumer {
   readonly summary: Promise<ConsumeSummary>;
 }
 
+/** A batch handler that runs `handler` for each delivery of the batch at once; a throw fails the batch. */
+function eachOf(handler: DeliveryHandler): DeliveryBatchHandler {
+  return async (deliveries) => Promise.all(deliveries.map(handler));
+}
+
 /** Starts consuming `queue` with `handler`, until the returned controller aborts. */
 function startConsumer(
   queue: MessageQueue,
-  handler: DeliveryHandler,
+  handler: DeliveryBatchHandler,
   concurrency: number,
 ): Consumer {
   const controller = new AbortController();
@@ -131,7 +137,7 @@ export const messageQueueContract: readonly ContractCase<MessageQueueFixture>[] 
         4,
       ].map(() => startConsumer(
         newQueue(),
-        handler,
+        eachOf(handler),
         8,
       ));
 
@@ -170,11 +176,11 @@ export const messageQueueContract: readonly ContractCase<MessageQueueFixture>[] 
       // Concurrency 1: with its only slot taken, the crashed consumer never claims again.
       const crashed = startConsumer(
         newQueue(),
-        () => {
+        eachOf(() => {
           crashedStarted.resolve(undefined);
 
           return crashedHandler.promise;
-        },
+        }),
         1,
       );
 
@@ -185,12 +191,12 @@ export const messageQueueContract: readonly ContractCase<MessageQueueFixture>[] 
 
       const survivor = startConsumer(
         newQueue(),
-        (delivery) => {
+        eachOf((delivery) => {
           reclaimed.push(delivery);
           reclaimedStarted.resolve(undefined);
 
           return Promise.resolve(ACK);
-        },
+        }),
         8,
       );
 
@@ -233,7 +239,7 @@ export const messageQueueContract: readonly ContractCase<MessageQueueFixture>[] 
     },
   },
   {
-    name: 'retry_later makes the row due at its time and counts a delivery; release makes it due at once and counts none',
+    name: 'hands a claim\'s rows to the handler as one batch and applies each verdict to its own row',
     check: async ({
       newQueue,
       clock,
@@ -241,29 +247,33 @@ export const messageQueueContract: readonly ContractCase<MessageQueueFixture>[] 
       rows,
     }) => {
       const [
+        ackedId,
         retriedId,
         releasedId,
-      ] = await addDue(2);
+      ] = await addDue(3);
 
       const retryAt = new Date(clock.now().getTime() + 60_000);
       const controller = new AbortController();
-      const seen: string[] = [];
+      const batches: string[][] = [];
 
-      // Both rows come in one claim; the second call stops the loop, so neither is claimed again.
+      // The three rows come in one claim; the call stops the loop, so none is claimed again.
       const summary = await newQueue().consume(
-        (delivery) => {
-          seen.push(delivery.messageId);
+        (deliveries) => {
+          batches.push(deliveries.map((delivery) => delivery.messageId));
+          controller.abort();
 
-          if (seen.length === 2) {
-            controller.abort();
-          }
+          return Promise.resolve(deliveries.map((delivery): DeliveryVerdict => {
+            if (delivery.messageId === ackedId) {
+              return ACK;
+            }
 
-          return Promise.resolve(delivery.messageId === retriedId
-            ? {
-                kind: 'retry_later',
-                at: retryAt,
-              }
-            : { kind: 'release' });
+            return delivery.messageId === retriedId
+              ? {
+                  kind: 'retry_later',
+                  at: retryAt,
+                }
+              : { kind: 'release' };
+          }));
         },
         {
           concurrency: 8,
@@ -272,14 +282,27 @@ export const messageQueueContract: readonly ContractCase<MessageQueueFixture>[] 
         },
       );
 
+      expect(batches).toEqual([
+        [
+          ackedId,
+          retriedId,
+          releasedId,
+        ],
+      ]);
+
       expect(summary).toEqual({
-        acked: 0,
+        acked: 1,
         retried: 1,
         released: 1,
         lostLeases: 0,
       });
 
       const after = await rows();
+
+      expect(rowOf(
+        after,
+        ackedId,
+      )).toBeUndefined();
 
       expect(rowOf(
         after,
@@ -306,6 +329,111 @@ export const messageQueueContract: readonly ContractCase<MessageQueueFixture>[] 
     },
   },
   {
+    name: 'in a batch where one row lost its claim, counts only that row as a lost lease and applies the others',
+    check: async ({
+      newQueue,
+      clock,
+      addDue,
+      rows,
+    }) => {
+      const [
+        stolenId,
+        retriedId,
+        releasedId,
+      ] = await addDue(3);
+
+      const held = deferred<readonly DeliveryVerdict[]>();
+      const heldStarted = deferred<undefined>();
+
+      const holder = startConsumer(
+        newQueue(),
+        () => {
+          heldStarted.resolve(undefined);
+
+          return held.promise;
+        },
+        3,
+      );
+
+      await heldStarted.promise;
+
+      // Past the lease, another consumer takes the earliest row alone, acks it and stops.
+      clock.advance(QUEUE_TIMING.leaseMs);
+
+      const thiefController = new AbortController();
+
+      const thief = await newQueue().consume(
+        (deliveries) => {
+          thiefController.abort();
+
+          return Promise.resolve(deliveries.map(() => ACK));
+        },
+        {
+          concurrency: 1,
+          signal: thiefController.signal,
+          shutdownDeadlineMs: SHUTDOWN_DEADLINE_MS,
+        },
+      );
+
+      expect(thief.acked).toBe(1);
+
+      const retryAt = new Date(clock.now().getTime() + 60_000);
+
+      // Stopped first, so the released row is not claimed again once the batch is settled.
+      holder.controller.abort();
+
+      held.resolve([
+        ACK,
+        {
+          kind: 'retry_later',
+          at: retryAt,
+        },
+        { kind: 'release' },
+      ]);
+
+      await nextTurn();
+
+      expect(await stop(holder)).toEqual({
+        acked: 0,
+        retried: 1,
+        released: 1,
+        lostLeases: 1,
+      });
+
+      expect(holder.incidents).toEqual([
+        {
+          kind: 'lost_lease',
+          delivery: expect.objectContaining({ messageId: stolenId }) as unknown,
+        },
+      ]);
+
+      const after = await rows();
+
+      expect(rowOf(
+        after,
+        stolenId,
+      )).toBeUndefined();
+
+      expect(rowOf(
+        after,
+        retriedId,
+      )).toEqual({
+        messageId: retriedId,
+        attempts: 1,
+        availableAt: retryAt,
+        isClaimed: false,
+      });
+
+      expect(rowOf(
+        after,
+        releasedId,
+      )).toMatchObject({
+        attempts: 0,
+        isClaimed: false,
+      });
+    },
+  },
+  {
     name: 'release with a time makes the row due then and counts no delivery, and the row is not claimed before it',
     check: async ({
       newQueue,
@@ -321,7 +449,7 @@ export const messageQueueContract: readonly ContractCase<MessageQueueFixture>[] 
 
       const consumer = startConsumer(
         newQueue(),
-        () => {
+        eachOf(() => {
           claims.push(clock.now());
 
           if (claims.length === 1) {
@@ -334,7 +462,7 @@ export const messageQueueContract: readonly ContractCase<MessageQueueFixture>[] 
           reclaimed.resolve(undefined);
 
           return Promise.resolve(ACK);
-        },
+        }),
         1,
       );
 
@@ -376,91 +504,111 @@ export const messageQueueContract: readonly ContractCase<MessageQueueFixture>[] 
     },
   },
   {
-    name: 'on abort, acks a handler that finishes before the deadline, releases an unfinished one, and claims nothing more',
+    name: 'on abort, acks a batch that finishes before the deadline, releases a batch still running whole, ignores its late verdicts, and claims nothing more',
     check: async ({
       newQueue,
       timer,
       addDue,
       rows,
     }) => {
-      const [
-        finishingId,
-        unfinishedId,
-      ] = await addDue(2);
+      const [finishingId] = await addDue(1);
+      const verdicts: Deferred<readonly DeliveryVerdict[]>[] = [];
+      const batches: string[][] = [];
 
-      const verdicts = new Map<string, Deferred<DeliveryVerdict>>();
-      const bothStarted = deferred<undefined>();
-      const seen: string[] = [];
+      const started = [
+        deferred<undefined>(),
+        deferred<undefined>(),
+      ];
 
       const consumer = startConsumer(
         newQueue(),
-        (delivery) => {
-          const verdict = deferred<DeliveryVerdict>();
+        (deliveries) => {
+          const verdict = deferred<readonly DeliveryVerdict[]>();
 
-          seen.push(delivery.messageId);
-
-          verdicts.set(
-            delivery.messageId,
-            verdict,
-          );
-
-          if (verdicts.size === 2) {
-            bothStarted.resolve(undefined);
-          }
+          started[batches.length]?.resolve(undefined);
+          batches.push(deliveries.map((delivery) => delivery.messageId));
+          verdicts.push(verdict);
 
           return verdict.promise;
         },
         8,
       );
 
-      await bothStarted.promise;
+      await started[0]?.promise;
+
+      // Due after the first claim: the next poll claims both as a second batch.
+      const unfinishedIds = await addDue(2);
+
+      await timer.waitingFor(QUEUE_TIMING.pollIntervalMs);
+      timer.fire();
+      await started[1]?.promise;
       consumer.controller.abort();
 
       const [lateId] = await addDue(1);
 
       await timer.waitingFor(SHUTDOWN_DEADLINE_MS);
-      verdicts.get(finishingId ?? '')?.resolve(ACK);
+      verdicts[0]?.resolve([ACK]);
       await nextTurn();
       timer.fire();
 
       expect(await consumer.summary).toEqual({
         acked: 1,
         retried: 0,
-        released: 1,
+        released: 2,
         lostLeases: 0,
       });
 
-      verdicts.get(unfinishedId ?? '')?.resolve(ACK);
+      verdicts[1]?.resolve([
+        ACK,
+        ACK,
+      ]);
+
       await nextTurn();
 
       const after = await rows();
 
-      expect(seen.toSorted(byText)).toEqual([
-        finishingId,
-        unfinishedId,
-      ].toSorted(byText));
+      expect(batches).toEqual([
+        [finishingId],
+        unfinishedIds,
+      ]);
 
       expect(rowOf(
         after,
         finishingId,
       )).toBeUndefined();
 
-      expect(rowOf(
-        after,
-        unfinishedId,
-      )).toMatchObject({
-        attempts: 0,
-        isClaimed: false,
-      });
+      for (const unfinishedId of unfinishedIds) {
+        expect(rowOf(
+          after,
+          unfinishedId,
+        )).toMatchObject({
+          attempts: 0,
+          isClaimed: false,
+        });
+      }
 
       expect(rowOf(
         after,
         lateId,
       )).toMatchObject({ isClaimed: false });
+
+      expect(consumer.incidents).toEqual([]);
     },
   },
-  {
-    name: 'retries the row of a handler that throws, reports it, and keeps the loop running',
+  ...[
+    {
+      failure: 'throws',
+      fail: (error: Error) => Promise.reject(error),
+    },
+    {
+      failure: 'returns a result of the wrong length',
+      fail: () => Promise.resolve([ACK]),
+    },
+  ].map(({
+    failure,
+    fail,
+  }): ContractCase<MessageQueueFixture> => ({
+    name: `retries every row of a batch whose handler ${failure}, reports each one, and keeps the loop running`,
     check: async ({
       newQueue,
       clock,
@@ -468,23 +616,23 @@ export const messageQueueContract: readonly ContractCase<MessageQueueFixture>[] 
       addDue,
       rows,
     }) => {
-      const [failingId] = await addDue(1);
-      const failure = new Error('handler crashed');
+      const failingIds = await addDue(2);
+      const error = new Error('handler crashed');
       const nextHandled = deferred<undefined>();
-      const seen: string[] = [];
+      const batches: string[][] = [];
 
       const consumer = startConsumer(
         newQueue(),
-        (delivery) => {
-          seen.push(delivery.messageId);
+        (deliveries) => {
+          batches.push(deliveries.map((delivery) => delivery.messageId));
 
-          if (delivery.messageId === failingId) {
-            return Promise.reject(failure);
+          if (batches.length === 1) {
+            return fail(error);
           }
 
           nextHandled.resolve(undefined);
 
-          return Promise.resolve(ACK);
+          return Promise.resolve(deliveries.map(() => ACK));
         },
         8,
       );
@@ -498,34 +646,38 @@ export const messageQueueContract: readonly ContractCase<MessageQueueFixture>[] 
 
       expect(await stop(consumer)).toEqual({
         acked: 1,
-        retried: 1,
+        retried: 2,
         released: 0,
         lostLeases: 0,
       });
 
-      expect(seen).toEqual([
-        failingId,
-        nextId,
+      expect(batches).toEqual([
+        failingIds,
+        [nextId],
       ]);
 
-      expect(consumer.incidents).toEqual([
-        {
-          kind: 'handler_failed',
-          delivery: expect.objectContaining({ messageId: failingId }) as unknown,
-          error: failure,
-        },
-      ]);
+      expect(consumer.incidents).toEqual(failingIds.map((failingId) => ({
+        kind: 'handler_failed',
+        delivery: expect.objectContaining({ messageId: failingId }) as unknown,
+        error: failure === 'throws' ? error : expect.any(Error) as unknown,
+      })));
 
-      expect(await rows()).toEqual([
-        {
-          messageId: failingId,
-          attempts: 1,
-          availableAt: new Date(clock.now().getTime() + QUEUE_TIMING.failureRetryDelayMs),
-          isClaimed: false,
-        },
-      ]);
+      const retryAt = new Date(clock.now().getTime() + QUEUE_TIMING.failureRetryDelayMs);
+
+      expect((await rows()).toSorted((
+        left,
+        right,
+      ) => byText(
+        left.messageId,
+        right.messageId,
+      ))).toEqual(failingIds.toSorted(byText).map((failingId) => ({
+        messageId: failingId,
+        attempts: 1,
+        availableAt: retryAt,
+        isClaimed: false,
+      })));
     },
-  },
+  })),
   {
     name: 'stats count the due rows no consumer holds',
     check: async ({
@@ -539,11 +691,11 @@ export const messageQueueContract: readonly ContractCase<MessageQueueFixture>[] 
 
       const consumer = startConsumer(
         newQueue(),
-        () => {
+        eachOf(() => {
           started.resolve(undefined);
 
           return held.promise;
-        },
+        }),
         1,
       );
 
