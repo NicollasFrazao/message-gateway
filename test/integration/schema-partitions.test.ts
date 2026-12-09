@@ -258,6 +258,7 @@ describe('007_partition_messages_by_month.sql', () => {
         expect(await migrate(scratch)).toEqual([
           '007_partition_messages_by_month.sql',
           '008_opt_outs_primary_key.sql',
+          '009_hot_query_indexes.sql',
         ]);
 
         const after = await Promise.all(tables.map(([

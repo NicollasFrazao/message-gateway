@@ -294,9 +294,9 @@ An empty variable counts as unset.
 | Table | Migration | Holds |
 | --- | --- | --- |
 | `accounts` | `002_accounts.sql` | `id` (1 to 128 characters), `name` (1 to 200 after trimming), `rate_limit_per_sec` > 0, `burst` ≥ `rate_limit_per_sec`, `created_at` |
-| `api_keys` | `003_api_keys.sql` | `id`, `account_id` → `accounts`, `key_hash` (32 bytes, unique), `key_prefix`, `created_at`, `revoked_at` (≥ `created_at`), indexed by `account_id` |
+| `api_keys` | `003_api_keys.sql` | `id`, `account_id` → `accounts`, `key_hash` (32 bytes, unique), `key_prefix`, `created_at`, `revoked_at` (≥ `created_at`); not indexed by `account_id` since `009_hot_query_indexes.sql`, which no query reads it by |
 | `opt_outs` | `004_opt_outs.sql`, `008_opt_outs_primary_key.sql` | `id` (1 to 128 characters), `account_id` → `accounts`, `channel` (`email`, `sms`, `push`), `recipient` (normalised, 1 to 4096 characters, trimmed), `created_at`; primary key (`id`) since 008, unique (`account_id`, `channel`, `recipient`), indexed by (`account_id`, `channel`, `created_at`, `id`) |
-| `messages` | `005_messages.sql`, `007_partition_messages_by_month.sql` | `id` (1 to 128), `account_id` → `accounts`, `batch_id` (nullable, 1 to 128, no foreign key), `channel`, `recipient` (as in `opt_outs`), `content` and `metadata` (jsonb objects), `status` (the seven of `MessageStatus`), `attempts` ≥ 0, `last_provider`, `scheduled_at`, `created_at`; primary key (`id`, `created_at`), indexed by (`account_id`, `created_at DESC`, `id DESC`); **partitioned by month** on `created_at` since 007 |
+| `messages` | `005_messages.sql`, `007_partition_messages_by_month.sql`, `009_hot_query_indexes.sql` | `id` (1 to 128), `account_id` → `accounts`, `batch_id` (nullable, 1 to 128, no foreign key), `channel`, `recipient` (as in `opt_outs`), `content` and `metadata` (jsonb objects), `status` (the seven of `MessageStatus`), `attempts` ≥ 0, `last_provider`, `scheduled_at`, `created_at`; primary key (`id`, `created_at`), indexed by (`account_id`, `created_at DESC`, `id DESC`) and, for the messages of a batch since 009, by (`account_id`, `batch_id`, `created_at DESC`, `id DESC`) `WHERE batch_id IS NOT NULL`; **partitioned by month** on `created_at` since 007 |
 | `message_events` | `005_messages.sql`, `007_partition_messages_by_month.sql` | (`message_id`, `message_created_at`) → `messages`, `seq` ≥ 1, `type` (a status), `at`, `attempt` (null or ≥ 1), `provider`, `reason`; primary key (`message_id`, `message_created_at`, `seq`); **append-only**: a trigger refuses `UPDATE` and `DELETE`; **partitioned by month** on `message_created_at` since 007 |
 | `outbox` | `005_messages.sql` | (`message_id`, `message_created_at`) → `messages` and primary key, `partition_key` (the account id, 1 to 128), `available_at` (indexed), `attempts` ≥ 0 |
 | `idempotency_keys` | `005_messages.sql`, `006_message_batches.sql` | `account_id` → `accounts`, `namespace` (`message` or `batch`, default `message`, since 006), `key` (1 to 255), `resource_id` (the message or batch the key created; nullable, 1 to 128, since 006), `fingerprint`, `response_status` (100 to 599), `response_headers` (jsonb object), `response_body` (text, the exact bytes), `created_at` (indexed); primary key (`account_id`, `namespace`, `key`) |
@@ -315,9 +315,10 @@ Ids are server-generated UUIDs stored as `text`.
   `PARTITION BY RANGE (message_created_at)`, one partition per UTC month, named `<table>_YYYY_MM`
   (`messages_2026_12` holds `[2026-12-01 00:00 UTC, 2027-01-01 00:00 UTC)`), plus
   `<table>_default`, where a row whose month has no partition lands instead of failing the insert.
-- The keys, CHECKs, foreign keys, the `messages_account_created` index and the append-only trigger
-  are declared on the parents, so every partition gets them, the ones created later included. A key
-  violation names the partition's index (`messages_2026_12_pkey`).
+- The keys, CHECKs, foreign keys, the `messages_account_created` and
+  `messages_account_batch_created` indexes and the append-only trigger are declared on the parents,
+  so every partition gets them, the ones created later included. A key violation names the
+  partition's index (`messages_2026_12_pkey`).
 - `ensure_monthly_partition(parent regclass, month date)` creates one month's partition and answers
   `created`, `exists` or `blocked` (the default partition already holds rows of that month: nothing
   is done, and a `WARNING` is raised instead of an error). `PostgresDatabaseMaintenance` calls it
