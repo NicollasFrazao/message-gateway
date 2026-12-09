@@ -3,6 +3,8 @@
 - Status: accepted
 - Date: 2026-12-08
 - Updated: 2026-12-09, retention, idempotency key expiry and the scheduling in the worker (#53)
+- Updated: 2026-12-09, the indexes of the hot queries (#54), the pool sizes and PgBouncer (#55), and
+  the tests that prove each criterion of #10 (#56)
 
 ## Context
 
@@ -90,6 +92,20 @@ schedule        the worker, hourly, one instance at a time (pg_try_advisory_xact
 - **No extension** (option 4): the function is thirty lines of PL/pgSQL, and the managed PostgreSQL
   offerings do not all ship `pg_partman`.
 
+- **The hot queries stay on index scans across the partitions.** With 100,000 messages over six
+  months, every hot query plans a scan of its index and no full scan of a relation of 1,000 rows or
+  more. `009_hot_query_indexes.sql` adds `messages_account_batch_created` for the listing by batch,
+  drops `api_keys_account_id`, which no query read, and comments every index that stays without a hot
+  query using it. The plan of each query is in the
+  [database specialist](../../agents/database-specialist.md) playbook, "Hot queries and their indexes".
+- **Each process has a pool of a known size, behind PgBouncer in transaction mode.**
+  `API_DATABASE_POOL_SIZE` (10) and `WORKER_DATABASE_POOL_SIZE` (3, at least 2: maintenance holds its
+  lock on one connection and works on another) keep the sum of the pools within PgBouncer's
+  `default_pool_size`, and that within PostgreSQL's `max_connections`
+  ([architecture.md](../architecture.md), "Connection budget and PgBouncer"). Nothing on the pooled
+  path keeps session state, which is why the locks above are transaction-scoped; `npm run migrate`,
+  whose lock spans several transactions, connects directly (`MIGRATION_DATABASE_URL`).
+
 ### What stays unpartitioned, and why
 
 | Table | Why it is not partitioned |
@@ -122,3 +138,22 @@ schedule        the worker, hourly, one instance at a time (pg_try_advisory_xact
   nothing else; one without workers needs `npm run maintenance` from a cron job.
 - The maintenance lock holds a transaction open for the length of a run, so
   `idle_in_transaction_session_timeout`, if set, must be longer than a run.
+
+## How it is proven
+
+Each criterion of #10 that does not depend on the worker drain or on webhooks has a named test:
+
+| Criterion | Test |
+| --- | --- |
+| `npm run gate` passes with coverage of at least 80% | `test/unit/coverage-gate.test.ts`, "the coverage gate": the gate runs `test:coverage`, whose thresholds are 80% on all four metrics over `src/`; the `test` CI job runs it |
+| The conversion migration runs on a seeded database without losing a row | `test/integration/schema-partitions.test.ts`, "007_partition_messages_by_month.sql › keeps every row of messages, message_events and outbox, in the partition of its month" (count and checksum per table) |
+| Months past retention are dropped whole, events first, without a `DELETE`; recent months, months ahead, default partitions and opt-outs stay | `test/integration/maintenance-retention.test.ts`, "retention by dropping monthly partitions" |
+| A month with undelivered work is never dropped | the same file, "skips and reports a month with a pending outbox row, and drops the others" |
+| Idempotency keys expire after 24 hours, in batches | the same file, "idempotency key expiry" |
+| One maintenance run at a time | the same file, "one maintenance run at a time" |
+| The months ahead are created, and a missed month degrades to the default partition | `test/integration/schema-partitions.test.ts`, "npm run maintenance" and "stores a row whose month has no partition in the default partition" |
+| The hot queries stay on index scans with 100,000 seeded messages | `test/integration/hot-query-plans.test.ts`, "the hot queries, with 100,000 seeded messages" and "the indexes of the tables the hot queries read" |
+| The pools fit the connection budget, and nothing on the pooled path keeps session state | `test/unit/config.test.ts` (pool sizes), `test/unit/infrastructure/session-state.test.ts`, and `test/integration/pgbouncer.test.ts` where `PGBOUNCER_URL` is set (TD-14) |
+
+The criteria that depend on the worker drain or on webhooks wait for the last two sub-issues of #10;
+they are listed in [tech-debt.md](../tech-debt.md), TD-15 and TD-16.

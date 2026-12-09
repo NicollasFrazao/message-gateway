@@ -14,7 +14,7 @@ Vitest 5, three projects in `vitest.config.ts`:
 
 | Project | Files | Needs | What it proves |
 | --- | --- | --- | --- |
-| `unit` | `test/unit/**/*.test.ts` | nothing | configuration parsing, every domain rule (`test/unit/domain/`), the use cases on in-memory adapters (`test/unit/application/`), the HTTP conventions and routes over fakes (`test/unit/http/`), the repository contracts in memory, and a scan of `src/infrastructure/` for session state PgBouncer in transaction mode would lose (`test/unit/infrastructure/session-state.test.ts`) |
+| `unit` | `test/unit/**/*.test.ts` | nothing | configuration parsing, the coverage gate itself (`test/unit/coverage-gate.test.ts`: `npm run gate` runs `test:coverage`, with 80% on all four metrics over `src/`), every domain rule (`test/unit/domain/`), the use cases on in-memory adapters (`test/unit/application/`), the HTTP conventions and routes over fakes (`test/unit/http/`), the repository contracts in memory, and a scan of `src/infrastructure/` for session state PgBouncer in transaction mode would lose (`test/unit/infrastructure/session-state.test.ts`) |
 | `tooling` | `eslint-rules/*.test.mjs`, `scripts/*.test.mjs` | nothing | the local ESLint rules (RuleTester) and the context-surface script |
 | `integration` | `test/integration/**/*.test.ts` | PostgreSQL, Redis | the migration runner, the schema constraints, the repository contracts in PostgreSQL, the rate limiter contract in Redis, and the HTTP routes wired as `src/api.ts` wires them |
 
@@ -22,6 +22,10 @@ Vitest 5, three projects in `vitest.config.ts`:
 branches, functions and statements** over `src/`. The entry points `src/api.ts`, `src/worker.ts`,
 `src/migrate.ts`, `src/create-account.ts` and `src/maintenance.ts` are excluded: they only wire tested parts together and
 start the process.
+
+Every acceptance criterion of #10 (partitions, retention, the hot queries at scale, the connection
+budget) is mapped to the test that proves it in
+[ADR 0011](adr/0011-monthly-partitions-and-retention-by-dropping-partitions.md), "How it is proven".
 
 ## Support code
 
