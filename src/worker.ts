@@ -1,13 +1,18 @@
-// Composition root of the worker process. Draining the outbox arrives in a
-// later phase; until then the worker builds the simulated providers of the
-// configuration, checks the database at startup and on an
-// interval, runs maintenance (partitions ahead, retention, idempotency key
-// expiry) at startup and every hour, one instance at a time across the fleet,
-// and stops cleanly on SIGINT or SIGTERM.
+// Composition root of the worker process. It drains the outbox: claims due
+// rows under leases and delivers each message through the simulated providers
+// of the configuration. It also checks the database at startup and on an
+// interval, and runs maintenance (partitions ahead, retention, idempotency key
+// expiry) at startup and every hour, one instance at a time across the fleet.
+// On SIGINT or SIGTERM it stops claiming, waits for the deliveries in flight
+// up to WORKER_SHUTDOWN_DEADLINE_MS, releases the rows of those that have not
+// finished, and only then closes the pool.
+import { deliverMessage } from './application/deliver-message.js';
 import { maintenanceWarnings, runMaintenance } from './application/maintenance.js';
 import { loadConfig } from './config.js';
 import { createPool, pingDatabase } from './infrastructure/database.js';
 import { PostgresDatabaseMaintenance } from './infrastructure/postgres-database-maintenance.js';
+import { PostgresDeliveryUnitOfWork } from './infrastructure/postgres-delivery-unit-of-work.js';
+import { PostgresMessageQueue } from './infrastructure/postgres-message-queue.js';
 import { SimulatedProvider } from './infrastructure/providers/simulated-provider.js';
 import { systemClock } from './infrastructure/system-clock.js';
 import { systemTimer } from './infrastructure/system-timer.js';
@@ -18,6 +23,17 @@ const HEARTBEAT_INTERVAL_MS = 30_000;
 // an instance that skips because another holds the lock tries again soon.
 const MAINTENANCE_INTERVAL_MS = 3_600_000;
 
+// Far longer than a send takes (the simulated latency is tens of
+// milliseconds), so a lease ends only when its worker is gone.
+const LEASE_MS = 60_000;
+
+// How long an idle drain waits before looking for due rows again.
+const POLL_INTERVAL_MS = 500;
+
+// How long after a delivery threw (the database or a provider unreachable)
+// its row is due again.
+const FAILURE_RETRY_DELAY_MS = 5000;
+
 const config = loadConfig();
 
 const pool = createPool(
@@ -27,8 +43,7 @@ const pool = createPool(
 
 const maintenance = new PostgresDatabaseMaintenance(pool);
 
-// The simulated providers, by name, which the route plans refer to; the
-// drain sends through them once it lands.
+// The simulated providers, by name, which the route plans refer to.
 const providers = new Map(config.providers.map((settings) => [
   settings.name,
   new SimulatedProvider({
@@ -48,6 +63,72 @@ console.info(
       plan.channel,
       plan.providers,
     ])),
+  },
+);
+
+const queue = new PostgresMessageQueue(
+  pool,
+  {
+    clock: systemClock,
+    timer: systemTimer,
+    leaseMs: LEASE_MS,
+    pollIntervalMs: POLL_INTERVAL_MS,
+    failureRetryDelayMs: FAILURE_RETRY_DELAY_MS,
+  },
+);
+
+const delivery = {
+  unitOfWork: new PostgresDeliveryUnitOfWork(pool),
+  providers,
+  routePlans: new Map(config.routePlans.map((plan) => [
+    plan.channel,
+    plan,
+  ])),
+  clock: systemClock,
+  retryPolicy: config.retryPolicy,
+  messageTtlSeconds: config.messageTtlSeconds,
+  random: Math.random,
+};
+
+const draining = new AbortController();
+
+const drain = queue.consume(
+  async (claimed) => deliverMessage(
+    delivery,
+    claimed,
+  ),
+  {
+    concurrency: config.workerConcurrency,
+    signal: draining.signal,
+    shutdownDeadlineMs: config.workerShutdownDeadlineMs,
+    onIncident: (incident) => {
+      if (incident.kind === 'lost_lease') {
+        console.warn(
+          'worker lost the lease of a delivery',
+          { messageId: incident.delivery.messageId },
+        );
+
+        return;
+      }
+
+      console.error(
+        `worker delivery incident: ${incident.kind}`,
+        incident.error,
+      );
+    },
+  },
+).then(
+  (summary) => {
+    console.info(
+      'worker drain stopped',
+      summary,
+    );
+  },
+  (error: unknown) => {
+    console.error(
+      'worker drain failed',
+      error,
+    );
   },
 );
 
@@ -109,8 +190,10 @@ const maintenanceTimer = setInterval(
 );
 
 async function shutdown(): Promise<void> {
+  draining.abort();
   clearInterval(heartbeat);
   clearInterval(maintenanceTimer);
+  await drain;
   await maintenanceRun;
   await pool.end();
   console.info('worker stopped');

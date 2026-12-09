@@ -461,3 +461,89 @@ describe('the delivery state machine', () => {
     }));
   });
 });
+
+describe('Message.restore', () => {
+  /** The stored form of an SMS that is `sending` its second attempt through `sms_backup`. */
+  const snapshot = {
+    id: 'msg_1',
+    accountId: 'acct_1',
+    channel: 'sms',
+    recipient: '+5511987654321',
+    content: Message.create(
+      smsDraft,
+      NOW,
+    ).content,
+    scheduledAt: later(60),
+    metadata: { orderId: 'A-1' },
+    acceptedAt: NOW,
+    status: 'sending',
+    attempts: 2,
+    lastProvider: 'sms_backup',
+  } as const;
+
+  it('rebuilds the message with its status, attempts and last provider, and no events', () => {
+    const message = Message.restore(snapshot);
+
+    expect(message).toMatchObject({
+      id: 'msg_1',
+      accountId: 'acct_1',
+      channel: 'sms',
+      scheduledAt: later(60),
+      metadata: { orderId: 'A-1' },
+      acceptedAt: NOW,
+      status: 'sending',
+      attempts: 2,
+      lastProvider: 'sms_backup',
+      events: [],
+    });
+
+    expect(message.recipient).toEqual(PhoneNumber.parse('+5511987654321'));
+  });
+
+  it('keeps guarding the state machine, and records only the moves after the restore', () => {
+    const message = Message.restore(snapshot);
+
+    expect(() => {
+      message.startAttempt(
+        later(2),
+        'sms_primary',
+      );
+    }).toThrow(IllegalTransitionError);
+
+    message.markSent(later(3));
+
+    expect(message.events).toEqual([
+      {
+        type: 'sent',
+        at: later(3),
+        attempt: 2,
+        provider: 'sms_backup',
+        reason: null,
+      },
+    ]);
+
+    expect(() => {
+      Message.restore({
+        ...snapshot,
+        status: 'failed',
+      }).enqueue(later(4));
+    }).toThrow(IllegalTransitionError);
+  });
+
+  it.each([
+    -1,
+    1.5,
+  ])('refuses %s attempts', (attempts) => {
+    expect(() => Message.restore({
+      ...snapshot,
+      attempts,
+    })).toThrow(InvalidMessageError);
+  });
+
+  it('refuses a recipient that does not parse for the channel', () => {
+    expect(() => Message.restore({
+      ...snapshot,
+      recipient: 'not a phone',
+    })).toThrow(InvalidRecipientError);
+  });
+});

@@ -5,7 +5,9 @@ import type { MaintenanceReport } from '../../src/application/maintenance.js';
 import { monthsFrom, runMaintenance } from '../../src/application/maintenance.js';
 import { migrate } from '../../src/infrastructure/migrate.js';
 import { PostgresDatabaseMaintenance } from '../../src/infrastructure/postgres-database-maintenance.js';
-import { FakeClock } from '../support/fakes.js';
+import { FakeClock, ManualTimer } from '../support/fakes.js';
+import { ScriptedProvider } from '../support/scripted-provider.js';
+import { startDrain, stopDrain, untilDrained } from './delivery-fixture.js';
 import { testPool, withScratchDatabase } from './helpers.js';
 
 const pool = testPool();
@@ -325,6 +327,86 @@ describe('retention by dropping monthly partitions', () => {
         scratch,
         'messages',
       )).not.toContain(`messages_${suffix(month(-8))}`);
+    });
+  });
+
+  it('drops a month once the drain has delivered its messages and removed their outbox rows', async () => {
+    await withHistory(async (scratch) => {
+      const accountId = await insertAccount(scratch);
+      const createdAt = midMonth(-7);
+
+      const pending = await insertMessage(
+        scratch,
+        accountId,
+        createdAt,
+      );
+
+      await scratch.query(
+        `INSERT INTO outbox (message_id, message_created_at, partition_key, available_at)
+         VALUES ($1, $2, $3, $2)`,
+        [
+          pending,
+          createdAt,
+          accountId,
+        ],
+      );
+
+      expect((await maintain(scratch)).kept.map((outcome) => outcome.status)).toEqual([
+        'referenced',
+        'referenced',
+      ]);
+
+      const setup = {
+        pool: scratch,
+        clock: new FakeClock(NOW),
+        timer: new ManualTimer(),
+        providers: [
+          new ScriptedProvider(
+            'sms_primary',
+            'sms',
+          ),
+        ],
+        // Long enough that a message months old is still sent rather than expired.
+        messageTtlSeconds: 1_000_000_000,
+      };
+
+      const drain = startDrain(
+        setup,
+        1,
+      );
+
+      await untilDrained(setup);
+
+      await stopDrain(
+        drain,
+        setup.timer,
+      );
+
+      expect(setup.providers[0]?.sends).toEqual([`${pending}:1`]);
+
+      const report = await maintain(scratch);
+
+      expect(report.kept).toEqual([]);
+
+      expect(report.retention).toEqual([
+        {
+          table: 'message_events',
+          month: month(-7),
+          status: 'dropped',
+        },
+        {
+          table: 'messages',
+          month: month(-7),
+          status: 'dropped',
+        },
+      ]);
+
+      expect(await countWhere(
+        scratch,
+        'messages',
+        'id',
+        pending,
+      )).toBe(0);
     });
   });
 

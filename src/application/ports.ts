@@ -442,6 +442,55 @@ export interface SubmissionUnitOfWork {
   run<Result>(work: (scope: SubmissionScope) => Promise<Result>): Promise<Result>;
 }
 
+/** The key of a stored message: its id and its creation time, as the outbox names it. */
+export interface MessageKey {
+  readonly messageId: string;
+  readonly messageCreatedAt: Date;
+}
+
+/**
+ * What a delivery reads and writes, bound to one transaction.
+ *
+ * @remarks
+ * A message is loaded locked until the transaction ends, so two deliveries of the same message never
+ * change it at once.
+ */
+export interface DeliveryScope {
+  /**
+   * Loads the message with this key, rebuilt with its status, attempts and last provider, or `null`
+   * when there is none.
+   *
+   * @throws Whatever {@link Message.restore} throws when the stored message no longer parses.
+   */
+  load(key: MessageKey): Promise<Message | null>;
+
+  /**
+   * Saves the status, the attempts and the last provider of a loaded message, and appends the events
+   * it recorded since it was loaded or last saved.
+   *
+   * @throws Whatever the store throws when the message does not exist.
+   */
+  save(message: Message): Promise<void>;
+}
+
+/**
+ * Runs the work of a delivery step in one transaction.
+ *
+ * @remarks
+ * The second transaction port, after {@link SubmissionUnitOfWork}, with the same rules: `work` uses
+ * only the scope it is given; everything it saves commits when it resolves, and nothing does when it
+ * throws. A delivery commits before the queue hears its verdict, and never holds a transaction open
+ * while a provider is called.
+ */
+export interface DeliveryUnitOfWork {
+  /**
+   * Runs `work` in a new transaction and commits it.
+   *
+   * @throws Whatever `work` throws, after rolling the transaction back, or whatever the store throws on commit.
+   */
+  run<Result>(work: (scope: DeliveryScope) => Promise<Result>): Promise<Result>;
+}
+
 /** What a {@link RateLimiter} decided about one consume. */
 export interface RateLimitDecision {
   /** Whether the bucket held `cost` tokens and gave them up. */

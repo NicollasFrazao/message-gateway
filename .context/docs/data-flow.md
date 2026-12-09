@@ -159,13 +159,65 @@ src/migrate.ts -> loadConfig() -> createPool(DATABASE_URL, 1) -> migrate(pool)
   pg_advisory_unlock
 ```
 
+## Today: the worker drains the outbox
+
+```
+src/worker.ts -> PostgresMessageQueue.consume(deliverMessage, WORKER_CONCURRENCY, signal,
+                 WORKER_SHUTDOWN_DEADLINE_MS)
+claim   UPDATE outbox SET locked_until = now + 60 s, claim_token = new uuid
+          FROM (SELECT due rows, lease absent or over, ORDER BY available_at FOR UPDATE SKIP LOCKED)
+deliverMessage(claim)
+  transaction 1   BEGIN READ COMMITTED                 (PostgresDeliveryUnitOfWork, one pool client)
+    SELECT ... FROM messages WHERE id AND created_at FOR UPDATE -> Message.restore
+      no row                     -> COMMIT; ack
+      sent, delivered, failed,
+      rejected                   -> COMMIT; ack, no provider call            (a redelivery)
+      queued, deadline passed    -> fail(expired); save; COMMIT; ack
+                                    deadline = MESSAGE_TTL_SECONDS after scheduled_at ?? created_at
+      queued                     -> nextProvider(route plan, last provider, no breakers yet)
+                                    startAttempt -> sending, attempts + 1, last_provider
+                                    UPDATE messages; INSERT message_events (seq after the last)
+                                    COMMIT
+      sending                    -> COMMIT; the same attempt again                (a crash after
+                                    transaction 1, or a rate-limited call)
+  provider.send({ idempotencyKey: messageId:attempt, ... })   no transaction open
+  transaction 2   BEGIN READ COMMITTED
+    SELECT ... FOR UPDATE -> Message.restore
+      no longer this attempt     -> COMMIT; ack when done, release when queued  (another worker
+                                    took it over after the lease ended; the verdict is fenced anyway)
+      rate_limited               -> nothing saved; retry_later at its retryAt, still sending
+                                    (or fail(expired) when retryAt is past the deadline)
+      decideAfterAttempt(RETRY_* policy, result, attempt, now, deadline)
+        accepted                 -> markSent; save; COMMIT; ack
+        transient_error, timeout -> enqueue(reason = the result's kind); save; COMMIT;
+                                    retry_later at now + full-jitter backoff
+        permanent_error          -> fail(permanent_error); save; COMMIT; ack
+        last attempt failed      -> fail(attempts_exhausted); save; COMMIT; ack
+        retry past the deadline  -> fail(expired); save; COMMIT; ack
+verdict  ack: DELETE outbox; retry_later: available_at = at, attempts + 1; release: clear the claim
+         each fenced by claim_token: no row matched -> lost_lease, logged, nothing changed
+SIGTERM  stop claiming; wait up to WORKER_SHUTDOWN_DEADLINE_MS; release the rows still in flight;
+         wait for a maintenance run in flight; close the pool
+```
+
+Where it can fail, and what follows:
+
+| Failure point | What is committed | What happens next |
+| --- | --- | --- |
+| Crash or error before transaction 1 commits | nothing | the lease ends (or the handler's error retries the row in 5 s) and the message is `queued` again for the next claim |
+| Crash after transaction 1, before or during the call | `sending`, attempt *n* | the next claim makes attempt *n* again with the same key; a provider that took it answers its first result without sending again |
+| The provider is unreachable (`send` throws) | `sending`, attempt *n* | the row is due again in 5 s, and attempt *n* is made again with the same key |
+| Crash after transaction 2, before the verdict | the outcome (`sent`, `queued`, `failed`) | the next claim finds `sent` or `failed` and acknowledges without calling a provider, or `queued` and starts attempt *n + 1* |
+| The verdict arrives after the lease ended | the outcome | the verdict matches no row (`lost_lease`); whichever worker holds the row now decides from the committed status |
+| The database is unreachable while claiming or writing a verdict | as above | `store_failed` is logged; the lease ending makes the row due again |
+| SIGTERM with deliveries in flight | as above, per delivery | after `WORKER_SHUTDOWN_DEADLINE_MS` their rows are released, and the next worker resumes them from the committed status |
+
 ## The message path the phases build
 
 The target design, recorded here so each phase fits into it; the details land with the phases
-(umbrella issue #1). The submission half, the rate limits and the backpressure exist (above); the
-worker does not yet, so outbox rows accumulate until the drain lands (TD-05 in
-[tech-debt.md](tech-debt.md)), and the backpressure refuses submissions once the oldest of them is
-older than `MAX_QUEUE_LAG_SECONDS`.
+(umbrella issue #1). The submission half, the rate limits, the backpressure and the drain with its
+retries and expiry exist (above); the circuit breakers, the failover they drive and the status
+webhooks do not yet.
 
 ```
 POST (submit a message, Idempotency-Key)
@@ -188,9 +240,10 @@ worker (any number of replicas)
 PostgreSQL carries both the state and the queue ([ADR 0002](adr/0002-transactional-outbox-in-postgresql.md));
 the providers are simulated adapters behind one port ([ADR 0003](adr/0003-simulated-providers.md)).
 Delivery is at least once, so processing a record must be idempotent
-([ADR 0007](adr/0007-at-least-once-delivery-with-idempotent-processing.md)). The claiming half exists
-as `PostgresMessageQueue` (architecture.md, "Outbox claims"), not yet wired into the worker.
+([ADR 0007](adr/0007-at-least-once-delivery-with-idempotent-processing.md)), which `deliverMessage`
+is: see "Today: the worker drains the outbox".
 
 ## External integrations
 
-None today. PostgreSQL is the only dependency; the providers will be in-process simulations.
+None today. PostgreSQL is the only dependency; the providers are in-process simulations
+([ADR 0003](adr/0003-simulated-providers.md)).

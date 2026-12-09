@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, describe, it } from 'vitest';
 import { PostgresAccountRepository } from '../../src/infrastructure/postgres-account-repository.js';
 import type { OutboxEntry } from '../../src/application/ports.js';
+import type { MessageEvent } from '../../src/domain/message.js';
+import { PostgresDeliveryUnitOfWork } from '../../src/infrastructure/postgres-delivery-unit-of-work.js';
 import { PostgresApiKeyRepository } from '../../src/infrastructure/postgres-api-key-repository.js';
 import { PostgresIdempotencyStore } from '../../src/infrastructure/postgres-idempotency-store.js';
 import { PostgresMessageBatchRepository } from '../../src/infrastructure/postgres-message-batch-repository.js';
@@ -16,6 +18,7 @@ import { idempotencyStoreContract } from '../contract/idempotency-store.contract
 import { messageBatchRepositoryContract } from '../contract/message-batch-repository.contract.js';
 import { messageRepositoryContract } from '../contract/message-repository.contract.js';
 import { optOutRepositoryContract } from '../contract/opt-out-repository.contract.js';
+import { deliveryUnitOfWorkContract } from '../contract/delivery-unit-of-work.contract.js';
 import { outboxContract } from '../contract/outbox.contract.js';
 import { queueStatsContract } from '../contract/queue-stats.contract.js';
 import { submissionUnitOfWorkContract } from '../contract/submission-unit-of-work.contract.js';
@@ -197,5 +200,31 @@ describe('QueueStats in PostgreSQL', () => {
       await client.query('ROLLBACK');
       client.release();
     }
+  });
+});
+
+describe('DeliveryUnitOfWork in PostgreSQL', () => {
+  it.each(deliveryUnitOfWorkContract)('$name', async ({ check }) => {
+    const messages = new PostgresMessageRepository(pool);
+
+    await check({
+      unitOfWork: new PostgresDeliveryUnitOfWork(pool),
+      accountId: await existingAccount(),
+      add: (message) => messages.insert(message),
+      events: async (key) => {
+        const { rows } = await pool.query<MessageEvent>(
+          `SELECT type, at, attempt, provider, reason
+             FROM message_events
+            WHERE message_id = $1 AND message_created_at = $2
+            ORDER BY seq`,
+          [
+            key.messageId,
+            key.messageCreatedAt,
+          ],
+        );
+
+        return rows;
+      },
+    });
   });
 });

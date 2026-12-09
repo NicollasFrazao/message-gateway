@@ -23,6 +23,14 @@ describe('loadConfig', () => {
       trustProxy: false,
       maxQueueLagSeconds: 60,
       messageRetentionMonths: 6,
+      messageTtlSeconds: 86_400,
+      retryPolicy: {
+        baseDelayMs: 1000,
+        maxDelayMs: 300_000,
+        maxAttempts: 5,
+      },
+      workerConcurrency: 16,
+      workerShutdownDeadlineMs: 10_000,
       providers: DEFAULTS.providers,
       routePlans: DEFAULTS.routePlans,
     });
@@ -44,6 +52,12 @@ describe('loadConfig', () => {
       TRUST_PROXY: 'true',
       MAX_QUEUE_LAG_SECONDS: '120',
       MESSAGE_RETENTION_MONTHS: '12',
+      MESSAGE_TTL_SECONDS: '3600',
+      RETRY_BASE_DELAY_MS: '500',
+      RETRY_MAX_DELAY_MS: '60000',
+      RETRY_MAX_ATTEMPTS: '3',
+      WORKER_CONCURRENCY: '4',
+      WORKER_SHUTDOWN_DEADLINE_MS: '0',
     })).toEqual({
       databaseUrl: 'postgresql://app:secret@db:5433/messages',
       migrationDatabaseUrl: 'postgresql://owner:secret@db-direct:5432/messages',
@@ -61,6 +75,14 @@ describe('loadConfig', () => {
       trustProxy: true,
       maxQueueLagSeconds: 120,
       messageRetentionMonths: 12,
+      messageTtlSeconds: 3600,
+      retryPolicy: {
+        baseDelayMs: 500,
+        maxDelayMs: 60_000,
+        maxAttempts: 3,
+      },
+      workerConcurrency: 4,
+      workerShutdownDeadlineMs: 0,
       providers: DEFAULTS.providers,
       routePlans: DEFAULTS.routePlans,
     });
@@ -82,6 +104,12 @@ describe('loadConfig', () => {
       TRUST_PROXY: '',
       MAX_QUEUE_LAG_SECONDS: '',
       MESSAGE_RETENTION_MONTHS: '',
+      MESSAGE_TTL_SECONDS: '',
+      RETRY_BASE_DELAY_MS: '',
+      RETRY_MAX_DELAY_MS: '',
+      RETRY_MAX_ATTEMPTS: '',
+      WORKER_CONCURRENCY: '',
+      WORKER_SHUTDOWN_DEADLINE_MS: '',
       PROVIDERS: '',
       PROVIDER_EMAIL_PRIMARY_LATENCY: '',
       PROVIDER_EMAIL_PRIMARY_SEED: '',
@@ -109,6 +137,10 @@ describe('loadConfig', () => {
     'IP_RATE_LIMIT_BURST',
     'MAX_QUEUE_LAG_SECONDS',
     'MESSAGE_RETENTION_MONTHS',
+    'MESSAGE_TTL_SECONDS',
+    'RETRY_BASE_DELAY_MS',
+    'RETRY_MAX_ATTEMPTS',
+    'WORKER_CONCURRENCY',
   ])('refuses %s when it is not a positive integer', (name) => {
     expect(() => loadConfig({ [name]: '0' })).toThrow(new RegExp(`${name}: `));
     expect(() => loadConfig({ [name]: '1.5' })).toThrow(new RegExp(`${name}: `));
@@ -119,6 +151,17 @@ describe('loadConfig', () => {
       IP_RATE_LIMIT_PER_SECOND: '10',
       IP_RATE_LIMIT_BURST: '9',
     })).toThrow(/IP_RATE_LIMIT_BURST: is at least IP_RATE_LIMIT_PER_SECOND/);
+  });
+
+  it('refuses a retry delay cap below the base delay', () => {
+    expect(() => loadConfig({
+      RETRY_BASE_DELAY_MS: '2000',
+      RETRY_MAX_DELAY_MS: '1999',
+    })).toThrow(/RETRY_MAX_DELAY_MS: is at least RETRY_BASE_DELAY_MS/);
+  });
+
+  it('refuses a negative WORKER_SHUTDOWN_DEADLINE_MS', () => {
+    expect(() => loadConfig({ WORKER_SHUTDOWN_DEADLINE_MS: '-1' })).toThrow(/WORKER_SHUTDOWN_DEADLINE_MS: /);
   });
 
   it.each([

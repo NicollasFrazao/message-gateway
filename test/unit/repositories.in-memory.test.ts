@@ -3,6 +3,7 @@ import { describe, it } from 'vitest';
 import { Account } from '../../src/domain/account.js';
 import { accountRepositoryContract } from '../contract/account-repository.contract.js';
 import { apiKeyRepositoryContract } from '../contract/api-key-repository.contract.js';
+import { deliveryUnitOfWorkContract } from '../contract/delivery-unit-of-work.contract.js';
 import { idempotencyStoreContract } from '../contract/idempotency-store.contract.js';
 import { messageBatchRepositoryContract } from '../contract/message-batch-repository.contract.js';
 import { messageRepositoryContract } from '../contract/message-repository.contract.js';
@@ -12,6 +13,7 @@ import { queueStatsContract } from '../contract/queue-stats.contract.js';
 import { rateLimiterContract } from '../contract/rate-limiter.contract.js';
 import { submissionUnitOfWorkContract } from '../contract/submission-unit-of-work.contract.js';
 import { FakeClock } from '../support/fakes.js';
+import { InMemoryDeliveryUnitOfWork } from '../support/in-memory-delivery.js';
 import { InMemoryAccountRepository, InMemoryApiKeyRepository, InMemoryOptOutRepository } from '../support/in-memory-repositories.js';
 import {
   InMemoryIdempotencyStore,
@@ -152,6 +154,23 @@ describe('QueueStats in memory', () => {
       advanceCache: (milliseconds) => {
         clock.advance(milliseconds);
       },
+    });
+  });
+});
+
+describe('DeliveryUnitOfWork in memory', () => {
+  it.each(deliveryUnitOfWorkContract)('$name', async ({ check }) => {
+    const unitOfWork = new InMemoryDeliveryUnitOfWork();
+
+    await check({
+      unitOfWork,
+      accountId: await existingAccount(),
+      add: (message) => {
+        unitOfWork.add(message);
+
+        return Promise.resolve();
+      },
+      events: (key) => Promise.resolve([...unitOfWork.find(key.messageId)?.events ?? []]),
     });
   });
 });
