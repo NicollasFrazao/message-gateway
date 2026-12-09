@@ -17,6 +17,19 @@ const LOAD_SQL = `
      FOR UPDATE`;
 
 /**
+ * The messages of a claimed batch, locked until the transaction ends. The rows are locked in the order
+ * of the `ORDER BY`, so two transactions that load overlapping batches lock their common rows in the
+ * same order, and one waits for the other instead of deadlocking (ADR 0015).
+ */
+const LOAD_MANY_SQL = `
+  SELECT id, account_id, channel, recipient, content, metadata, status, attempts, last_provider,
+         provider_message_id, scheduled_at, created_at
+    FROM messages
+   WHERE (id, created_at) IN (SELECT * FROM unnest($1::text[], $2::timestamptz[]))
+   ORDER BY id, created_at
+     FOR UPDATE`;
+
+/**
  * The message a provider names by its own id, locked until the transaction ends. The key has no
  * partition column, so every month's `messages_provider_message` is probed; the newest match wins.
  */
@@ -48,6 +61,35 @@ const APPEND_EVENTS_SQL = `
        FROM message_events
       WHERE message_id = $1 AND message_created_at = $2
    ) last`;
+
+/** The messages of a batch, in one statement: one row of the arrays per message. */
+const UPDATE_MANY_SQL = `
+  UPDATE messages
+     SET status = saved.status, attempts = saved.attempts, last_provider = saved.last_provider,
+         provider_message_id = saved.provider_message_id
+    FROM unnest($1::text[], $2::timestamptz[], $3::text[], $4::integer[], $5::text[], $6::text[])
+           AS saved(id, created_at, status, attempts, last_provider, provider_message_id)
+   WHERE messages.id = saved.id AND messages.created_at = saved.created_at`;
+
+/**
+ * The new events of a batch's messages, in one statement: each message's events are numbered after its
+ * own last stored one, through a join on the stored maximum per message. The messages' row locks,
+ * taken by {@link LOAD_MANY_SQL} or {@link LOAD_SQL}, keep two deliveries from numbering at once.
+ */
+const APPEND_MANY_EVENTS_SQL = `
+  INSERT INTO message_events (message_id, message_created_at, seq, type, at, attempt, provider, reason)
+  SELECT event.message_id, event.message_created_at, COALESCE(last.seq, 0) + event.position,
+         event.type, event.at, event.attempt, event.provider, event.reason
+    FROM unnest($1::text[], $2::timestamptz[], $3::integer[], $4::text[], $5::timestamptz[],
+                $6::integer[], $7::text[], $8::text[])
+           AS event(message_id, message_created_at, position, type, at, attempt, provider, reason)
+    LEFT JOIN (
+      SELECT message_id, message_created_at, max(seq) AS seq
+        FROM message_events
+       WHERE (message_id, message_created_at) IN (SELECT * FROM unnest($1::text[], $2::timestamptz[]))
+       GROUP BY message_id, message_created_at
+    ) last
+      ON last.message_id = event.message_id AND last.message_created_at = event.message_created_at`;
 
 /** A row of {@link LOAD_SQL} or {@link LOAD_BY_PROVIDER_MESSAGE_SQL}, as `pg` returns it. */
 interface MessageRow {
@@ -83,6 +125,14 @@ function restore(row: MessageRow): Message {
   });
 }
 
+/** Builds a message's key as a string, to match the rows of {@link LOAD_MANY_SQL} back to their keys. */
+function storedKey(
+  id: string,
+  createdAt: Date,
+): string {
+  return `${id}@${createdAt.toISOString()}`;
+}
+
 /** The delivery scope of one transaction, on its client. */
 class PostgresDeliveryScope implements DeliveryScope {
   readonly #client: Queryable;
@@ -104,6 +154,85 @@ class PostgresDeliveryScope implements DeliveryScope {
     );
 
     return row === undefined ? null : restore(row);
+  }
+
+  async loadMany(keys: readonly MessageKey[]): Promise<(Message | null)[]> {
+    if (keys.length === 0) {
+      return [];
+    }
+
+    const { rows } = await this.#client.query<MessageRow>(
+      LOAD_MANY_SQL,
+      [
+        keys.map((key) => key.messageId),
+        keys.map((key) => key.messageCreatedAt),
+      ],
+    );
+
+    const loaded = new Map(rows.map((row) => [
+      storedKey(
+        row.id,
+        row.created_at,
+      ),
+      restore(row),
+    ]));
+
+    return keys.map((key) => loaded.get(storedKey(
+      key.messageId,
+      key.messageCreatedAt,
+    )) ?? null);
+  }
+
+  async saveMany(messages: readonly Message[]): Promise<void> {
+    if (messages.length === 0) {
+      return;
+    }
+
+    await this.#client.query(
+      UPDATE_MANY_SQL,
+      [
+        messages.map((message) => message.id),
+        messages.map((message) => message.acceptedAt),
+        messages.map((message) => message.status),
+        messages.map((message) => message.attempts),
+        messages.map((message) => message.lastProvider),
+        messages.map((message) => message.providerMessageId),
+      ],
+    );
+
+    const events = messages.flatMap((message) => message.events
+      .slice(this.#savedEvents.get(message) ?? 0)
+      .map((
+        event,
+        index,
+      ) => ({
+        message,
+        position: index + 1,
+        event,
+      })));
+
+    if (events.length > 0) {
+      await this.#client.query(
+        APPEND_MANY_EVENTS_SQL,
+        [
+          events.map(({ message }) => message.id),
+          events.map(({ message }) => message.acceptedAt),
+          events.map(({ position }) => position),
+          events.map(({ event }) => event.type),
+          events.map(({ event }) => event.at),
+          events.map(({ event }) => event.attempt),
+          events.map(({ event }) => event.provider),
+          events.map(({ event }) => event.reason),
+        ],
+      );
+    }
+
+    for (const message of messages) {
+      this.#savedEvents.set(
+        message,
+        message.events.length,
+      );
+    }
   }
 
   async loadByProviderMessage(key: ProviderMessageKey): Promise<Message | null> {

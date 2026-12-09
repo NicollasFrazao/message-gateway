@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { Bulkheads } from '../../../src/application/bulkheads.js';
-import { deliverMessage, type DeliveryDependencies } from '../../../src/application/deliver-message.js';
+import type { DeliveryDependencies } from '../../../src/application/deliver-message.js';
+import { deliverOne, FAILURE_RETRY_DELAY_MS } from '../../support/deliver-one.js';
 import { BreakerStoreUnavailableError } from '../../../src/application/errors.js';
 import type { BreakerStore, DeliveryVerdict, ProviderResponse } from '../../../src/application/ports.js';
 import type { CircuitBreakerSettings } from '../../../src/domain/circuit-breaker.js';
@@ -113,6 +114,8 @@ function worker(
     },
     messageTtlSeconds: 86_400,
     random: () => 0,
+    failureRetryDelayMs: FAILURE_RETRY_DELAY_MS,
+    onDeliveryFailed: () => undefined,
   };
 
   return {
@@ -128,7 +131,7 @@ function worker(
 
       shared.unitOfWork.add(message);
 
-      const verdict = await deliverMessage(
+      const verdict = await deliverOne(
         dependencies,
         {
           messageId: message.id,
@@ -163,7 +166,7 @@ function failingStore(error: Error): BreakerStore {
   };
 }
 
-describe('deliverMessage with circuit breakers', () => {
+describe('deliverMessages, one delivery at a time with circuit breakers', () => {
   it('fails over to the next provider once the first one\'s breaker opens, in every worker', async () => {
     const shared = sharedState();
 

@@ -1,8 +1,13 @@
 import type pg from 'pg';
 import { Bulkheads } from '../../src/application/bulkheads.js';
-import { deliverEach } from '../../src/application/deliver-batch.js';
-import { deliverMessage, type DeliveryDependencies } from '../../src/application/deliver-message.js';
-import type { BreakerStore, ConsumeSummary, DeliveryHandler, Provider, QueueIncident } from '../../src/application/ports.js';
+import { deliverMessages, type DeliveryDependencies } from '../../src/application/deliver-message.js';
+import type {
+  BreakerStore,
+  ConsumeSummary,
+  DeliveryBatchHandler,
+  Provider,
+  QueueIncident,
+} from '../../src/application/ports.js';
 import { CHANNELS } from '../../src/domain/channel.js';
 import { createRoutePlan } from '../../src/domain/routing.js';
 import { PostgresDeliveryUnitOfWork } from '../../src/infrastructure/postgres-delivery-unit-of-work.js';
@@ -50,7 +55,7 @@ export interface Drain {
 }
 
 /**
- * The dependencies of {@link deliverMessage} over `setup`, with no jitter: every retry is due at once.
+ * The dependencies of {@link deliverMessages} over `setup`, with no jitter: every retry is due at once.
  * Each call builds bulkheads of its own, as each worker has.
  */
 export function deliveryDependencies(setup: DrainSetup): DeliveryDependencies {
@@ -91,27 +96,42 @@ export function deliveryDependencies(setup: DrainSetup): DeliveryDependencies {
     },
     messageTtlSeconds: setup.messageTtlSeconds ?? 86_400,
     random: () => 0,
+    failureRetryDelayMs: QUEUE_TIMING.failureRetryDelayMs,
+    onDeliveryFailed: () => undefined,
   };
 }
 
 /**
- * Starts a worker's drain on `setup`: a new queue consumer that hands each delivery of a claimed batch
- * to `deliverMessage`, or to `handler` when given, through `deliverEach` as `src/worker.ts` does,
- * until its controller aborts. A delivery that throws is reported among the incidents as `handler_failed`.
+ * Starts a worker's drain on `setup`: a new queue consumer that hands each claimed batch to
+ * `deliverMessages`, as `src/worker.ts` does, or to `handler` when given, until its controller aborts.
+ * A delivery that fails on its own is reported among the incidents as `handler_failed`.
  */
 export function startDrain(
   setup: DrainSetup,
   concurrency: number,
-  handler?: DeliveryHandler,
+  handler?: DeliveryBatchHandler,
 ): Drain {
   const controller = new AbortController();
   const incidents: QueueIncident[] = [];
-  const dependencies = deliveryDependencies(setup);
   let inFlight = 0;
 
-  const deliver: DeliveryHandler = handler ?? (async (delivery) => deliverMessage(
+  const dependencies: DeliveryDependencies = {
+    ...deliveryDependencies(setup),
+    onDeliveryFailed: (
+      delivery,
+      error,
+    ) => {
+      incidents.push({
+        kind: 'handler_failed',
+        delivery,
+        error,
+      });
+    },
+  };
+
+  const deliver: DeliveryBatchHandler = handler ?? (async (deliveries) => deliverMessages(
     dependencies,
-    delivery,
+    deliveries,
   ));
 
   const queue = new PostgresMessageQueue(
@@ -128,31 +148,15 @@ export function startDrain(
     incidents,
     inFlight: () => inFlight,
     summary: queue.consume(
-      deliverEach(
-        async (delivery) => {
-          inFlight += 1;
+      async (deliveries) => {
+        inFlight += deliveries.length;
 
-          try {
-            return await deliver(delivery);
-          } finally {
-            inFlight -= 1;
-          }
-        },
-        {
-          clock: setup.clock,
-          failureRetryDelayMs: QUEUE_TIMING.failureRetryDelayMs,
-          onDeliveryFailed: (
-            delivery,
-            error,
-          ) => {
-            incidents.push({
-              kind: 'handler_failed',
-              delivery,
-              error,
-            });
-          },
-        },
-      ),
+        try {
+          return await deliver(deliveries);
+        } finally {
+          inFlight -= deliveries.length;
+        }
+      },
       {
         concurrency,
         signal: controller.signal,

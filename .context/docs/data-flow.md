@@ -179,52 +179,63 @@ src/migrate.ts -> loadConfig() -> createPool(DATABASE_URL, 1) -> migrate(pool)
 ## Today: the worker drains the outbox
 
 ```
-src/worker.ts -> PostgresMessageQueue.consume(deliverEach(deliverMessage), WORKER_MAX_IN_FLIGHT,
+src/worker.ts -> PostgresMessageQueue.consume(deliverMessages, WORKER_MAX_IN_FLIGHT,
                  signal, WORKER_SHUTDOWN_DEADLINE_MS)
 claim   UPDATE outbox SET locked_until = now + 60 s, claim_token = new uuid
           FROM (SELECT due rows, lease absent or over, ORDER BY available_at FOR UPDATE SKIP LOCKED)
           up to the free slots: the claimed batch, handed to the handler in one call
-deliverEach(batch)                  deliverMessage for every delivery of the batch at once; one that
-                                    throws is logged and gets retry_later in 5 s, alone
-deliverMessage(claim)               per delivery, each with its own transactions
+deliverMessages(batch)              three phases for the whole batch (ADR 0015)
   transaction 1   BEGIN READ COMMITTED                 (PostgresDeliveryUnitOfWork, one pool client)
-    SELECT ... FROM messages WHERE id AND created_at FOR UPDATE -> Message.restore
-      no row                     -> COMMIT; ack
+    SELECT ... FROM messages WHERE (id, created_at) IN (unnest(keys))
+      ORDER BY id, created_at FOR UPDATE -> Message.restore      (locked in key order: no deadlock)
+    for each delivery, in the batch's order:
+      no row                     -> ack
       sent, delivered, failed,
-      rejected                   -> COMMIT; ack, no provider call            (a redelivery)
-      queued, deadline passed    -> fail(expired); save; COMMIT; ack
+      rejected                   -> ack, no provider call                     (a redelivery)
+      queued, deadline passed    -> fail(expired); ack
                                     deadline = MESSAGE_TTL_SECONDS after scheduled_at ?? created_at
-      queued                     -> BreakerStore.read(route plan)       (Redis MGET; none when down)
+      queued                     -> BreakerStore.read(route plan)       (Redis MGET, once per channel
+                                    and batch; none when down)
                                     nextProvider(route plan, last provider, breakers)
-                                    every breaker open -> COMMIT; retry_later at the earliest
-                                    cooldown end, no attempt counted
+                                    every breaker open -> retry_later at the earliest cooldown
+                                    end, no attempt counted
                                     Bulkheads.tryAcquire(provider)   (PROVIDER_<NAME>_CONCURRENCY)
-                                    no slot -> COMMIT, nothing saved; release at now + 200 ms,
+                                    no slot -> nothing changed; release at now + 200 ms,
                                     no attempt counted, no failover
                                     startAttempt -> sending, attempts + 1, last_provider
-                                    UPDATE messages; INSERT message_events (seq after the last)
-                                    COMMIT
       sending                    -> Bulkheads.tryAcquire(last provider); no slot -> as above
-                                    COMMIT; the same attempt again                (a crash after
+                                    the same attempt again                (a crash after
                                     transaction 1, or a rate-limited call)
-  provider.send({ idempotencyKey: messageId:attempt, ... })   no transaction open
-  BreakerStore.record(provider, outcome, now)   (Redis Lua script; skipped when down)
+      no route plan, or the breaker store throws -> that delivery alone: logged, retry_later in 5 s
+    UPDATE messages FROM unnest(...)             every message that changed, one statement
+    INSERT INTO message_events SELECT FROM unnest(...)   their new events, each message's
+                                    numbered after its own max(seq), one statement
+    COMMIT
+  for every attempt, at once, no transaction open:
+    provider.send({ idempotencyKey: messageId:attempt, ... })
+    BreakerStore.record(provider, outcome, now)   (Redis Lua script; skipped when down)
                                     failure: transient_error, timeout, send throws
                                     success: accepted, permanent_error; nothing: rate_limited
-  slot.release()                    the bulkhead slot, given back on every way out
-  transaction 2   BEGIN READ COMMITTED
-    SELECT ... FOR UPDATE -> Message.restore
-      no longer this attempt     -> COMMIT; ack when done, release when queued  (another worker
+    slot.release()                  the bulkhead slot, given back on every way out
+    send throws, or the provider is not configured -> that delivery alone: logged, retry_later
+                                    in 5 s, still sending
+  transaction 2   only when a provider answered; BEGIN READ COMMITTED
+    SELECT ... WHERE (id, created_at) IN (unnest(attempted keys)) ORDER BY ... FOR UPDATE
+    for each answered attempt:
+      no longer this attempt     -> ack when done, release when queued  (another worker
                                     took it over after the lease ended; the verdict is fenced anyway)
       rate_limited               -> nothing saved; retry_later at its retryAt, still sending
                                     (or fail(expired) when retryAt is past the deadline)
       decideAfterAttempt(RETRY_* policy, result, attempt, now, deadline)
-        accepted                 -> markSent(providerMessageId); save; COMMIT; ack
-        transient_error, timeout -> enqueue(reason = the result's kind); save; COMMIT;
+        accepted                 -> markSent(providerMessageId); ack
+        transient_error, timeout -> enqueue(reason = the result's kind);
                                     retry_later at now + full-jitter backoff
-        permanent_error          -> fail(permanent_error); save; COMMIT; ack
-        last attempt failed      -> fail(attempts_exhausted); save; COMMIT; ack
-        retry past the deadline  -> fail(expired); save; COMMIT; ack
+        permanent_error          -> fail(permanent_error); ack
+        last attempt failed      -> fail(attempts_exhausted); ack
+        retry past the deadline  -> fail(expired); ack
+    UPDATE messages FROM unnest(...); INSERT INTO message_events SELECT FROM unnest(...)
+    COMMIT                          before any verdict reaches the queue
+  a store failure in either transaction -> the handler throws: every row of the batch retried
 verdicts settled for the whole batch, in at most two statements, each fenced by claim_token:
          DELETE FROM outbox USING unnest(keys, tokens) ... RETURNING          the acks
          UPDATE outbox ... FROM unnest(keys, tokens, times, added attempts) ... RETURNING
@@ -242,13 +253,13 @@ Where it can fail, and what follows:
 
 | Failure point | What is committed | What happens next |
 | --- | --- | --- |
-| Crash or error before transaction 1 commits | nothing | the lease ends (or the delivery's error retries its row alone in 5 s) and the message is `queued` again for the next claim |
-| Crash after transaction 1, before or during the call | `sending`, attempt *n* | the next claim makes attempt *n* again with the same key; a provider that took it answers its first result without sending again |
-| The provider is unreachable (`send` throws) | `sending`, attempt *n* | the row is due again in 5 s, and attempt *n* is made again with the same key |
-| Crash after transaction 2, before the verdict | the outcome (`sent`, `queued`, `failed`) | the next claim finds `sent` or `failed` and acknowledges without calling a provider, or `queued` and starts attempt *n + 1* |
+| Crash or error before transaction 1 commits | nothing | the lease ends (or the batch is retried in 5 s) and the messages are `queued` again for the next claim |
+| Crash after transaction 1, before or during the calls | `sending`, attempt *n*, for each attempted message | the next claim makes attempt *n* again with the same key; a provider that took it answers its first result without sending again |
+| A provider is unreachable (`send` throws) | `sending`, attempt *n* | that row alone is due again in 5 s, and attempt *n* is made again with the same key; the rest of the batch keeps its verdicts |
+| Crash after transaction 2, before the settle | the outcomes (`sent`, `queued`, `failed`) | the rows stay leased until the lease ends; the next claim finds `sent` or `failed` and acknowledges without calling a provider or writing an event, or `queued` and starts attempt *n + 1* |
 | The verdict arrives after the lease ended | the outcome | the verdict matches no row (`lost_lease`); whichever worker holds the row now decides from the committed status |
 | The database is unreachable while claiming or writing a verdict | as above | `store_failed` is logged; the lease ending makes the row due again |
-| SIGTERM with deliveries in flight | as above, per delivery | after `WORKER_SHUTDOWN_DEADLINE_MS` every row of a batch still running is released, and the next worker resumes them from the committed status |
+| SIGTERM with deliveries in flight | as above, per batch | after `WORKER_SHUTDOWN_DEADLINE_MS` every row of a batch still running is released, and the next worker resumes them from the committed status |
 
 ## The message path the phases build
 
@@ -282,8 +293,9 @@ worker (any number of replicas)
 PostgreSQL carries both the state and the queue ([ADR 0002](adr/0002-transactional-outbox-in-postgresql.md));
 the providers are simulated adapters behind one port ([ADR 0003](adr/0003-simulated-providers.md)).
 Delivery is at least once, so processing a record must be idempotent
-([ADR 0007](adr/0007-at-least-once-delivery-with-idempotent-processing.md)), which `deliverMessage`
-is: see "Today: the worker drains the outbox".
+([ADR 0007](adr/0007-at-least-once-delivery-with-idempotent-processing.md)), which `deliverMessages`
+is: see "Today: the worker drains the outbox". A claimed batch writes a constant number of statements
+per table whatever its size ([ADR 0015](adr/0015-claimed-batches-with-grouped-delivery-writes.md)).
 
 ## External integrations
 

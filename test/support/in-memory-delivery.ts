@@ -12,6 +12,14 @@ function keyOf(key: MessageKey): string {
   return `${key.messageId}@${key.messageCreatedAt.toISOString()}`;
 }
 
+/** The key of a loaded message. */
+function keyOfMessage(message: Message): string {
+  return keyOf({
+    messageId: message.id,
+    messageCreatedAt: message.acceptedAt,
+  });
+}
+
 /** The snapshot of `message`, as the store would give it back. */
 function snapshotOf(message: Message): MessageSnapshot {
   return {
@@ -47,10 +55,7 @@ export class InMemoryDeliveryUnitOfWork implements DeliveryUnitOfWork {
   /** Stores a new message, with every event it recorded. */
   add(message: Message): void {
     this.records.set(
-      keyOf({
-        messageId: message.id,
-        messageCreatedAt: message.acceptedAt,
-      }),
+      keyOfMessage(message),
       {
         snapshot: snapshotOf(message),
         events: message.events,
@@ -78,6 +83,31 @@ export class InMemoryDeliveryUnitOfWork implements DeliveryUnitOfWork {
 
     const read = (key: string): DeliveryRecord | undefined => staged.get(key) ?? this.records.get(key);
 
+    const stage = (message: Message): void => {
+      const key = keyOfMessage(message);
+      const record = read(key);
+
+      if (record === undefined) {
+        throw new Error(`no message ${message.id}`);
+      }
+
+      staged.set(
+        key,
+        {
+          snapshot: snapshotOf(message),
+          events: [
+            ...record.events,
+            ...message.events.slice(saved.get(message) ?? 0),
+          ],
+        },
+      );
+
+      saved.set(
+        message,
+        message.events.length,
+      );
+    };
+
     const scope: DeliveryScope = {
       load: (key) => {
         const record = read(keyOf(key));
@@ -101,36 +131,23 @@ export class InMemoryDeliveryUnitOfWork implements DeliveryUnitOfWork {
 
         return Promise.resolve(newest === undefined ? null : Message.restore(newest));
       },
-      save: (message) => {
-        const key = keyOf({
-          messageId: message.id,
-          messageCreatedAt: message.acceptedAt,
-        });
+      loadMany: (keys) => Promise.resolve(keys.map((key) => {
+        const record = read(keyOf(key));
 
-        const record = read(key);
-
-        if (record === undefined) {
-          return Promise.reject(new Error(`no message ${message.id}`));
+        return record === undefined ? null : Message.restore(record.snapshot);
+      })),
+      // A throw in the executor rejects, as the store rejects a save of a message it does not have.
+      save: (message) => new Promise((resolve) => {
+        stage(message);
+        resolve();
+      }),
+      saveMany: (messages) => new Promise((resolve) => {
+        for (const message of messages) {
+          stage(message);
         }
 
-        staged.set(
-          key,
-          {
-            snapshot: snapshotOf(message),
-            events: [
-              ...record.events,
-              ...message.events.slice(saved.get(message) ?? 0),
-            ],
-          },
-        );
-
-        saved.set(
-          message,
-          message.events.length,
-        );
-
-        return Promise.resolve();
-      },
+        resolve();
+      }),
     };
 
     const result = await work(scope);

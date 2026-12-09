@@ -324,6 +324,176 @@ export const deliveryUnitOfWorkContract: readonly ContractCase<DeliveryUnitOfWor
     },
   },
   {
+    name: 'loads many messages at once, one result per key in the order given, null for an unknown key',
+    check: async ({
+      unitOfWork,
+      accountId,
+      add,
+    }) => {
+      const first = newMessage(accountId);
+      const second = newMessage(accountId);
+
+      second.startAttempt(
+        LATER,
+        'sms_primary',
+      );
+
+      await add(first);
+      await add(second);
+
+      const loaded = await unitOfWork.run(async (scope) => scope.loadMany([
+        keyOf(second),
+        {
+          messageId: 'msg-unknown',
+          messageCreatedAt: LATER,
+        },
+        keyOf(first),
+      ]));
+
+      expect(loaded.map((message) => message?.id ?? null)).toEqual([
+        second.id,
+        null,
+        first.id,
+      ]);
+
+      expect(loaded[0]).toMatchObject({
+        status: 'sending',
+        attempts: 1,
+        lastProvider: 'sms_primary',
+        events: [],
+      });
+
+      expect(await unitOfWork.run(async (scope) => scope.loadMany([]))).toEqual([]);
+    },
+  },
+  {
+    name: 'saves many messages at once, numbering each one\'s new events after its own last stored one',
+    check: async ({
+      unitOfWork,
+      accountId,
+      add,
+      events,
+    }) => {
+      const first = newMessage(accountId);
+      const second = newMessage(accountId);
+
+      await add(first);
+      await add(second);
+
+      // The first message has one more event stored than the second before the batch.
+      await unitOfWork.run(async (scope) => {
+        const loaded = await scope.load(keyOf(first));
+
+        loaded?.startAttempt(
+          LATER,
+          'sms_primary',
+        );
+
+        if (loaded !== null) {
+          await scope.save(loaded);
+        }
+      });
+
+      await unitOfWork.run(async (scope) => {
+        const [
+          loadedFirst,
+          loadedSecond,
+        ] = await scope.loadMany([
+          keyOf(first),
+          keyOf(second),
+        ]);
+
+        if (
+          loadedFirst === null
+          || loadedFirst === undefined
+          || loadedSecond === null
+          || loadedSecond === undefined
+        ) {
+          throw new Error('the messages were not loaded');
+        }
+
+        loadedFirst.markSent(
+          LATEST,
+          'sms_primary_1',
+        );
+
+        loadedSecond.startAttempt(
+          LATER,
+          'sms_backup',
+        );
+
+        await scope.saveMany([
+          loadedFirst,
+          loadedSecond,
+        ]);
+
+        // A second save in the same run appends only what is new since the first.
+        loadedSecond.enqueue(
+          LATEST,
+          'timeout',
+        );
+
+        await scope.saveMany([loadedSecond]);
+        await scope.saveMany([]);
+      });
+
+      const reloaded = await unitOfWork.run(async (scope) => scope.loadMany([
+        keyOf(first),
+        keyOf(second),
+      ]));
+
+      expect(reloaded[0]).toMatchObject({
+        status: 'sent',
+        attempts: 1,
+        lastProvider: 'sms_primary',
+        providerMessageId: 'sms_primary_1',
+      });
+
+      expect(reloaded[1]).toMatchObject({
+        status: 'queued',
+        attempts: 1,
+        lastProvider: 'sms_backup',
+        providerMessageId: null,
+      });
+
+      expect(await events(keyOf(first))).toEqual([
+        ...first.events,
+        {
+          type: 'sending',
+          at: LATER,
+          attempt: 1,
+          provider: 'sms_primary',
+          reason: null,
+        },
+        {
+          type: 'sent',
+          at: LATEST,
+          attempt: 1,
+          provider: 'sms_primary',
+          reason: null,
+        },
+      ]);
+
+      expect(await events(keyOf(second))).toEqual([
+        ...second.events,
+        {
+          type: 'sending',
+          at: LATER,
+          attempt: 1,
+          provider: 'sms_backup',
+          reason: null,
+        },
+        {
+          type: 'queued',
+          at: LATEST,
+          attempt: 1,
+          provider: 'sms_backup',
+          reason: 'timeout',
+        },
+      ]);
+    },
+  },
+  {
     name: 'commits nothing of a run that throws',
     check: async ({
       unitOfWork,

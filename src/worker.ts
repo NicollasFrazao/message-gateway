@@ -1,6 +1,6 @@
 // Composition root of the worker process. It drains the outbox: claims due
-// rows under leases, in batches, and delivers each message through the simulated providers
-// of the configuration, routed past the providers whose circuit breaker,
+// rows under leases, in batches, and delivers each batch's messages through the simulated providers
+// of the configuration, with one transaction before the calls and one after, routed past the providers whose circuit breaker,
 // shared with every worker in Redis, is open. At most WORKER_MAX_IN_FLIGHT
 // deliveries run at once, and at most PROVIDER_<NAME>_CONCURRENCY of them call
 // the same provider; the others wait in the queue. Each provider with a
@@ -12,8 +12,8 @@
 // up to WORKER_SHUTDOWN_DEADLINE_MS, releases the rows of those that have not
 // finished, and only then closes the pool.
 import { Bulkheads } from './application/bulkheads.js';
-import { deliverEach } from './application/deliver-batch.js';
-import { deliverMessage } from './application/deliver-message.js';
+import type { ClaimedDelivery } from './application/ports.js';
+import { deliverMessages } from './application/deliver-message.js';
 import { maintenanceWarnings, runMaintenance } from './application/maintenance.js';
 import { loadConfig } from './config.js';
 import { createPool, pingDatabase } from './infrastructure/database.js';
@@ -138,34 +138,30 @@ const delivery = {
   retryPolicy: config.retryPolicy,
   messageTtlSeconds: config.messageTtlSeconds,
   random: Math.random,
+  failureRetryDelayMs: FAILURE_RETRY_DELAY_MS,
+  onDeliveryFailed: (
+    claimed: ClaimedDelivery,
+    error: unknown,
+  ) => {
+    console.error(
+      'worker delivery failed',
+      {
+        messageId: claimed.messageId,
+        error,
+      },
+    );
+  },
 };
 
 const draining = new AbortController();
 
-// Each claimed batch is delivered message by message, all at once; a delivery that throws is retried
-// alone, and each message's delivery is its own transaction.
+// Each claimed batch is delivered together: one transaction prepares every message, the provider
+// calls run at once, and one transaction records their answers (ADR 0015). A delivery that fails on
+// its own is retried alone.
 const drain = queue.consume(
-  deliverEach(
-    async (claimed) => deliverMessage(
-      delivery,
-      claimed,
-    ),
-    {
-      clock: systemClock,
-      failureRetryDelayMs: FAILURE_RETRY_DELAY_MS,
-      onDeliveryFailed: (
-        claimed,
-        error,
-      ) => {
-        console.error(
-          'worker delivery failed',
-          {
-            messageId: claimed.messageId,
-            error,
-          },
-        );
-      },
-    },
+  async (claimed) => deliverMessages(
+    delivery,
+    claimed,
   ),
   {
     concurrency: config.workerMaxInFlight,

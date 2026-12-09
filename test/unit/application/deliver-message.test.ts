@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Bulkheads } from '../../../src/application/bulkheads.js';
-import { deliverMessage, type DeliveryDependencies } from '../../../src/application/deliver-message.js';
+import type { DeliveryDependencies } from '../../../src/application/deliver-message.js';
+import { deliverOne, FAILURE_RETRY_DELAY_MS } from '../../support/deliver-one.js';
 import type { ClaimedDelivery, ProviderResponse } from '../../../src/application/ports.js';
 import type { MessageDraft } from '../../../src/domain/message.js';
 import { createRoutePlan } from '../../../src/domain/routing.js';
@@ -92,6 +93,8 @@ function setup(scenario: Scenario = {}) {
     },
     messageTtlSeconds: scenario.messageTtlSeconds ?? 3600,
     random: scenario.random ?? (() => 0.5),
+    failureRetryDelayMs: FAILURE_RETRY_DELAY_MS,
+    onDeliveryFailed: () => undefined,
   };
 
   const delivery: ClaimedDelivery = {
@@ -108,7 +111,7 @@ function setup(scenario: Scenario = {}) {
     backup,
     clock,
     message,
-    deliver: () => deliverMessage(
+    deliver: () => deliverOne(
       dependencies,
       delivery,
     ),
@@ -126,7 +129,7 @@ function setup(scenario: Scenario = {}) {
   };
 }
 
-describe('deliverMessage', () => {
+describe('deliverMessages, one delivery at a time', () => {
   it('starts an attempt, sends it with the key messageId:attempt, and marks the message sent with the provider message id', async () => {
     const {
       deliver,
@@ -510,7 +513,7 @@ describe('deliverMessage', () => {
       primary,
     } = setup();
 
-    expect(await deliverMessage(
+    expect(await deliverOne(
       dependencies,
       {
         messageId: 'msg-gone',
@@ -524,10 +527,10 @@ describe('deliverMessage', () => {
     expect(primary.calls).toEqual([]);
   });
 
-  it('throws when the channel has no route plan, or the chosen provider is not configured', async () => {
+  it('reports the failure of a delivery whose channel has no route plan, or whose provider is not configured', async () => {
     const first = setup();
 
-    await expect(deliverMessage(
+    await expect(deliverOne(
       {
         ...first.dependencies,
         routePlans: new Map(),
@@ -543,7 +546,7 @@ describe('deliverMessage', () => {
 
     const second = setup();
 
-    await expect(deliverMessage(
+    await expect(deliverOne(
       {
         ...second.dependencies,
         providers: new Map(),
