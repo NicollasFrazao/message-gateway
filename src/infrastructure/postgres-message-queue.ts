@@ -47,7 +47,11 @@ const RETRY_SQL = `
      SET available_at = $4, attempts = attempts + 1, locked_until = NULL, claim_token = NULL
    WHERE ${CLAIMED_ROW}`;
 
-const RELEASE_SQL = `UPDATE outbox SET locked_until = NULL, claim_token = NULL WHERE ${CLAIMED_ROW}`;
+/** Ends a claim; the row is due at `$4` when it is given, and stays due as it was when it is null. */
+const RELEASE_SQL = `
+  UPDATE outbox
+     SET available_at = COALESCE($4::timestamptz, available_at), locked_until = NULL, claim_token = NULL
+   WHERE ${CLAIMED_ROW}`;
 
 /** A claimed row, as {@link CLAIM_SQL} returns it. */
 interface ClaimedRow {
@@ -173,9 +177,15 @@ export class PostgresMessageQueue implements MessageQueue {
           at,
         ],
       ),
-      release: (leased) => changes(
+      release: (
+        leased,
+        at,
+      ) => changes(
         RELEASE_SQL,
-        key(leased),
+        [
+          ...key(leased),
+          at ?? null,
+        ],
       ),
     };
   }

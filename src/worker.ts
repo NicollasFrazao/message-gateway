@@ -1,12 +1,15 @@
 // Composition root of the worker process. It drains the outbox: claims due
 // rows under leases and delivers each message through the simulated providers
 // of the configuration, routed past the providers whose circuit breaker,
-// shared with every worker in Redis, is open. It also checks the database at startup and on an
-// interval, and runs maintenance (partitions ahead, retention, idempotency key
+// shared with every worker in Redis, is open. At most WORKER_MAX_IN_FLIGHT
+// deliveries run at once, and at most PROVIDER_<NAME>_CONCURRENCY of them call
+// the same provider; the others wait in the queue. It also checks the database
+// at startup and on an interval, and runs maintenance (partitions ahead, retention, idempotency key
 // expiry) at startup and every hour, one instance at a time across the fleet.
 // On SIGINT or SIGTERM it stops claiming, waits for the deliveries in flight
 // up to WORKER_SHUTDOWN_DEADLINE_MS, releases the rows of those that have not
 // finished, and only then closes the pool.
+import { Bulkheads } from './application/bulkheads.js';
 import { deliverMessage } from './application/deliver-message.js';
 import { maintenanceWarnings, runMaintenance } from './application/maintenance.js';
 import { loadConfig } from './config.js';
@@ -36,6 +39,12 @@ const POLL_INTERVAL_MS = 500;
 // How long after a delivery threw (the database or a provider unreachable)
 // its row is due again.
 const FAILURE_RETRY_DELAY_MS = 5000;
+
+// How long a message whose provider is at its bulkhead limit waits before it is
+// claimed again: a few calls' worth, so it is back soon after a slot frees, and
+// longer than a claim takes, so a full provider does not keep the drain claiming
+// the same rows.
+const BULKHEAD_RETRY_DELAY_MS = 200;
 
 const config = loadConfig();
 
@@ -101,6 +110,12 @@ const delivery = {
       error,
     );
   },
+  // ADR 0008: each provider's calls in flight in this worker, bounded by its PROVIDER_<NAME>_CONCURRENCY.
+  bulkheads: new Bulkheads(new Map(config.providers.map((settings) => [
+    settings.name,
+    settings.concurrency,
+  ]))),
+  bulkheadRetryDelayMs: BULKHEAD_RETRY_DELAY_MS,
   retryPolicy: config.retryPolicy,
   messageTtlSeconds: config.messageTtlSeconds,
   random: Math.random,
@@ -114,7 +129,7 @@ const drain = queue.consume(
     claimed,
   ),
   {
-    concurrency: config.workerConcurrency,
+    concurrency: config.workerMaxInFlight,
     signal: draining.signal,
     shutdownDeadlineMs: config.workerShutdownDeadlineMs,
     onIncident: (incident) => {

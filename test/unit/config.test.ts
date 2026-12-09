@@ -29,7 +29,7 @@ describe('loadConfig', () => {
         maxDelayMs: 300_000,
         maxAttempts: 5,
       },
-      workerConcurrency: 16,
+      workerMaxInFlight: 16,
       workerShutdownDeadlineMs: 10_000,
       circuitBreaker: {
         failureThreshold: 5,
@@ -61,7 +61,7 @@ describe('loadConfig', () => {
       RETRY_BASE_DELAY_MS: '500',
       RETRY_MAX_DELAY_MS: '60000',
       RETRY_MAX_ATTEMPTS: '3',
-      WORKER_CONCURRENCY: '4',
+      WORKER_MAX_IN_FLIGHT: '4',
       WORKER_SHUTDOWN_DEADLINE_MS: '0',
       CIRCUIT_BREAKER_FAILURE_THRESHOLD: '3',
       CIRCUIT_BREAKER_WINDOW_MS: '10000',
@@ -89,7 +89,7 @@ describe('loadConfig', () => {
         maxDelayMs: 60_000,
         maxAttempts: 3,
       },
-      workerConcurrency: 4,
+      workerMaxInFlight: 4,
       workerShutdownDeadlineMs: 0,
       circuitBreaker: {
         failureThreshold: 3,
@@ -121,6 +121,7 @@ describe('loadConfig', () => {
       RETRY_BASE_DELAY_MS: '',
       RETRY_MAX_DELAY_MS: '',
       RETRY_MAX_ATTEMPTS: '',
+      WORKER_MAX_IN_FLIGHT: '',
       WORKER_CONCURRENCY: '',
       WORKER_SHUTDOWN_DEADLINE_MS: '',
       CIRCUIT_BREAKER_FAILURE_THRESHOLD: '',
@@ -156,7 +157,7 @@ describe('loadConfig', () => {
     'MESSAGE_TTL_SECONDS',
     'RETRY_BASE_DELAY_MS',
     'RETRY_MAX_ATTEMPTS',
-    'WORKER_CONCURRENCY',
+    'WORKER_MAX_IN_FLIGHT',
     'CIRCUIT_BREAKER_FAILURE_THRESHOLD',
     'CIRCUIT_BREAKER_WINDOW_MS',
     'CIRCUIT_BREAKER_COOLDOWN_MS',
@@ -177,6 +178,10 @@ describe('loadConfig', () => {
       RETRY_BASE_DELAY_MS: '2000',
       RETRY_MAX_DELAY_MS: '1999',
     })).toThrow(/RETRY_MAX_DELAY_MS: is at least RETRY_BASE_DELAY_MS/);
+  });
+
+  it('refuses WORKER_CONCURRENCY, renamed to WORKER_MAX_IN_FLIGHT, rather than ignoring it', () => {
+    expect(() => loadConfig({ WORKER_CONCURRENCY: '4' })).toThrow(/WORKER_CONCURRENCY: was renamed to WORKER_MAX_IN_FLIGHT/);
   });
 
   it('refuses a negative WORKER_SHUTDOWN_DEADLINE_MS', () => {
@@ -373,6 +378,7 @@ describe('loadConfig providers', () => {
         deliveredRate: 0.95,
         delayMs: 1000,
       },
+      concurrency: 8,
     });
 
     expect(config.routePlans).toEqual([
@@ -418,6 +424,7 @@ describe('loadConfig providers', () => {
       PROVIDER_MAIL_X_SEED: '4294967295',
       PROVIDER_MAIL_X_CALLBACK_DELIVERED_RATE: '1',
       PROVIDER_MAIL_X_CALLBACK_DELAY_MS: '0',
+      PROVIDER_MAIL_X_CONCURRENCY: '2',
       PROVIDER_EMAIL_PRIMARY_LATENCY: 'normal:120.5,0',
       ROUTE_EMAIL: 'email_primary, mail_x',
     });
@@ -437,6 +444,7 @@ describe('loadConfig providers', () => {
         deliveredRate: 1,
         delayMs: 0,
       },
+      concurrency: 2,
     });
 
     expect(config.providers[1]?.latency).toEqual({
@@ -563,6 +571,14 @@ describe('loadConfig providers', () => {
     [
       'CALLBACK_DELAY_MS',
       '-1',
+    ],
+    [
+      'CONCURRENCY',
+      '0',
+    ],
+    [
+      'CONCURRENCY',
+      '1.5',
     ],
   ])('refuses PROVIDER_SMS_PRIMARY_%s=%s', (
     variable,

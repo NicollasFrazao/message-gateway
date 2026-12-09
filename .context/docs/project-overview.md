@@ -25,7 +25,7 @@ crashes and provider failures rather than on the number of channels or integrati
 | --- | --- |
 | A retried submission sends the message twice | idempotent submission (a key claimed in the submission's transaction) |
 | A message accepted but never sent because the process died | transactional outbox in PostgreSQL ([ADR 0002](adr/0002-transactional-outbox-in-postgresql.md)) |
-| A provider outage stops all delivery | retries with backoff, failover between providers guarded by circuit breakers |
+| A provider outage stops all delivery | retries with backoff, failover between providers guarded by circuit breakers, a bulkhead per provider so a slow one cannot take every worker slot |
 | Messages to a recipient who opted out | an opt-out list checked before sending |
 | One account starving the others | per-account rate limits |
 | A client trusting a forged status update | signed status webhooks |

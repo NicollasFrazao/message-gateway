@@ -1,7 +1,8 @@
 import type pg from 'pg';
 import { afterAll, describe, expect, it } from 'vitest';
 import { deliverMessage } from '../../src/application/deliver-message.js';
-import type { ProviderResponse } from '../../src/application/ports.js';
+import type { Provider, ProviderRequest, ProviderResponse } from '../../src/application/ports.js';
+import type { MessageDraft } from '../../src/domain/message.js';
 import { createPool } from '../../src/infrastructure/database.js';
 import { migrate } from '../../src/infrastructure/migrate.js';
 import { PostgresMessageRepository } from '../../src/infrastructure/postgres-message-repository.js';
@@ -10,8 +11,17 @@ import { QUEUE_TIMING } from '../contract/message-queue.contract.js';
 import { deferred, FakeClock, ManualTimer } from '../support/fakes.js';
 import { ACCEPTED_AT, newMessage } from '../support/messages.js';
 import { ScriptedProvider } from '../support/scripted-provider.js';
+import { InMemoryBreakerStore } from '../support/in-memory-breaker-store.js';
 import type { DrainSetup } from './delivery-fixture.js';
-import { deliveryDependencies, startDrain, stopDrain, until, untilDrained } from './delivery-fixture.js';
+import {
+  BULKHEAD_RETRY_DELAY_MS,
+  deliveryDependencies,
+  startDrain,
+  stopDrain,
+  until,
+  untilDrained,
+  untilDrainedAsTimePasses,
+} from './delivery-fixture.js';
 import { createScratchDatabase, testPool } from './helpers.js';
 
 // Each case runs on a database of its own, so its drains see only the rows it added, and on a pool
@@ -36,8 +46,11 @@ interface Case {
   readonly pool: pg.Pool;
   readonly clock: FakeClock;
   readonly timer: ManualTimer;
-  /** Adds `count` queued SMS of the account with their outbox rows, due now; gives their ids. */
-  readonly addQueued: (count: number) => Promise<string[]>;
+  /** Adds `count` queued messages of the account, SMS unless `draft` says otherwise, with their outbox rows, due now; gives their ids. */
+  readonly addQueued: (
+    count: number,
+    draft?: Partial<MessageDraft>,
+  ) => Promise<string[]>;
   /** The event types of the message, in `seq` order. */
   readonly eventTypes: (messageId: string) => Promise<string[]>;
   /** The status of the message. */
@@ -68,11 +81,17 @@ async function withCase(work: (subject: Case) => Promise<void>): Promise<void> {
       pool,
       clock: new FakeClock(ACCEPTED_AT),
       timer: new ManualTimer(),
-      addQueued: async (count) => {
+      addQueued: async (
+        count,
+        draft = {},
+      ) => {
         const ids: string[] = [];
 
         for (let index = 0; index < count; index += 1) {
-          const message = newMessage(ACCOUNT_ID);
+          const message = newMessage(
+            ACCOUNT_ID,
+            { draft },
+          );
 
           await messages.insert(message);
 
@@ -124,6 +143,69 @@ function smsProviders(script: readonly ProviderResponse[] = []): [ScriptedProvid
       'sms',
     ),
   ];
+}
+
+const EMAIL: Partial<MessageDraft> = {
+  channel: 'email',
+  recipient: 'ana@example.com',
+  content: {
+    subject: 'Your order',
+    text: 'It shipped',
+  },
+};
+
+const PUSH: Partial<MessageDraft> = {
+  channel: 'push',
+  recipient: 'd'.repeat(64),
+  content: {
+    title: 'Your order',
+    body: 'It shipped',
+  },
+};
+
+/** How long a call to a slow provider takes: until the test next fires the timer. */
+const SLOW_CALL_MS = 1000;
+
+/** One worker's view of a provider: the calls it has in flight to it, and the most it ever had at once. */
+class InFlightCounter implements Provider {
+  readonly name: string;
+
+  readonly channel: Provider['channel'];
+
+  inFlight = 0;
+
+  maxInFlight = 0;
+
+  readonly #provider: Provider;
+
+  constructor(provider: Provider) {
+    this.name = provider.name;
+    this.channel = provider.channel;
+    this.#provider = provider;
+  }
+
+  async send(request: ProviderRequest): Promise<ProviderResponse> {
+    this.inFlight += 1;
+
+    this.maxInFlight = Math.max(
+      this.maxInFlight,
+      this.inFlight,
+    );
+
+    try {
+      return await this.#provider.send(request);
+    } finally {
+      this.inFlight -= 1;
+    }
+  }
+}
+
+/** The message ids of the idempotency keys `messageId:attempt` in `keys`. */
+function messageIdsOf(keys: readonly string[]): string[] {
+  return keys.map((key) => key.slice(
+    0,
+    key.lastIndexOf(':'),
+  ));
 }
 
 describe('delivery through the PostgreSQL outbox', () => {
@@ -497,6 +579,244 @@ describe('delivery through the PostgreSQL outbox', () => {
       );
 
       expect(event?.reason).toBe('expired');
+    });
+  });
+
+  it('holds a slow provider at its bulkhead limit while the messages of another provider are all sent', async () => {
+    await withCase(async ({
+      pool,
+      clock,
+      timer,
+      addQueued,
+      statusOf,
+    }) => {
+      const emailIds = await addQueued(
+        6,
+        EMAIL,
+      );
+
+      const smsIds = await addQueued(10);
+
+      const slow = new ScriptedProvider(
+        'email_slow',
+        'email',
+      );
+
+      const fast = new ScriptedProvider(
+        'sms_fast',
+        'sms',
+      );
+
+      const counted = new InFlightCounter(slow);
+      const held = deferred<undefined>();
+
+      slow.beforeAnswer = () => held.promise;
+
+      const setup: DrainSetup = {
+        pool,
+        clock,
+        timer,
+        providers: [
+          counted,
+          fast,
+        ],
+        concurrencyLimits: new Map([
+          [
+            'email_slow',
+            2,
+          ],
+        ]),
+      };
+
+      const drain = startDrain(
+        setup,
+        8,
+      );
+
+      // The slow provider holds its two calls; the time does not move, so the e-mails it turned away
+      // are not due again, and the fast provider's messages take the other slots.
+      await until(
+        timer,
+        async () => (await Promise.all(smsIds.map(statusOf))).every((status) => status === 'sent'),
+      );
+
+      expect(counted.inFlight).toBe(2);
+      expect(slow.calls).toHaveLength(2);
+      expect(fast.sends).toHaveLength(10);
+
+      slow.beforeAnswer = () => timer.wait(SLOW_CALL_MS);
+      held.resolve(undefined);
+
+      await untilDrainedAsTimePasses(
+        setup,
+        BULKHEAD_RETRY_DELAY_MS,
+      );
+
+      const summary = await stopDrain(
+        drain,
+        timer,
+      );
+
+      expect(counted.maxInFlight).toBe(2);
+
+      for (const id of emailIds) {
+        expect(await statusOf(id)).toBe('sent');
+      }
+
+      expect(new Set(messageIdsOf(slow.sends))).toEqual(new Set(emailIds));
+      expect(slow.sends).toHaveLength(6);
+
+      // Every e-mail turned away was released, never retried: no attempt counted against it.
+      expect(summary.released).toBeGreaterThan(0);
+      expect(summary.retried).toBe(0);
+      expect(drain.incidents).toEqual([]);
+    });
+  });
+
+  it('ends every message sent or failed with four workers, a slow provider and a failing one, sending none twice', async () => {
+    await withCase(async ({
+      pool,
+      clock,
+      timer,
+      addQueued,
+      statusOf,
+    }) => {
+      const emailIds = await addQueued(
+        12,
+        EMAIL,
+      );
+
+      const smsIds = await addQueued(12);
+
+      const pushIds = await addQueued(
+        4,
+        PUSH,
+      );
+
+      const failures = Array.from(
+        { length: 1000 },
+        () => TRANSIENT,
+      );
+
+      const slow = new ScriptedProvider(
+        'email_slow',
+        'email',
+      );
+
+      slow.beforeAnswer = () => timer.wait(SLOW_CALL_MS);
+
+      const shared = [
+        slow,
+        new ScriptedProvider(
+          'sms_failing',
+          'sms',
+          failures,
+        ),
+        new ScriptedProvider(
+          'sms_backup',
+          'sms',
+        ),
+        new ScriptedProvider(
+          'push_failing',
+          'push',
+          failures,
+        ),
+      ];
+
+      const [
+        ,
+        smsFailing,
+        smsBackup,
+        pushFailing,
+      ] = shared;
+
+      // The breakers are shared by every worker, as in Redis; each worker has bulkheads of its own.
+      const breakers = new InMemoryBreakerStore({
+        failureThreshold: 3,
+        windowMs: 10_000,
+        cooldownMs: 1000,
+      });
+
+      const workers = [
+        1,
+        2,
+        3,
+        4,
+      ].map(() => {
+        const providers = shared.map((provider) => new InFlightCounter(provider));
+
+        const setup: DrainSetup = {
+          pool,
+          clock,
+          timer,
+          providers,
+          breakers,
+          concurrencyLimits: new Map([
+            [
+              'email_slow',
+              2,
+            ],
+          ]),
+        };
+
+        return {
+          slowCalls: providers[0],
+          drain: startDrain(
+            setup,
+            4,
+          ),
+        };
+      });
+
+      await untilDrainedAsTimePasses(
+        {
+          pool,
+          clock,
+          timer,
+        },
+        BULKHEAD_RETRY_DELAY_MS,
+      );
+
+      for (const worker of workers) {
+        await stopDrain(
+          worker.drain,
+          timer,
+        );
+      }
+
+      for (const id of [
+        ...emailIds,
+        ...smsIds,
+      ]) {
+        expect(await statusOf(id)).toBe('sent');
+      }
+
+      for (const id of pushIds) {
+        expect(await statusOf(id)).toBe('failed');
+      }
+
+      // One accepted send per message sent, across every worker.
+      const accepted = messageIdsOf([
+        ...slow.sends,
+        ...smsBackup?.sends ?? [],
+      ]);
+
+      expect(accepted).toHaveLength(24);
+
+      expect(new Set(accepted)).toEqual(new Set([
+        ...emailIds,
+        ...smsIds,
+      ]));
+
+      expect(smsFailing?.calls.length).toBeGreaterThan(0);
+      expect(pushFailing?.calls.length).toBeGreaterThan(0);
+
+      for (const worker of workers) {
+        expect(worker.slowCalls?.maxInFlight).toBeLessThanOrEqual(2);
+      }
+
+      expect(Math.max(...workers.map((worker) => worker.slowCalls?.maxInFlight ?? 0))).toBe(2);
+      expect(workers.flatMap((worker) => worker.drain.incidents)).toEqual([]);
     });
   });
 });

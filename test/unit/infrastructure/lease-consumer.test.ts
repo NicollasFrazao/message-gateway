@@ -136,7 +136,12 @@ describe('consumeLeases', () => {
     );
 
     expect(handler).not.toHaveBeenCalled();
-    expect(release).toHaveBeenCalledWith(LEASED);
+
+    expect(release).toHaveBeenCalledWith(
+      LEASED,
+      undefined,
+    );
+
     expect(summary.released).toBe(1);
   });
 

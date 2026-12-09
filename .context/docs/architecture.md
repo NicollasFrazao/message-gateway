@@ -90,7 +90,7 @@ through ports.
 
 | Module | What it holds |
 | --- | --- |
-| `ports.ts` | `AccountRepository` (`create`, `findById`), `ApiKeyRepository` (`create`, `findActiveByHash` → the key with its account's `rateLimit`, joined in one query, `revoke`), `OptOutRepository` (with `findOptedOut`, many pairs in one read), `MessageRepository` (`insert`, `insertMany` for a batch, `findById` → the `StoredMessage` read model, `listEvents` by `seq`, `list` newest first → `MessageSummary`), `IdempotencyStore` (`tryLock`, `find`, `save` for a message key; `tryLockMany`, `findMany`, `saveMany` for keys in the `message` or `batch` namespace), `Outbox` (`add`, `addMany`; writer only), `MessageBatchRepository` (`insert`, `findById` → `StoredMessageBatch`), `SubmissionUnitOfWork` (`run(work)`, see [Transactions](#transactions)), `DeliveryUnitOfWork` (`run(work)` over a `DeliveryScope`: `load(key)` → the message rebuilt with `Message.restore`, locked, or `null`; `save(message)`), `RateLimiter` (`consume(key, cost, policy)` → `RateLimitDecision`, see [Rate limits](#rate-limits)), `Metrics` (`increment(name)`, fire and forget), `QueueStats` (`snapshot()` → `{ pending, oldestPendingAgeSeconds }`, see [Backpressure](#backpressure)), `MessageQueue` (`consume(handler, { concurrency, signal, shutdownDeadlineMs, onIncident? })` → `ConsumeSummary`, the handler answering a `DeliveryVerdict`: `ack`, `retry_later` at a time or `release`; `stats()` → `QueueSnapshot`; see [Outbox claims](#outbox-claims)), `Timer` (`wait(ms, signal)`), `DatabaseMaintenance` (`runExclusively(work)` → the result, or `undefined` when another instance holds the run; `ensureMonthlyPartitions(months)` → a `created`, `exists` or `blocked` outcome per table and month; `dropMonthlyPartitionsBefore(month)` → a `dropped`, `referenced` or `locked` outcome per partition; `expireIdempotencyKeys(createdBefore)` → `{ deleted, batches }`; see [Partitions](#partitions)), `Clock`, `IdGenerator`, `KeyGenerator` (random secret, SHA-256) |
+| `ports.ts` | `AccountRepository` (`create`, `findById`), `ApiKeyRepository` (`create`, `findActiveByHash` → the key with its account's `rateLimit`, joined in one query, `revoke`), `OptOutRepository` (with `findOptedOut`, many pairs in one read), `MessageRepository` (`insert`, `insertMany` for a batch, `findById` → the `StoredMessage` read model, `listEvents` by `seq`, `list` newest first → `MessageSummary`), `IdempotencyStore` (`tryLock`, `find`, `save` for a message key; `tryLockMany`, `findMany`, `saveMany` for keys in the `message` or `batch` namespace), `Outbox` (`add`, `addMany`; writer only), `MessageBatchRepository` (`insert`, `findById` → `StoredMessageBatch`), `SubmissionUnitOfWork` (`run(work)`, see [Transactions](#transactions)), `DeliveryUnitOfWork` (`run(work)` over a `DeliveryScope`: `load(key)` → the message rebuilt with `Message.restore`, locked, or `null`; `save(message)`), `RateLimiter` (`consume(key, cost, policy)` → `RateLimitDecision`, see [Rate limits](#rate-limits)), `Metrics` (`increment(name)`, fire and forget), `QueueStats` (`snapshot()` → `{ pending, oldestPendingAgeSeconds }`, see [Backpressure](#backpressure)), `MessageQueue` (`consume(handler, { concurrency, signal, shutdownDeadlineMs, onIncident? })` → `ConsumeSummary`, the handler answering a `DeliveryVerdict`: `ack`, `retry_later` at a time or `release`, due again at an optional time; `stats()` → `QueueSnapshot`; see [Outbox claims](#outbox-claims)), `Timer` (`wait(ms, signal)`), `DatabaseMaintenance` (`runExclusively(work)` → the result, or `undefined` when another instance holds the run; `ensureMonthlyPartitions(months)` → a `created`, `exists` or `blocked` outcome per table and month; `dropMonthlyPartitionsBefore(month)` → a `dropped`, `referenced` or `locked` outcome per partition; `expireIdempotencyKeys(createdBefore)` → `{ deleted, batches }`; see [Partitions](#partitions)), `Clock`, `IdGenerator`, `KeyGenerator` (random secret, SHA-256) |
 | `errors.ts` | `ApplicationError` with a stable `code`: `unauthenticated`, `not_found`, `idempotency_key_in_flight` (`IdempotencyKeyInFlightError`), `idempotency_key_reused` (`IdempotencyKeyReusedError`); and `RateLimiterUnavailableError`, which is not one: no request is refused, the limit is unknown |
 | `api-key.ts` | The key format: `mgw_` and 32 random bytes in base64url; the 12-character display prefix |
 | `create-account.ts` | `createAccount`: the account, its first key, and the key in clear once |
@@ -99,7 +99,8 @@ through ports.
 | `opt-outs.ts` | The opt-out use cases: create (idempotent), get, list, delete |
 | `messages.ts` | `submitMessage` (idempotent submission in one transaction, [ADR 0005](adr/0005-idempotency-stored-with-the-response.md)), `getMessage`, `listMessageEvents` and `listMessages` (each reads `limit + 1` rows), bound in `messageUseCases` |
 | `maintenance.ts` | `runMaintenance`, under `runExclusively` (`busy` when another instance holds it): the partitions of the current UTC month and the three after it, with the `blocked` ones apart; the partitions before the `retentionMonths` most recent months dropped, with the `kept` ones apart; the idempotency keys older than 24 hours expired. `monthsFrom(now, count)` and `oldestRetainedMonth(now, retentionMonths)`, pure `YYYY-MM` arithmetic; `maintenanceWarnings(outcome)`, the lines to log at `warn` |
-| `deliver-message.ts` | `deliverMessage(dependencies, delivery)`, the drain's handler: redelivery of a `sent` or final message is an `ack` with no provider call; a `queued` one reads the breakers of its route plan (`BreakerStore.read`) and starts an attempt (`nextProvider`) committed as `sending` before the call; a `sending` one, left so by a crash, makes the same attempt again with the same idempotency key `messageId:attempt`; the result goes through `decideAfterAttempt` (`sent` → `ack`, retry → `queued` and `retry_later` at the backoff, give-up → `failed` with `permanent_error`, `attempts_exhausted` or `expired`); expiry is `MESSAGE_TTL_SECONDS` after `scheduled_at ?? created_at`. Each call's outcome is recorded on its provider's breaker (see [Circuit breakers](#circuit-breakers)); when every breaker is open, no attempt is started and the verdict is `retry_later` at the earliest cooldown end |
+| `deliver-message.ts` | `deliverMessage(dependencies, delivery)`, the drain's handler: redelivery of a `sent` or final message is an `ack` with no provider call; a `queued` one reads the breakers of its route plan (`BreakerStore.read`) and starts an attempt (`nextProvider`) committed as `sending` before the call; a `sending` one, left so by a crash, makes the same attempt again with the same idempotency key `messageId:attempt`; the result goes through `decideAfterAttempt` (`sent` → `ack`, retry → `queued` and `retry_later` at the backoff, give-up → `failed` with `permanent_error`, `attempts_exhausted` or `expired`); expiry is `MESSAGE_TTL_SECONDS` after `scheduled_at ?? created_at`. Each call's outcome is recorded on its provider's breaker (see [Circuit breakers](#circuit-breakers)); when every breaker is open, no attempt is started and the verdict is `retry_later` at the earliest cooldown end. Each call holds a slot of its provider's bulkhead; a provider at its limit leaves the message as it was and the verdict is `release` after `bulkheadRetryDelayMs` (see [Bulkheads](#bulkheads)) |
+| `bulkheads.ts` | `Bulkheads`, the calls in flight to each provider in one worker: `tryAcquire(provider)` → a `BulkheadSlot` to `release()` once (idempotent), or `null` at the provider's limit; `inFlight(provider)`. A provider without a limit is bounded only by the drain's concurrency |
 | `message-batches.ts` | `submitBatch` (each item validated and its key checked as a single submission's; one multi-row write per table in one transaction) and `getBatch`, bound in `messageBatchUseCases` |
 
 ### The HTTP layer
@@ -149,9 +150,10 @@ The conventions every route inherits are in [api-conventions.md](api-conventions
 - `src/worker.ts` reads the configuration, opens the pool (`WORKER_DATABASE_POOL_SIZE` connections
   on `DATABASE_URL`), builds the simulated providers, checks the database, and drains the outbox:
   `PostgresMessageQueue.consume` (lease 60 s, idle poll 500 ms, 5 s before a thrown delivery is due
-  again, `WORKER_CONCURRENCY` at once) hands each claim to `deliverMessage`, wired with the
+  again, `WORKER_MAX_IN_FLIGHT` at once) hands each claim to `deliverMessage`, wired with the
   `PostgresDeliveryUnitOfWork`, the providers, the route plans, the `RedisBreakerStore` on its own
-  Redis client (`CIRCUIT_BREAKER_*`), the system clock, the retry policy (`RETRY_*`) and
+  Redis client (`CIRCUIT_BREAKER_*`), the `Bulkheads` of `PROVIDER_<NAME>_CONCURRENCY` with 200 ms
+  before a turned-away message is due again, the system clock, the retry policy (`RETRY_*`) and
   `MESSAGE_TTL_SECONDS`; a breaker store that does not answer is logged at `warn`. Incidents are logged (`lost_lease` at `warn`, the others at
   `error`). It also runs `runMaintenance` at startup and every hour (a tick is skipped while a run is
   in flight, and only one instance of the fleet runs at a time) and logs each `maintenanceWarnings`
@@ -277,6 +279,21 @@ interface BreakerStore {
   both run `test/contract/breaker-store.contract.ts`.
 - Why Redis, the worker's clock and failing open: [ADR 0013](adr/0013-circuit-breakers-shared-in-redis-failing-open.md).
 
+## Bulkheads
+
+- Two limits bound a worker. `WORKER_MAX_IN_FLIGHT` is the drain's concurrency: the deliveries the
+  worker handles at once, whatever their provider. `PROVIDER_<NAME>_CONCURRENCY` is the provider's
+  bulkhead: the calls the worker may have in flight to it at once. Both are per worker, in memory.
+- `deliverMessage` takes a slot (`Bulkheads.tryAcquire`) in its first transaction, once the provider
+  is known and before the message moves to `sending`, or before it resumes a `sending` one. With no
+  slot free, it saves nothing and answers `release` at `now + bulkheadRetryDelayMs`: the message
+  waits in the queue, still `queued` with no attempt counted, and is not failed over to the next
+  provider. The other providers' messages take the slots it leaves.
+- The slot is given back once the call has answered or thrown and its outcome is recorded on the
+  breaker, and in a `finally` on every other way out.
+- Why per worker, why wait rather than fail over, and the defaults:
+  [ADR 0008](adr/0008-bulkheads-per-provider.md).
+
 ## Backpressure
 
 ```ts
@@ -327,12 +344,13 @@ schema. Every invalid variable is reported at once and stops the process at star
 | `TRUST_PROXY` | `false` | a boolean, as above; `true` reads the client IP from `X-Forwarded-For` (Fastify's `trustProxy`), for a deployment behind a proxy that overwrites it |
 | `MAX_QUEUE_LAG_SECONDS` | `60` | integer ≥ 1; how old, in seconds, the oldest due outbox row may get before `POST` routes under `/v1/` answer 503 `queue_lagging` |
 | `MESSAGE_RETENTION_MONTHS` | `6` | integer ≥ 1; how many UTC months of `messages` and `message_events` are kept, the current one included; maintenance drops the monthly partitions before them |
-| `PROVIDERS` | two simulated providers per channel | the simulated providers, comma-separated; each reads `PROVIDER_<NAME>_CHANNEL`, `_LATENCY`, `_RETRYABLE_RATE`, `_PERMANENT_RATE`, `_RATE_LIMIT_PER_SECOND`, `_SEED`, `_CALLBACK_DELIVERED_RATE` and `_CALLBACK_DELAY_MS`; see [ADR 0003](adr/0003-simulated-providers.md#configuration-knobs) for each rule and default |
+| `PROVIDERS` | two simulated providers per channel | the simulated providers, comma-separated; each reads `PROVIDER_<NAME>_CHANNEL`, `_LATENCY`, `_RETRYABLE_RATE`, `_PERMANENT_RATE`, `_RATE_LIMIT_PER_SECOND`, `_SEED`, `_CALLBACK_DELIVERED_RATE` and `_CALLBACK_DELAY_MS`; see [ADR 0003](adr/0003-simulated-providers.md#configuration-knobs) for each rule and default; and `_CONCURRENCY` |
+| `PROVIDER_<NAME>_CONCURRENCY` | `8` | integer ≥ 1; the most calls one worker may have in flight to the provider, its bulkhead ([ADR 0008](adr/0008-bulkheads-per-provider.md)); at or above `WORKER_MAX_IN_FLIGHT` it never binds |
 | `MESSAGE_TTL_SECONDS` | `86400` | integer ≥ 1; how long after it is due (its `scheduled_at`, else its `created_at`) a message may still be sent; after that it fails as `expired` |
 | `RETRY_BASE_DELAY_MS` | `1000` | integer ≥ 1; the cap on the delay before the first retry; each later cap doubles it, and the delay is drawn between 0 and the cap (full jitter) |
 | `RETRY_MAX_DELAY_MS` | `300000` | integer ≥ 1 and at least `RETRY_BASE_DELAY_MS`; the cap on any retry delay |
 | `RETRY_MAX_ATTEMPTS` | `5` | integer ≥ 1; the most attempts a message gets, the first one included; then it fails as `attempts_exhausted` |
-| `WORKER_CONCURRENCY` | `16` | integer ≥ 1; the deliveries one worker handles at once |
+| `WORKER_MAX_IN_FLIGHT` | `16` | integer ≥ 1; the deliveries one worker handles at once, whatever their provider: the drain's concurrency. `WORKER_CONCURRENCY`, its former name, is refused |
 | `WORKER_SHUTDOWN_DEADLINE_MS` | `10000` | integer ≥ 0; how long a stopping worker waits for the deliveries in flight before it releases their outbox rows and closes its pool |
 | `CIRCUIT_BREAKER_FAILURE_THRESHOLD` | `5` | integer ≥ 1; how many failed calls within the window open a provider's breaker |
 | `CIRCUIT_BREAKER_WINDOW_MS` | `30000` | integer ≥ 1; how far back the failures that open a breaker are counted |
@@ -365,7 +383,7 @@ Each process opens a pool of a fixed size:
 | Process | Size | Through |
 | --- | --- | --- |
 | API replica | `API_DATABASE_POOL_SIZE` (10) | PgBouncer |
-| worker | `WORKER_DATABASE_POOL_SIZE` (3): maintenance's lock, its work, the heartbeat and the outbox drain. The drain's claims and verdicts are one statement each, and a delivery holds a connection only for its two short transactions, never during the provider call, so `WORKER_CONCURRENCY` handlers share the pool and wait their turn for a connection rather than needing one each | PgBouncer |
+| worker | `WORKER_DATABASE_POOL_SIZE` (3): maintenance's lock, its work, the heartbeat and the outbox drain. The drain's claims and verdicts are one statement each, and a delivery holds a connection only for its two short transactions, never during the provider call, so `WORKER_MAX_IN_FLIGHT` handlers share the pool and wait their turn for a connection rather than needing one each | PgBouncer |
 | `npm run maintenance` | 2: one connection holds the lock in an open transaction, the other works | PgBouncer |
 | `npm run account:create` | 1 | PgBouncer |
 | `npm run migrate` | 1 | PostgreSQL directly |
@@ -438,7 +456,8 @@ with `deliverMessage` as the handler (see [data-flow.md](data-flow.md), "Today: 
   `locked_until` to now plus the lease and a new `claim_token`. Now and the lease come from the
   injected `Clock`.
 - **Verdicts**, each one statement fenced by `claim_token`: `ack` deletes the row; `retry_later`
-  sets `available_at`, adds one to `attempts` and clears the claim; `release` only clears the claim.
+  sets `available_at`, adds one to `attempts` and clears the claim; `release` clears the claim and,
+  when it carries a time, sets `available_at` to it, never touching `attempts`.
   A verdict that matches no row is a lost lease and changes nothing.
 - No statement spans another, so the drain is safe through PgBouncer in transaction mode and holds
   a pool connection only while a statement runs.

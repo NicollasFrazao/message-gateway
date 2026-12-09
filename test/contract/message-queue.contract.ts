@@ -306,6 +306,76 @@ export const messageQueueContract: readonly ContractCase<MessageQueueFixture>[] 
     },
   },
   {
+    name: 'release with a time makes the row due then and counts no delivery, and the row is not claimed before it',
+    check: async ({
+      newQueue,
+      clock,
+      timer,
+      addDue,
+      rows,
+    }) => {
+      const [id] = await addDue(1);
+      const releaseAt = new Date(clock.now().getTime() + 250);
+      const claims: Date[] = [];
+      const reclaimed = deferred<undefined>();
+
+      const consumer = startConsumer(
+        newQueue(),
+        () => {
+          claims.push(clock.now());
+
+          if (claims.length === 1) {
+            return Promise.resolve({
+              kind: 'release',
+              at: releaseAt,
+            });
+          }
+
+          reclaimed.resolve(undefined);
+
+          return Promise.resolve(ACK);
+        },
+        1,
+      );
+
+      await timer.waitingFor(QUEUE_TIMING.pollIntervalMs);
+
+      expect(rowOf(
+        await rows(),
+        id,
+      )).toEqual({
+        messageId: id,
+        attempts: 0,
+        availableAt: releaseAt,
+        isClaimed: false,
+      });
+
+      // Still before its time: a poll claims nothing.
+      clock.advance(249);
+      timer.fire();
+      await nextTurn();
+      await timer.waitingFor(QUEUE_TIMING.pollIntervalMs);
+
+      expect(claims).toHaveLength(1);
+
+      clock.advance(1);
+      timer.fire();
+      await reclaimed.promise;
+
+      expect(await stop(consumer)).toEqual({
+        acked: 1,
+        retried: 0,
+        released: 1,
+        lostLeases: 0,
+      });
+
+      expect(claims.map((claim) => claim.getTime())).toEqual([
+        releaseAt.getTime() - 250,
+        releaseAt.getTime(),
+      ]);
+    },
+  },
+  {
     name: 'on abort, acks a handler that finishes before the deadline, releases an unfinished one, and claims nothing more',
     check: async ({
       newQueue,

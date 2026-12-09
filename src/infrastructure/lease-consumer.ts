@@ -58,11 +58,15 @@ export interface LeaseStore {
   ): Promise<boolean>;
 
   /**
-   * Ends the claim, leaving the row due as it was, without counting a delivery.
+   * Ends the claim without counting a delivery, making the row due at `at` when given and leaving it
+   * due as it was otherwise.
    *
    * @throws Whatever the store throws when it cannot be reached.
    */
-  release(leased: LeasedDelivery): Promise<boolean>;
+  release(
+    leased: LeasedDelivery,
+    at?: Date,
+  ): Promise<boolean>;
 }
 
 /** The durations a queue runs with. */
@@ -330,7 +334,10 @@ class ConsumeRun {
       }
 
       case 'release': {
-        return store.release(leased);
+        return store.release(
+          leased,
+          verdict.at,
+        );
       }
     }
   }

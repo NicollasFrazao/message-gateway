@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { Bulkheads } from '../../../src/application/bulkheads.js';
 import { deliverMessage, type DeliveryDependencies } from '../../../src/application/deliver-message.js';
 import { BreakerStoreUnavailableError } from '../../../src/application/errors.js';
 import type { BreakerStore, DeliveryVerdict, ProviderResponse } from '../../../src/application/ports.js';
@@ -103,6 +104,8 @@ function worker(
     onBreakersUnavailable: (error) => {
       unavailable.push(error);
     },
+    bulkheads: new Bulkheads(new Map()),
+    bulkheadRetryDelayMs: 200,
     retryPolicy: {
       baseDelayMs: 1000,
       maxDelayMs: 60_000,

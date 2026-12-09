@@ -48,7 +48,8 @@ process with the variable's name.
 | `MIGRATION_DATABASE_URL` | `DATABASE_URL` when set, else `postgres://gateway:gateway@localhost:5432/gateway` | a `postgres://` or `postgresql://` URL: where `npm run migrate` connects; PostgreSQL directly, never PgBouncer in transaction mode |
 | `API_DATABASE_POOL_SIZE` | `10` | an integer ≥ 1: the most connections one API replica opens |
 | `WORKER_DATABASE_POOL_SIZE` | `3` | an integer ≥ 2: the most connections one worker opens |
-| `WORKER_CONCURRENCY` | `16` | an integer ≥ 1: the deliveries one worker handles at once |
+| `WORKER_MAX_IN_FLIGHT` | `16` | an integer ≥ 1: the deliveries one worker handles at once, whatever their provider (`WORKER_CONCURRENCY`, its former name, is refused) |
+| `PROVIDER_<NAME>_CONCURRENCY` | `8` | an integer ≥ 1: the most calls one worker may have in flight to that provider; a provider at its limit makes its messages wait in the queue while the others keep flowing |
 | `WORKER_SHUTDOWN_DEADLINE_MS` | `10000` | an integer ≥ 0: how long a stopping worker waits for deliveries in flight before releasing them |
 | `MESSAGE_TTL_SECONDS` | `86400` | an integer ≥ 1: how long after it is due a message may still be sent, then it fails as `expired` |
 | `RETRY_BASE_DELAY_MS`, `RETRY_MAX_DELAY_MS`, `RETRY_MAX_ATTEMPTS` | `1000`, `300000`, `5` | integers ≥ 1, the cap at least the base: the backoff and the most attempts a message gets |

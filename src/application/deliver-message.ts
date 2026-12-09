@@ -1,3 +1,4 @@
+import type { BulkheadSlot, Bulkheads } from './bulkheads.js';
 import type { Channel } from '../domain/channel.js';
 import type { CircuitBreaker } from '../domain/circuit-breaker.js';
 import { BreakerStoreUnavailableError } from './errors.js';
@@ -44,6 +45,10 @@ export interface DeliveryDependencies {
    * closed, such as to log it.
    */
   readonly onBreakersUnavailable: (error: BreakerStoreUnavailableError) => void;
+  /** The most calls each provider may have in flight in this worker (ADR 0008). */
+  readonly bulkheads: Bulkheads;
+  /** How long a message whose provider is at its limit waits in the queue before it is claimed again. */
+  readonly bulkheadRetryDelayMs: number;
   /** How often, how far apart and until when a message is retried. */
   readonly retryPolicy: RetryPolicy;
   /** How long after it is due, its schedule or its acceptance, a message may still be sent. */
@@ -59,6 +64,14 @@ interface PendingAttempt {
   /** The number of the attempt, from 1. */
   readonly attempt: number;
   readonly provider: string;
+}
+
+/**
+ * The slot of a provider's bulkhead one delivery took, if any, kept outside its transaction so it is
+ * given back however the delivery ends, a failed commit included.
+ */
+interface HeldSlot {
+  slot: BulkheadSlot | null;
 }
 
 /** What the first step of a delivery found: an attempt to make, or a verdict without one. */
@@ -98,6 +111,25 @@ function verdict(value: DeliveryVerdict): Preparation {
     kind: 'verdict',
     verdict: value,
   };
+}
+
+/** Takes a slot of `provider`'s bulkhead into `held`, and tells whether there was one free. */
+function takeSlot(
+  dependencies: DeliveryDependencies,
+  provider: string,
+  held: HeldSlot,
+): boolean {
+  held.slot = dependencies.bulkheads.tryAcquire(provider);
+
+  return held.slot !== null;
+}
+
+/** Returns the verdict that puts a message back in the queue, untouched, while its provider is at its limit. */
+function waitForSlot(dependencies: DeliveryDependencies): Preparation {
+  return verdict({
+    kind: 'release',
+    at: new Date(dependencies.clock.now().getTime() + dependencies.bulkheadRetryDelayMs),
+  });
 }
 
 /**
@@ -185,6 +217,7 @@ async function startAttempt(
   dependencies: DeliveryDependencies,
   scope: DeliveryScope,
   message: Message,
+  held: HeldSlot,
 ): Promise<Preparation> {
   const now = dependencies.clock.now();
 
@@ -234,6 +267,15 @@ async function startAttempt(
     });
   }
 
+  // Before any status change: a message whose provider is full waits in the queue as it was.
+  if (!takeSlot(
+    dependencies,
+    choice.provider,
+    held,
+  )) {
+    return waitForSlot(dependencies);
+  }
+
   message.startAttempt(
     now,
     choice.provider,
@@ -259,6 +301,7 @@ async function prepare(
   dependencies: DeliveryDependencies,
   scope: DeliveryScope,
   key: MessageKey,
+  held: HeldSlot,
 ): Promise<Preparation> {
   const message = await scope.load(key);
 
@@ -272,6 +315,7 @@ async function prepare(
       dependencies,
       scope,
       message,
+      held,
     );
   }
 
@@ -284,6 +328,14 @@ async function prepare(
   // key, so a provider that took it the first time does not send it again.
   if (message.lastProvider === null) {
     throw new Error(`message ${message.id} is sending without a provider`);
+  }
+
+  if (!takeSlot(
+    dependencies,
+    message.lastProvider,
+    held,
+  )) {
+    return waitForSlot(dependencies);
   }
 
   return {
@@ -478,7 +530,13 @@ async function send(
  * worker. When every breaker is open, no attempt is started and the row is due again when the first
  * cooldown ends. While the breaker store does not answer, every breaker counts as closed (ADR 0013).
  *
- * @param dependencies - The unit of work, the providers, their route plans and breakers, the clock, the retry policy and the TTL.
+ * Each call holds a slot of its provider's bulkhead, from before the attempt is committed until the
+ * provider has answered or thrown and the outcome is recorded on its breaker. A provider with every
+ * slot taken leaves the message as it was and returns `release`, due again after
+ * `bulkheadRetryDelayMs`, without counting an attempt: the message waits in the queue while the other
+ * providers' messages keep flowing (ADR 0008).
+ *
+ * @param dependencies - The unit of work, the providers, their route plans, breakers and bulkheads, the clock, the retry policy and the TTL.
  * @param delivery - The claimed outbox row.
  *
  * @returns The verdict on the row.
@@ -490,32 +548,42 @@ export async function deliverMessage(
   dependencies: DeliveryDependencies,
   delivery: ClaimedDelivery,
 ): Promise<DeliveryVerdict> {
-  const preparation = await dependencies.unitOfWork.run(async (scope) => prepare(
-    dependencies,
-    scope,
-    delivery,
-  ));
+  const held: HeldSlot = { slot: null };
 
-  if (preparation.kind === 'verdict') {
-    return preparation.verdict;
+  try {
+    const preparation = await dependencies.unitOfWork.run(async (scope) => prepare(
+      dependencies,
+      scope,
+      delivery,
+      held,
+    ));
+
+    if (preparation.kind === 'verdict') {
+      return preparation.verdict;
+    }
+
+    const provider = dependencies.providers.get(preparation.provider);
+
+    if (provider === undefined) {
+      throw new Error(`provider ${preparation.provider} is not configured`);
+    }
+
+    const response = await send(
+      dependencies,
+      provider,
+      preparation,
+    );
+
+    // The call has answered: its slot is free for the next one while this result is recorded.
+    held.slot?.release();
+
+    return await dependencies.unitOfWork.run(async (scope) => settle(
+      dependencies,
+      scope,
+      preparation,
+      response,
+    ));
+  } finally {
+    held.slot?.release();
   }
-
-  const provider = dependencies.providers.get(preparation.provider);
-
-  if (provider === undefined) {
-    throw new Error(`provider ${preparation.provider} is not configured`);
-  }
-
-  const response = await send(
-    dependencies,
-    provider,
-    preparation,
-  );
-
-  return dependencies.unitOfWork.run(async (scope) => settle(
-    dependencies,
-    scope,
-    preparation,
-    response,
-  ));
 }
