@@ -22,8 +22,8 @@ import { PostgresMessageRepository } from '../../src/infrastructure/postgres-mes
 import { PostgresOptOutRepository } from '../../src/infrastructure/postgres-opt-out-repository.js';
 import { PostgresQueueStats } from '../../src/infrastructure/postgres-queue-stats.js';
 import { FakeClock, ManualTimer } from '../support/fakes.js';
-import type { ScratchDatabase } from './helpers.js';
-import { createScratchDatabase, testPool } from './helpers.js';
+import type { ScratchDatabase, Statement } from './helpers.js';
+import { createScratchDatabase, recording, testPool } from './helpers.js';
 
 // The hot queries of the repositories, planned against 100,000 messages spread over six months, with
 // their events, outbox rows, opt-outs, idempotency keys and API keys. Each query runs once through
@@ -72,12 +72,6 @@ const SENT_PROVIDER_MESSAGE_ID = 'simulated-30025';
 
 /** The statements that begin and end a transaction, which have no plan. */
 const TRANSACTION_CONTROL = /^\s*(BEGIN|COMMIT|ROLLBACK)\b/u;
-
-/** A statement a repository sent, as it sent it. */
-interface Statement {
-  readonly text: string;
-  readonly values: readonly unknown[];
-}
 
 /** A node of an `EXPLAIN (FORMAT JSON)` plan, with the fields the assertions read. */
 interface PlanNode {
@@ -333,66 +327,6 @@ const recorded = new Map<string, Statement[]>();
 const scans = new Map<string, PlanScans>();
 let scansBefore: Map<string, number>;
 let scansAfter: Map<string, number>;
-
-/** Something that runs statements: the pool, or a client checked out of it. */
-interface QueryTarget {
-  query: (
-    text: string,
-    values?: unknown[],
-  ) => Promise<unknown>;
-}
-
-/**
- * Wraps `target` so that every `query` it receives is recorded in `into` before it runs, but for the
- * statements that begin and end a transaction; a client it checks out with `connect` is wrapped too.
- */
-function recording<Target extends object>(
-  target: Target,
-  into: Statement[],
-): Target {
-  return new Proxy(
-    target,
-    {
-      get(
-        object,
-        property,
-        receiver,
-      ) {
-        if (property === 'connect') {
-          return async () => recording(
-            await (object as unknown as pg.Pool).connect(),
-            into,
-          );
-        }
-
-        if (property !== 'query') {
-          return Reflect.get(
-            object,
-            property,
-            receiver,
-          ) as unknown;
-        }
-
-        return async (
-          text: string,
-          values: unknown[] = [],
-        ) => {
-          if (!TRANSACTION_CONTROL.test(text)) {
-            into.push({
-              text,
-              values,
-            });
-          }
-
-          return (object as unknown as QueryTarget).query(
-            text,
-            values,
-          );
-        };
-      },
-    },
-  );
-}
 
 /** The SHA-256 of `text`, as `api_keys` stores a key. */
 function sha256(text: string): Buffer {
@@ -657,7 +591,11 @@ beforeAll(
 
       const repositories = repositoriesOn(recording(
         connection,
-        statements,
+        (statement) => {
+          if (!TRANSACTION_CONTROL.test(statement.text)) {
+            statements.push(statement);
+          }
+        },
       ));
 
       for (const query of HOT_QUERIES) {

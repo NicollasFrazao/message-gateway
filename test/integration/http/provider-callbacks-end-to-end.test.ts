@@ -1,6 +1,6 @@
 import type { AddressInfo } from 'node:net';
 import { afterAll, describe, expect, it } from 'vitest';
-import { deliverMessage } from '../../../src/application/deliver-message.js';
+import { deliverOne } from '../../support/deliver-one.js';
 import { hmacCallbackSignatures } from '../../../src/infrastructure/hmac-callback-signatures.js';
 import type { CallbackSender } from '../../../src/infrastructure/providers/callback-sender.js';
 import { FetchCallbackSender } from '../../../src/infrastructure/providers/fetch-callback-sender.js';
@@ -100,7 +100,7 @@ describe('a simulated provider calling back the API over HTTP', () => {
       callbackSender: sender,
     });
 
-    const delivering = deliverMessage(
+    const delivering = deliverOne(
       deliveryDependencies({
         pool,
         clock,

@@ -58,7 +58,7 @@ Checked by `npm run check:architecture` (dependency-cruiser, `.dependency-cruise
 | --- | --- |
 | `src/domain/` | The rules of delivery and the account, as pure code (below) |
 | `src/application/` | The ports and the account use cases (below) |
-| `src/worker/` | Nothing yet: the drain's loop is `lease-consumer.ts` in `src/infrastructure/`, and `src/worker.ts` wires it to `deliverMessage` |
+| `src/worker/` | Nothing yet: the drain's loop is `lease-consumer.ts` in `src/infrastructure/`, and `src/worker.ts` wires it to `deliverMessages` |
 | `src/infrastructure/` | The `pg` pool, the database probe, the migration runner, the PostgreSQL repositories, the Redis client and probe (`redis.ts`), the token bucket (`redis-rate-limiter.ts`), the circuit breakers (`redis-breaker-store.ts`), the `EVALSHA` runner both share (`redis-script.ts`), the in-process counters (`in-process-metrics.ts`, exposed nowhere yet: TD-11), the database maintenance (`postgres-database-maintenance.ts`), the `node:crypto` adapters (`crypto-key-generator.ts`) and the system clock |
 | `src/http/` | The Fastify app, the API conventions and the routes (below) |
 
@@ -90,7 +90,7 @@ through ports.
 
 | Module | What it holds |
 | --- | --- |
-| `ports.ts` | `AccountRepository` (`create`, `findById`), `ApiKeyRepository` (`create`, `findActiveByHash` → the key with its account's `rateLimit`, joined in one query, `revoke`), `OptOutRepository` (with `findOptedOut`, many pairs in one read), `MessageRepository` (`insert`, `insertMany` for a batch, `findById` → the `StoredMessage` read model, `listEvents` by `seq`, `list` newest first → `MessageSummary`), `IdempotencyStore` (`tryLock`, `find`, `save` for a message key; `tryLockMany`, `findMany`, `saveMany` for keys in the `message` or `batch` namespace), `Outbox` (`add`, `addMany`; writer only), `MessageBatchRepository` (`insert`, `findById` → `StoredMessageBatch`), `SubmissionUnitOfWork` (`run(work)`, see [Transactions](#transactions)), `DeliveryUnitOfWork` (`run(work)` over a `DeliveryScope`: `load(key)` → the message rebuilt with `Message.restore`, locked, or `null`; `loadByProviderMessage({ provider, providerMessageId })` → the newest message with that last provider and provider message id, locked, or `null`; `save(message)`), `CallbackSignatures` (`sign(secret, timestamp, rawBody)` → `sha256=<hex>`, `verify(...)` in constant time; see [ADR 0014](adr/0014-provider-callbacks-signed-with-hmac-over-the-timestamp-and-raw-body.md)), `RateLimiter` (`consume(key, cost, policy)` → `RateLimitDecision`, see [Rate limits](#rate-limits)), `Metrics` (`increment(name)`, fire and forget), `QueueStats` (`snapshot()` → `{ pending, oldestPendingAgeSeconds }`, see [Backpressure](#backpressure)), `MessageQueue` (`consume(handler, { concurrency, signal, shutdownDeadlineMs, onIncident? })` → `ConsumeSummary`, the `DeliveryBatchHandler` given each claimed batch and answering one `DeliveryVerdict` per delivery, in order: `ack`, `retry_later` at a time or `release`, due again at an optional time; `concurrency` counts deliveries in flight; `stats()` → `QueueSnapshot`; see [Outbox claims](#outbox-claims)), `Timer` (`wait(ms, signal)`), `DatabaseMaintenance` (`runExclusively(work)` → the result, or `undefined` when another instance holds the run; `ensureMonthlyPartitions(months)` → a `created`, `exists` or `blocked` outcome per table and month; `dropMonthlyPartitionsBefore(month)` → a `dropped`, `referenced` or `locked` outcome per partition; `expireIdempotencyKeys(createdBefore)` → `{ deleted, batches }`; see [Partitions](#partitions)), `Clock`, `IdGenerator`, `KeyGenerator` (random secret, SHA-256) |
+| `ports.ts` | `AccountRepository` (`create`, `findById`), `ApiKeyRepository` (`create`, `findActiveByHash` → the key with its account's `rateLimit`, joined in one query, `revoke`), `OptOutRepository` (with `findOptedOut`, many pairs in one read), `MessageRepository` (`insert`, `insertMany` for a batch, `findById` → the `StoredMessage` read model, `listEvents` by `seq`, `list` newest first → `MessageSummary`), `IdempotencyStore` (`tryLock`, `find`, `save` for a message key; `tryLockMany`, `findMany`, `saveMany` for keys in the `message` or `batch` namespace), `Outbox` (`add`, `addMany`; writer only), `MessageBatchRepository` (`insert`, `findById` → `StoredMessageBatch`), `SubmissionUnitOfWork` (`run(work)`, see [Transactions](#transactions)), `DeliveryUnitOfWork` (`run(work)` over a `DeliveryScope`: `load(key)` → the message rebuilt with `Message.restore`, locked, or `null`; `loadMany(keys)` → one message or `null` per key, in the order given, locked in key order; `loadByProviderMessage({ provider, providerMessageId })` → the newest message with that last provider and provider message id, locked, or `null`; `save(message)`; `saveMany(messages)`, one statement per table), `CallbackSignatures` (`sign(secret, timestamp, rawBody)` → `sha256=<hex>`, `verify(...)` in constant time; see [ADR 0014](adr/0014-provider-callbacks-signed-with-hmac-over-the-timestamp-and-raw-body.md)), `RateLimiter` (`consume(key, cost, policy)` → `RateLimitDecision`, see [Rate limits](#rate-limits)), `Metrics` (`increment(name)`, fire and forget), `QueueStats` (`snapshot()` → `{ pending, oldestPendingAgeSeconds }`, see [Backpressure](#backpressure)), `MessageQueue` (`consume(handler, { concurrency, signal, shutdownDeadlineMs, onIncident? })` → `ConsumeSummary`, the `DeliveryBatchHandler` given each claimed batch and answering one `DeliveryVerdict` per delivery, in order: `ack`, `retry_later` at a time or `release`, due again at an optional time; `concurrency` counts deliveries in flight; `stats()` → `QueueSnapshot`; see [Outbox claims](#outbox-claims)), `Timer` (`wait(ms, signal)`), `DatabaseMaintenance` (`runExclusively(work)` → the result, or `undefined` when another instance holds the run; `ensureMonthlyPartitions(months)` → a `created`, `exists` or `blocked` outcome per table and month; `dropMonthlyPartitionsBefore(month)` → a `dropped`, `referenced` or `locked` outcome per partition; `expireIdempotencyKeys(createdBefore)` → `{ deleted, batches }`; see [Partitions](#partitions)), `Clock`, `IdGenerator`, `KeyGenerator` (random secret, SHA-256) |
 | `errors.ts` | `ApplicationError` with a stable `code`: `unauthenticated`, `not_found`, `idempotency_key_in_flight` (`IdempotencyKeyInFlightError`), `idempotency_key_reused` (`IdempotencyKeyReusedError`), `invalid_signature` (a provider callback whose signature cannot be trusted); and `RateLimiterUnavailableError`, which is not one: no request is refused, the limit is unknown |
 | `api-key.ts` | The key format: `mgw_` and 32 random bytes in base64url; the 12-character display prefix |
 | `create-account.ts` | `createAccount`: the account, its first key, and the key in clear once |
@@ -99,8 +99,7 @@ through ports.
 | `opt-outs.ts` | The opt-out use cases: create (idempotent), get, list, delete |
 | `messages.ts` | `submitMessage` (idempotent submission in one transaction, [ADR 0005](adr/0005-idempotency-stored-with-the-response.md)), `getMessage`, `listMessageEvents` and `listMessages` (each reads `limit + 1` rows), bound in `messageUseCases` |
 | `maintenance.ts` | `runMaintenance`, under `runExclusively` (`busy` when another instance holds it): the partitions of the current UTC month and the three after it, with the `blocked` ones apart; the partitions before the `retentionMonths` most recent months dropped, with the `kept` ones apart; the idempotency keys older than 24 hours expired. `monthsFrom(now, count)` and `oldestRetainedMonth(now, retentionMonths)`, pure `YYYY-MM` arithmetic; `maintenanceWarnings(outcome)`, the lines to log at `warn` |
-| `deliver-message.ts` | `deliverMessage(dependencies, delivery)`, the drain's handler: redelivery of a `sent` or final message is an `ack` with no provider call; a `queued` one reads the breakers of its route plan (`BreakerStore.read`) and starts an attempt (`nextProvider`) committed as `sending` before the call; a `sending` one, left so by a crash, makes the same attempt again with the same idempotency key `messageId:attempt`; the result goes through `decideAfterAttempt` (`sent` → `ack`, retry → `queued` and `retry_later` at the backoff, give-up → `failed` with `permanent_error`, `attempts_exhausted` or `expired`); expiry is `MESSAGE_TTL_SECONDS` after `scheduled_at ?? created_at`. Each call's outcome is recorded on its provider's breaker (see [Circuit breakers](#circuit-breakers)); when every breaker is open, no attempt is started and the verdict is `retry_later` at the earliest cooldown end. Each call holds a slot of its provider's bulkhead; a provider at its limit leaves the message as it was and the verdict is `release` after `bulkheadRetryDelayMs` (see [Bulkheads](#bulkheads)) |
-| `deliver-batch.ts` | `deliverEach(handler, { clock, failureRetryDelayMs, onDeliveryFailed })`, the batch handler the worker gives the queue: runs the handler of one delivery (`deliverMessage`) for every delivery of a claimed batch at once; a delivery that throws is reported and gets `retry_later` after `failureRetryDelayMs`, alone, so the rest of its batch keeps its verdicts |
+| `deliver-message.ts` | `deliverMessages(dependencies, deliveries)`, the drain's batch handler, one verdict per delivery in the batch's order, in three phases ([ADR 0015](adr/0015-claimed-batches-with-grouped-delivery-writes.md)): one transaction loads the batch (`loadMany`), prepares each delivery and saves the messages that changed (`saveMany`); the provider calls run at once with no transaction open; one transaction reloads the attempted messages, applies each answer and saves them. Redelivery of a `sent` or final message is an `ack` with no provider call; a `queued` one reads the breakers of its route plan (`BreakerStore.read`, once per channel and batch) and starts an attempt (`nextProvider`) committed as `sending` before the call; a `sending` one, left so by a crash, makes the same attempt again with the same idempotency key `messageId:attempt`; the result goes through `decideAfterAttempt` (`sent` → `ack`, retry → `queued` and `retry_later` at the backoff, give-up → `failed` with `permanent_error`, `attempts_exhausted` or `expired`); expiry is `MESSAGE_TTL_SECONDS` after `scheduled_at ?? created_at`; a message another consumer took over between the phases is left alone. Each call's outcome is recorded on its provider's breaker (see [Circuit breakers](#circuit-breakers)); when every breaker is open, no attempt is started and the verdict is `retry_later` at the earliest cooldown end. Each call holds a slot of its provider's bulkhead; a provider at its limit leaves the message as it was and the verdict is `release` after `bulkheadRetryDelayMs` (see [Bulkheads](#bulkheads)). A delivery that fails on its own (a provider that throws or is not configured, a channel without a route plan, an answer that does not apply) is reported to `onDeliveryFailed` and gets `retry_later` after `failureRetryDelayMs`, alone; a store failure in either transaction throws, and the queue retries the whole batch |
 | `bulkheads.ts` | `Bulkheads`, the calls in flight to each provider in one worker: `tryAcquire(provider)` → a `BulkheadSlot` to `release()` once (idempotent), or `null` at the provider's limit; `inFlight(provider)`. A provider without a limit is bounded only by the drain's concurrency |
 | `message-batches.ts` | `submitBatch` (each item validated and its key checked as a single submission's; one multi-row write per table in one transaction) and `getBatch`, bound in `messageBatchUseCases` |
 | `provider-callbacks.ts` | `verifyProviderCallback` (unknown provider → `not_found`; no secret, a missing or malformed timestamp, one outside `timestampToleranceSeconds` either way, or a wrong signature → `invalid_signature`) and `receiveProviderCallback` (verifies, then in one `DeliveryUnitOfWork` run moves a `sent` message to `delivered`, or to `failed` with the report's reason, default `provider_reported_failure`; anything else changes nothing), bound in `providerCallbackUseCases` |
@@ -156,11 +155,12 @@ The conventions every route inherits are in [api-conventions.md](api-conventions
   posts their signed status callbacks to `CALLBACK_BASE_URL` (failures logged at `warn`, not
   retried), checks the database, and drains the outbox:
   `PostgresMessageQueue.consume` (lease 60 s, idle poll 500 ms, 5 s before a thrown delivery is due
-  again, `WORKER_MAX_IN_FLIGHT` at once) hands each claim to `deliverMessage`, wired with the
+  again, `WORKER_MAX_IN_FLIGHT` at once) hands each claimed batch to `deliverMessages`, wired with the
   `PostgresDeliveryUnitOfWork`, the providers, the route plans, the `RedisBreakerStore` on its own
   Redis client (`CIRCUIT_BREAKER_*`), the `Bulkheads` of `PROVIDER_<NAME>_CONCURRENCY` with 200 ms
   before a turned-away message is due again, the system clock, the retry policy (`RETRY_*`) and
-  `MESSAGE_TTL_SECONDS`; a breaker store that does not answer is logged at `warn`. Incidents are logged (`lost_lease` at `warn`, the others at
+  `MESSAGE_TTL_SECONDS`; a breaker store that does not answer is logged at `warn`, and a delivery
+  that fails on its own at `error`, its row due again after 5 s. Incidents are logged (`lost_lease` at `warn`, the others at
   `error`). It also runs `runMaintenance` at startup and every hour (a tick is skipped while a run is
   in flight, and only one instance of the fleet runs at a time) and logs each `maintenanceWarnings`
   line at `warn`. On `SIGINT` / `SIGTERM` it aborts the drain, which stops claiming, waits up to
@@ -204,12 +204,17 @@ interface SubmissionUnitOfWork {
   `message_batches`, `idempotency_keys`), and takes every key with one `pg_try_advisory_xact_lock`
   statement.
 - A new transactional use case declares its own unit of work port with the scope it needs, rather
-  than widening this one. `DeliveryUnitOfWork` is the second, for `deliverMessage`: its scope loads a
-  message with `SELECT ... FOR UPDATE`, rebuilt with `Message.restore`, and saves its status,
-  `attempts`, `last_provider` and `provider_message_id` with the events recorded since the load, numbered after the last
-  stored `seq` in one `INSERT ... SELECT FROM unnest(...) WITH ORDINALITY`. A delivery runs two short
-  transactions, one before and one after the provider call, and never holds one during the call
-  (`src/infrastructure/postgres-delivery-unit-of-work.ts`; the in-memory adapter is
+  than widening this one. `DeliveryUnitOfWork` is the second, for `deliverMessages`: its scope loads
+  the messages of a claimed batch with one `SELECT ... WHERE (id, created_at) IN (SELECT * FROM
+  unnest(...)) ORDER BY id, created_at FOR UPDATE`, rebuilt with `Message.restore`, and saves them
+  with one `UPDATE messages ... FROM unnest(...)` of their status, `attempts`, `last_provider` and
+  `provider_message_id`, and one `INSERT INTO message_events ... SELECT FROM unnest(...)` of the
+  events recorded since the load, each message's numbered after its own stored `max(seq)` through a
+  join on the maximum per message. `load` and `save` do the same for one message. A batch runs two
+  short transactions, one before and one after the provider calls, and never holds one during a
+  call; the rows are locked in key order, so two workers holding overlapping batches wait for each
+  other and never deadlock ([ADR 0015](adr/0015-claimed-batches-with-grouped-delivery-writes.md);
+  `src/infrastructure/postgres-delivery-unit-of-work.ts`; the in-memory adapter is
   `test/support/in-memory-delivery.ts`; both run `test/contract/delivery-unit-of-work.contract.ts`).
   The provider callbacks (`receiveProviderCallback`) run in the same port: the scope's
   `loadByProviderMessage` finds the message by (`last_provider`, `provider_message_id`) with
@@ -281,7 +286,7 @@ interface BreakerStore {
   plan's keys; `record` is one Lua script, by `EVALSHA` and, on `NOSCRIPT`, `EVAL`, that applies the
   domain's `recordSuccess` / `recordFailure` atomically. A Redis failure, or a stored value that does
   not parse, is a `BreakerStoreUnavailableError`.
-- `deliverMessage` reads the breakers before `nextProvider`, and records `failure` for a
+- `deliverMessages` reads the breakers of each channel once per batch, before `nextProvider`, and records `failure` for a
   `transient_error`, a `timeout` or a `send` that throws, `success` for `accepted` and
   `permanent_error`, and nothing for `rate_limited`. On a `BreakerStoreUnavailableError` it calls
   `onBreakersUnavailable` and goes on as if every breaker were closed.
@@ -294,7 +299,7 @@ interface BreakerStore {
 - Two limits bound a worker. `WORKER_MAX_IN_FLIGHT` is the drain's concurrency: the deliveries the
   worker handles at once, whatever their provider. `PROVIDER_<NAME>_CONCURRENCY` is the provider's
   bulkhead: the calls the worker may have in flight to it at once. Both are per worker, in memory.
-- `deliverMessage` takes a slot (`Bulkheads.tryAcquire`) in its first transaction, once the provider
+- `deliverMessages` takes a slot (`Bulkheads.tryAcquire`) in its first transaction, for each delivery in the batch's order, once the provider
   is known and before the message moves to `sending`, or before it resumes a `sending` one. With no
   slot free, it saves nothing and answers `release` at `now + bulkheadRetryDelayMs`: the message
   waits in the queue, still `queued` with no attempt counted, and is not failed over to the next
@@ -396,7 +401,7 @@ Each process opens a pool of a fixed size:
 | Process | Size | Through |
 | --- | --- | --- |
 | API replica | `API_DATABASE_POOL_SIZE` (10) | PgBouncer |
-| worker | `WORKER_DATABASE_POOL_SIZE` (3): maintenance's lock, its work, the heartbeat and the outbox drain. The drain's claims are one statement each and a batch's verdicts at most two, one after the other, and a delivery holds a connection only for its two short transactions, never during the provider call, so `WORKER_MAX_IN_FLIGHT` handlers share the pool and wait their turn for a connection rather than needing one each | PgBouncer |
+| worker | `WORKER_DATABASE_POOL_SIZE` (3): maintenance's lock, its work, the heartbeat and the outbox drain. The drain's claims are one statement each and a batch's verdicts at most two, one after the other, and a claimed batch holds a connection only for its two short delivery transactions, whatever its size, never during the provider calls, so the batches of `WORKER_MAX_IN_FLIGHT` deliveries share the pool and wait their turn for a connection rather than needing one each | PgBouncer |
 | `npm run maintenance` | 2: one connection holds the lock in an open transaction, the other works | PgBouncer |
 | `npm run account:create` | 1 | PgBouncer |
 | `npm run migrate` | 1 | PostgreSQL directly |
@@ -461,7 +466,7 @@ Ids are server-generated UUIDs stored as `text`.
 
 `PostgresMessageQueue` drains the outbox under leases, at least once
 ([ADR 0007](adr/0007-at-least-once-delivery-with-idempotent-processing.md)); `src/worker.ts` runs it
-with `deliverEach(deliverMessage)` as the batch handler (see [data-flow.md](data-flow.md), "Today: the worker").
+with `deliverMessages` as the batch handler (see [data-flow.md](data-flow.md), "Today: the worker").
 The loop itself, `consumeLeases` in `src/infrastructure/lease-consumer.ts`, is shared by every adapter
 over a `LeaseStore` (`claim`, `settle`).
 
@@ -483,6 +488,13 @@ over a `LeaseStore` (`claim`, `settle`).
   rest of the batch applies.
 - **Shutdown**: a batch still running at the deadline is released whole, and its late verdicts are
   ignored.
+- **Status before ack**: `deliverMessages` commits both of its transactions before it returns the
+  verdicts, so the settle runs after them. A crash between the two leaves the rows leased, and they
+  are delivered again once the lease ends: a `sent` or final message is acknowledged without a call,
+  and no event is written twice.
+- **Statements per batch**, whatever its size N: the claim, at most two `UPDATE messages` and two
+  `INSERT INTO message_events` (one of each per delivery transaction), and the two settle statements
+  above ([ADR 0015](adr/0015-claimed-batches-with-grouped-delivery-writes.md)).
 - No statement spans another, so the drain is safe through PgBouncer in transaction mode and holds
   a pool connection only while a statement runs.
 - `PostgresQueueStats`, and so the backpressure, counts only the due rows no live lease holds.

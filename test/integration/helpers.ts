@@ -104,3 +104,72 @@ export async function withScratchDatabase<T>(
     await scratch.drop();
   }
 }
+
+/** A statement sent through a {@link recording} pool or client, as it was sent. */
+export interface Statement {
+  readonly text: string;
+  readonly values: readonly unknown[];
+}
+
+/** Something that runs statements: a pool, or a client checked out of it. */
+interface QueryTarget {
+  query: (
+    text: string,
+    values?: unknown[],
+  ) => Promise<unknown>;
+}
+
+/**
+ * Wraps `target`, a pool or a client, so that `observe` sees every `query` it receives before it runs;
+ * a client it checks out with `connect` is wrapped too, so the statements of every transaction are
+ * seen. When `observe` throws, the statement does not run and the query rejects with that error, as a
+ * store that fails at that moment would.
+ *
+ * @param target - The pool or the client to wrap.
+ * @param observe - Told about each statement, such as to record it or to fail it.
+ */
+export function recording<Target extends object>(
+  target: Target,
+  observe: (statement: Statement) => void,
+): Target {
+  return new Proxy(
+    target,
+    {
+      get(
+        object,
+        property,
+        receiver,
+      ) {
+        if (property === 'connect') {
+          return async () => recording(
+            await (object as unknown as pg.Pool).connect(),
+            observe,
+          );
+        }
+
+        if (property !== 'query') {
+          return Reflect.get(
+            object,
+            property,
+            receiver,
+          ) as unknown;
+        }
+
+        return async (
+          text: string,
+          values: unknown[] = [],
+        ) => {
+          observe({
+            text,
+            values,
+          });
+
+          return (object as unknown as QueryTarget).query(
+            text,
+            values,
+          );
+        };
+      },
+    },
+  );
+}

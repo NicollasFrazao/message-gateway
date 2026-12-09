@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { Bulkheads } from '../../src/application/bulkheads.js';
-import { deliverMessage, type DeliveryDependencies } from '../../src/application/deliver-message.js';
+import type { DeliveryDependencies } from '../../src/application/deliver-message.js';
+import { deliverOne, FAILURE_RETRY_DELAY_MS } from '../support/deliver-one.js';
 import { BreakerStoreUnavailableError } from '../../src/application/errors.js';
 import type { ProviderResponse } from '../../src/application/ports.js';
 import type { CircuitBreakerSettings } from '../../src/domain/circuit-breaker.js';
@@ -119,6 +120,8 @@ describe('RedisBreakerStore', () => {
         },
         messageTtlSeconds: 86_400,
         random: () => 0,
+        failureRetryDelayMs: FAILURE_RETRY_DELAY_MS,
+        onDeliveryFailed: () => undefined,
       };
 
       return {
@@ -129,7 +132,7 @@ describe('RedisBreakerStore', () => {
 
           unitOfWork.add(message);
 
-          return deliverMessage(
+          return deliverOne(
             dependencies,
             {
               messageId: message.id,

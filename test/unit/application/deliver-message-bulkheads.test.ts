@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Bulkheads } from '../../../src/application/bulkheads.js';
-import { deliverMessage, type DeliveryDependencies } from '../../../src/application/deliver-message.js';
+import type { DeliveryDependencies } from '../../../src/application/deliver-message.js';
+import { deliverOne, FAILURE_RETRY_DELAY_MS } from '../../support/deliver-one.js';
 import type { ClaimedDelivery, DeliveryUnitOfWork } from '../../../src/application/ports.js';
 import type { MessageDraft } from '../../../src/domain/message.js';
 import { createRoutePlan } from '../../../src/domain/routing.js';
@@ -92,6 +93,8 @@ function setup() {
     },
     messageTtlSeconds: 3600,
     random: () => 0.5,
+    failureRetryDelayMs: FAILURE_RETRY_DELAY_MS,
+    onDeliveryFailed: () => undefined,
   };
 
   /** Stores a new queued message, of the draft given, and gives the claim of its outbox row. */
@@ -122,7 +125,7 @@ function setup() {
   };
 }
 
-describe('deliverMessage with bulkheads', () => {
+describe('deliverMessages, one delivery at a time with bulkheads', () => {
   it('releases a message whose provider is at its limit, due after the delay, untouched and without a call', async () => {
     const {
       unitOfWork,
@@ -141,14 +144,14 @@ describe('deliverMessage with bulkheads', () => {
     const first = queue();
     const second = queue();
 
-    const inFlight = deliverMessage(
+    const inFlight = deliverOne(
       dependencies,
       first,
     );
 
     await nextTurn();
 
-    expect(await deliverMessage(
+    expect(await deliverOne(
       dependencies,
       second,
     )).toEqual({
@@ -195,7 +198,7 @@ describe('deliverMessage with bulkheads', () => {
 
     const sms = queue();
 
-    const inFlight = deliverMessage(
+    const inFlight = deliverOne(
       dependencies,
       sms,
     );
@@ -211,7 +214,7 @@ describe('deliverMessage with bulkheads', () => {
     ];
 
     for (const delivery of emails) {
-      expect(await deliverMessage(
+      expect(await deliverOne(
         dependencies,
         delivery,
       )).toEqual({ kind: 'ack' });
@@ -241,7 +244,7 @@ describe('deliverMessage with bulkheads', () => {
       queue(),
       queue(),
     ]) {
-      expect(await deliverMessage(
+      expect(await deliverOne(
         dependencies,
         delivery,
       )).toEqual({ kind: 'ack' });
@@ -261,7 +264,7 @@ describe('deliverMessage with bulkheads', () => {
 
     primary.beforeAnswer = () => Promise.reject(new Error('provider unreachable'));
 
-    await expect(deliverMessage(
+    await expect(deliverOne(
       dependencies,
       queue(),
     )).rejects.toThrow('provider unreachable');
@@ -285,7 +288,7 @@ describe('deliverMessage with bulkheads', () => {
       },
     };
 
-    await expect(deliverMessage(
+    await expect(deliverOne(
       {
         ...dependencies,
         unitOfWork: failingCommit,
@@ -312,7 +315,7 @@ describe('deliverMessage with bulkheads', () => {
       return Promise.reject(new Error('the worker crashed during the call'));
     };
 
-    await expect(deliverMessage(
+    await expect(deliverOne(
       dependencies,
       crashed,
     )).rejects.toThrow('the worker crashed during the call');
@@ -321,14 +324,14 @@ describe('deliverMessage with bulkheads', () => {
 
     primary.beforeAnswer = () => held.promise;
 
-    const inFlight = deliverMessage(
+    const inFlight = deliverOne(
       dependencies,
       queue(),
     );
 
     await nextTurn();
 
-    expect(await deliverMessage(
+    expect(await deliverOne(
       dependencies,
       crashed,
     )).toEqual({
@@ -346,7 +349,7 @@ describe('deliverMessage with bulkheads', () => {
 
     primary.beforeAnswer = () => Promise.resolve();
 
-    expect(await deliverMessage(
+    expect(await deliverOne(
       dependencies,
       crashed,
     )).toEqual({ kind: 'ack' });

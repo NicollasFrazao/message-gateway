@@ -512,6 +512,19 @@ export interface DeliveryScope {
   load(key: MessageKey): Promise<Message | null>;
 
   /**
+   * Loads, locked like {@link DeliveryScope.load}, the messages with these keys, giving one result per
+   * key in the order of `keys`: the message, or `null` when there is none.
+   *
+   * @remarks
+   * The messages of a claimed batch, in one read. The rows are locked in the order of their keys,
+   * whatever the order of `keys`, so two deliveries that load overlapping batches wait for each other
+   * instead of deadlocking (ADR 0015).
+   *
+   * @throws Whatever {@link Message.restore} throws when a stored message no longer parses.
+   */
+  loadMany(keys: readonly MessageKey[]): Promise<(Message | null)[]>;
+
+  /**
    * Loads, locked like {@link DeliveryScope.load}, the message whose last provider and provider
    * message id are these, or `null` when there is none.
    *
@@ -530,6 +543,18 @@ export interface DeliveryScope {
    * @throws Whatever the store throws when the message does not exist.
    */
   save(message: Message): Promise<void>;
+
+  /**
+   * Saves loaded messages as {@link DeliveryScope.save} does, all at once.
+   *
+   * @remarks
+   * The writes of a claimed batch: one statement for the messages and one for their new events,
+   * whatever their number; nothing is written for an empty list, nor for events when none is new.
+   * Each message's new events are numbered after its own last stored one.
+   *
+   * @throws Whatever the store throws.
+   */
+  saveMany(messages: readonly Message[]): Promise<void>;
 }
 
 /**

@@ -1,7 +1,7 @@
 import type pg from 'pg';
 import { afterAll, describe, expect, it } from 'vitest';
-import { deliverMessage } from '../../src/application/deliver-message.js';
-import type { Provider, ProviderRequest, ProviderResponse } from '../../src/application/ports.js';
+import { deliverMessages } from '../../src/application/deliver-message.js';
+import type { ClaimedDelivery, Provider, ProviderRequest, ProviderResponse } from '../../src/application/ports.js';
 import type { MessageDraft } from '../../src/domain/message.js';
 import { createPool } from '../../src/infrastructure/database.js';
 import { migrate } from '../../src/infrastructure/migrate.js';
@@ -22,7 +22,7 @@ import {
   untilDrained,
   untilDrainedAsTimePasses,
 } from './delivery-fixture.js';
-import { createScratchDatabase, testPool } from './helpers.js';
+import { createScratchDatabase, recording, testPool } from './helpers.js';
 
 // Each case runs on a database of its own, so its drains see only the rows it added, and on a pool
 // large enough for several workers to claim and commit at once.
@@ -200,6 +200,52 @@ class InFlightCounter implements Provider {
   }
 }
 
+/** How many of `statements` match `pattern`. */
+function countOf(
+  statements: readonly string[],
+  pattern: RegExp,
+): number {
+  return statements.filter((text) => pattern.test(text)).length;
+}
+
+/** Every stored event of the messages of `pool`, as `id seq type`, in key order. */
+async function storedEvents(pool: pg.Pool): Promise<string[]> {
+  const { rows } = await pool.query<{ event: string }>(
+    "SELECT message_id || ' ' || seq || ' ' || type AS event FROM message_events ORDER BY message_id, seq",
+  );
+
+  return rows.map((row) => row.event);
+}
+
+/** Whether every message of `pool` numbers its events 1, 2, 3 and on, with no gap and no repeat. */
+async function hasContiguousSequences(pool: pg.Pool): Promise<boolean> {
+  const { rows: [row] } = await pool.query<{ broken: number }>(
+    `SELECT count(*)::int AS broken
+       FROM (SELECT message_id, count(*) AS events, max(seq) AS last, count(DISTINCT seq) AS distinct_seqs
+               FROM message_events
+              GROUP BY message_id) per_message
+      WHERE events <> last OR events <> distinct_seqs`,
+  );
+
+  return row?.broken === 0;
+}
+
+/** The claims of every stored message, as a drain would hand them, in id order. */
+async function claimsOfEveryMessage(pool: pg.Pool): Promise<ClaimedDelivery[]> {
+  const { rows } = await pool.query<{
+    id: string;
+    created_at: Date;
+  }>('SELECT id, created_at FROM messages ORDER BY id');
+
+  return rows.map((row) => ({
+    messageId: row.id,
+    messageCreatedAt: row.created_at,
+    partitionKey: ACCOUNT_ID,
+    attempts: 0,
+    leaseExpiresAt: new Date(ACCEPTED_AT.getTime() + QUEUE_TIMING.leaseMs),
+  }));
+}
+
 /** The message ids of the idempotency keys `messageId:attempt` in `keys`. */
 function messageIdsOf(keys: readonly string[]): string[] {
   return keys.map((key) => key.slice(
@@ -353,10 +399,10 @@ describe('delivery through the PostgreSQL outbox', () => {
       const drain = startDrain(
         setup,
         1,
-        async (delivery) => {
-          const verdict = await deliverMessage(
+        async (deliveries) => {
+          const verdicts = await deliverMessages(
             dependencies,
-            delivery,
+            deliveries,
           );
 
           if (!isCrashed) {
@@ -365,7 +411,7 @@ describe('delivery through the PostgreSQL outbox', () => {
             throw new Error('crash before the ack');
           }
 
-          return verdict;
+          return verdicts;
         },
       );
 
@@ -832,6 +878,225 @@ describe('delivery through the PostgreSQL outbox', () => {
 
       expect(Math.max(...workers.map((worker) => worker.slowCalls?.maxInFlight ?? 0))).toBe(2);
       expect(workers.flatMap((worker) => worker.drain.incidents)).toEqual([]);
+    });
+  });
+
+  it.each([
+    1,
+    50,
+  ])('drains a claimed batch of %i rows with two UPDATE messages, two INSERT INTO message_events and one DELETE FROM outbox', async (count) => {
+    await withCase(async ({
+      pool,
+      clock,
+      timer,
+      addQueued,
+      statusOf,
+    }) => {
+      const ids = await addQueued(count);
+      const statements: string[] = [];
+
+      // Every statement, those of the clients the transactions check out included.
+      const recorded = recording(
+        pool,
+        (statement) => {
+          statements.push(statement.text);
+        },
+      );
+
+      const setup: DrainSetup = {
+        pool: recorded,
+        clock,
+        timer,
+        providers: smsProviders(),
+      };
+
+      const dependencies = deliveryDependencies(setup);
+      const batchSizes: number[] = [];
+
+      const drain = startDrain(
+        setup,
+        count,
+        async (deliveries) => {
+          batchSizes.push(deliveries.length);
+
+          return deliverMessages(
+            dependencies,
+            deliveries,
+          );
+        },
+      );
+
+      await untilDrained(setup);
+
+      const summary = await stopDrain(
+        drain,
+        timer,
+      );
+
+      expect(batchSizes).toEqual([count]);
+      expect(summary.acked).toBe(count);
+
+      // One of each per transaction: the attempts started, then the answers applied.
+      expect(countOf(
+        statements,
+        /^\s*UPDATE messages\b/u,
+      )).toBe(2);
+
+      expect(countOf(
+        statements,
+        /^\s*INSERT INTO message_events\b/u,
+      )).toBe(2);
+
+      // The settle of #57.1: one DELETE for the acks, and no UPDATE with no retry nor release.
+      expect(countOf(
+        statements,
+        /^\s*DELETE FROM outbox\b/u,
+      )).toBe(1);
+
+      expect(countOf(
+        statements,
+        /^\s*UPDATE outbox\b/u,
+      )).toBe(0);
+
+      for (const id of ids) {
+        expect(await statusOf(id)).toBe('sent');
+      }
+    });
+  });
+
+  it('leaves a batch sent and leased when its ack fails after the status commit, and acknowledges it once the lease ends, with no event lost or repeated', async () => {
+    await withCase(async ({
+      pool,
+      clock,
+      timer,
+      addQueued,
+      statusOf,
+    }) => {
+      const ids = await addQueued(3);
+      const providers = smsProviders();
+      let isCrashed = false;
+
+      // The settle of the outbox fails once: the worker dies between the status commit and the ack.
+      const failing = recording(
+        pool,
+        (statement) => {
+          if (
+            !isCrashed
+            && /^\s*DELETE FROM outbox\b/u.test(statement.text)
+          ) {
+            isCrashed = true;
+
+            throw new Error('crash before the ack');
+          }
+        },
+      );
+
+      const setup: DrainSetup = {
+        pool: failing,
+        clock,
+        timer,
+        providers,
+      };
+
+      const drain = startDrain(
+        setup,
+        3,
+      );
+
+      await until(
+        timer,
+        () => Promise.resolve(drain.incidents.some((incident) => incident.kind === 'store_failed')),
+      );
+
+      const { rows: leased } = await pool.query<{ message_id: string }>('SELECT message_id FROM outbox');
+
+      expect(leased).toHaveLength(3);
+      expect(new Set(leased.map((row) => row.message_id))).toEqual(new Set(ids));
+
+      for (const id of ids) {
+        expect(await statusOf(id)).toBe('sent');
+      }
+
+      const eventsAtTheCrash = await storedEvents(pool);
+
+      expect(eventsAtTheCrash).toHaveLength(3 * 4);
+
+      clock.advance(QUEUE_TIMING.leaseMs);
+      await untilDrained(setup);
+
+      await stopDrain(
+        drain,
+        timer,
+      );
+
+      const keys = providers[0].calls.map((call) => call.idempotencyKey);
+
+      expect(keys).toHaveLength(3);
+      expect(new Set(keys)).toEqual(new Set(ids.map((id) => `${id}:1`)));
+      expect(await storedEvents(pool)).toEqual(eventsAtTheCrash);
+      expect(await hasContiguousSequences(pool)).toBe(true);
+    });
+  });
+
+  it('never deadlocks nor sends a message twice when two workers deliver overlapping batches at once', async () => {
+    await withCase(async ({
+      pool,
+      clock,
+      timer,
+      addQueued,
+      eventTypes,
+      statusOf,
+    }) => {
+      const ids = await addQueued(30);
+      const claims = await claimsOfEveryMessage(pool);
+      const providers = smsProviders();
+
+      const setup: DrainSetup = {
+        pool,
+        clock,
+        timer,
+        providers,
+      };
+
+      // The second worker took over the middle third after a lease ended, and holds it in the opposite order.
+      const [
+        first,
+        second,
+      ] = await Promise.all([
+        deliverMessages(
+          deliveryDependencies(setup),
+          claims.slice(
+            0,
+            20,
+          ),
+        ),
+        deliverMessages(
+          deliveryDependencies(setup),
+          claims.slice(10).toReversed(),
+        ),
+      ]);
+
+      expect([
+        ...first,
+        ...second,
+      ].every((verdict) => verdict.kind === 'ack')).toBe(true);
+
+      // One accepted send per message: the worker that came second made the same attempt, with the same key.
+      expect(providers[0].sends).toHaveLength(30);
+      expect(new Set(providers[0].sends)).toEqual(new Set(ids.map((id) => `${id}:1`)));
+
+      for (const id of ids) {
+        expect(await statusOf(id)).toBe('sent');
+
+        expect(await eventTypes(id)).toEqual([
+          'accepted',
+          'queued',
+          'sending',
+          'sent',
+        ]);
+      }
+
+      expect(await hasContiguousSequences(pool)).toBe(true);
     });
   });
 });

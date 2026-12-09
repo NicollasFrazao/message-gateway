@@ -33,14 +33,14 @@ Use these words in code, tests, logs and docs, with these meanings.
 | **worker** | The process that drains the outbox: claims due records and delivers them. |
 | **lease** | How long a claimed outbox record belongs to the consumer that claimed it (`outbox.locked_until`); past it, another consumer may claim the record again. |
 | **claim token** | The fencing token of one claim (`outbox.claim_token`): an ack, a retry or a release applies only while the record still carries it, so a consumer that lost its lease changes nothing. |
-| **claimed batch** | The outbox records of one claim, handed to the drain's handler in one call and settled together, each verdict still fenced by its own record's claim token. Not a submission **batch**: its size is the drain's free slots, and it lives only until its verdicts are settled. |
+| **claimed batch** | The outbox records of one claim, handed to the drain's handler in one call, delivered with one transaction before its provider calls and one after ([ADR 0015](adr/0015-claimed-batches-with-grouped-delivery-writes.md)), and settled together, each verdict still fenced by its own record's claim token. Not a submission **batch**: its size is the drain's free slots, and it lives only until its verdicts are settled. |
 | **verdict** | What a delivery handler decides about a claimed record: `ack` (done, removed), `retry_later` (due again at a time, one more attempt) or `release` (due again at once, no attempt counted). `DeliveryVerdict` in `src/application/ports.ts`. |
 | **provider** | A service that delivers messages on a channel; here, a simulated adapter behind one port. |
 | **attempt** | One call to a provider for one message, numbered from 1, with its result: `accepted`, `retryable` (a transient error or a timeout) or `permanent`. |
 | **route plan** | The providers of one channel, in the order they are tried. |
 | **retry** | A new attempt after a retryable result, scheduled with backoff, while attempts remain and before the message's deadline (`expiresAt`). |
 | **deadline** | When a message stops being worth sending: `MESSAGE_TTL_SECONDS` after it is due (`scheduled_at`, else `created_at`); past it, the message fails as `expired`. |
-| **redelivery** | A claimed record whose message was already handled, because a worker crashed before its ack or lost its lease; `deliverMessage` acknowledges it without calling a provider, or resumes the attempt left `sending` with the same idempotency key (`messageId:attempt`). |
+| **redelivery** | A claimed record whose message was already handled, because a worker crashed before its ack or lost its lease; `deliverMessages` acknowledges it without calling a provider, or resumes the attempt left `sending` with the same idempotency key (`messageId:attempt`). |
 | **backoff** | The growing delay between retries: exponential, with full jitter (drawn between 0 and the cap). |
 | **failover** | Sending through another provider of the route plan when the one just tried failed or its breaker is open. |
 | **bulkhead** | Per-provider limit on the calls one worker has in flight to that provider (`PROVIDER_<NAME>_CONCURRENCY`), under the worker's global in-flight limit (`WORKER_MAX_IN_FLIGHT`); a provider at its limit makes its messages wait in the queue ([ADR 0008](adr/0008-bulkheads-per-provider.md)). |
