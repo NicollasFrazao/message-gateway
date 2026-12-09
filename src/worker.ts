@@ -3,7 +3,9 @@
 // of the configuration, routed past the providers whose circuit breaker,
 // shared with every worker in Redis, is open. At most WORKER_MAX_IN_FLIGHT
 // deliveries run at once, and at most PROVIDER_<NAME>_CONCURRENCY of them call
-// the same provider; the others wait in the queue. It also checks the database
+// the same provider; the others wait in the queue. Each provider with a
+// callback secret reports what became of its accepted sends by calling back
+// the API at CALLBACK_BASE_URL, signed, as a real provider would. It also checks the database
 // at startup and on an interval, and runs maintenance (partitions ahead, retention, idempotency key
 // expiry) at startup and every hour, one instance at a time across the fleet.
 // On SIGINT or SIGTERM it stops claiming, waits for the deliveries in flight
@@ -16,7 +18,9 @@ import { loadConfig } from './config.js';
 import { createPool, pingDatabase } from './infrastructure/database.js';
 import { PostgresDatabaseMaintenance } from './infrastructure/postgres-database-maintenance.js';
 import { PostgresDeliveryUnitOfWork } from './infrastructure/postgres-delivery-unit-of-work.js';
+import { hmacCallbackSignatures } from './infrastructure/hmac-callback-signatures.js';
 import { PostgresMessageQueue } from './infrastructure/postgres-message-queue.js';
+import { FetchCallbackSender } from './infrastructure/providers/fetch-callback-sender.js';
 import { SimulatedProvider } from './infrastructure/providers/simulated-provider.js';
 import { createRedis } from './infrastructure/redis.js';
 import { RedisBreakerStore } from './infrastructure/redis-breaker-store.js';
@@ -57,6 +61,19 @@ const maintenance = new PostgresDatabaseMaintenance(pool);
 
 const redis = createRedis(config.redis);
 
+// No retry: a lost callback leaves its message sent, as a real provider's would.
+const callbackSender = new FetchCallbackSender({
+  baseUrl: config.callbackBaseUrl,
+  signatures: hmacCallbackSignatures,
+  clock: systemClock,
+  onError: (error) => {
+    console.warn(
+      'worker provider callback failed',
+      error,
+    );
+  },
+});
+
 // The simulated providers, by name, which the route plans refer to.
 const providers = new Map(config.providers.map((settings) => [
   settings.name,
@@ -64,6 +81,7 @@ const providers = new Map(config.providers.map((settings) => [
     ...settings,
     clock: systemClock,
     timer: systemTimer,
+    callbackSender,
   }),
 ]));
 

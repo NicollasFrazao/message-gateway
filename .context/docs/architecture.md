@@ -151,7 +151,9 @@ The conventions every route inherits are in [api-conventions.md](api-conventions
   the pool. Excluded from coverage, a knip entry point through its script, and one of
   dependency-cruiser's `COMPOSITION_ROOTS`, like `src/create-account.ts`.
 - `src/worker.ts` reads the configuration, opens the pool (`WORKER_DATABASE_POOL_SIZE` connections
-  on `DATABASE_URL`), builds the simulated providers, checks the database, and drains the outbox:
+  on `DATABASE_URL`), builds the simulated providers, each with the one `FetchCallbackSender` that
+  posts their signed status callbacks to `CALLBACK_BASE_URL` (failures logged at `warn`, not
+  retried), checks the database, and drains the outbox:
   `PostgresMessageQueue.consume` (lease 60 s, idle poll 500 ms, 5 s before a thrown delivery is due
   again, `WORKER_MAX_IN_FLIGHT` at once) hands each claim to `deliverMessage`, wired with the
   `PostgresDeliveryUnitOfWork`, the providers, the route plans, the `RedisBreakerStore` on its own
@@ -352,7 +354,8 @@ schema. Every invalid variable is reported at once and stops the process at star
 | `MAX_QUEUE_LAG_SECONDS` | `60` | integer ≥ 1; how old, in seconds, the oldest due outbox row may get before `POST` routes under `/v1/` answer 503 `queue_lagging` |
 | `MESSAGE_RETENTION_MONTHS` | `6` | integer ≥ 1; how many UTC months of `messages` and `message_events` are kept, the current one included; maintenance drops the monthly partitions before them |
 | `PROVIDERS` | two simulated providers per channel | the simulated providers, comma-separated; each reads `PROVIDER_<NAME>_CHANNEL`, `_LATENCY`, `_RETRYABLE_RATE`, `_PERMANENT_RATE`, `_RATE_LIMIT_PER_SECOND`, `_SEED`, `_CALLBACK_DELIVERED_RATE` and `_CALLBACK_DELAY_MS`; see [ADR 0003](adr/0003-simulated-providers.md#configuration-knobs) for each rule and default; and `_CONCURRENCY` |
-| `PROVIDER_<NAME>_CALLBACK_SECRET` | unset | at least 32 characters; the secret the provider signs its status callbacks with ([ADR 0014](adr/0014-provider-callbacks-signed-with-hmac-over-the-timestamp-and-raw-body.md)); a provider without one has every callback refused with 401. The error of a short one names the variable, never the value |
+| `PROVIDER_<NAME>_CALLBACK_SECRET` | unset | at least 32 characters; the secret the provider signs its status callbacks with ([ADR 0014](adr/0014-provider-callbacks-signed-with-hmac-over-the-timestamp-and-raw-body.md)); a provider without one has every callback refused with 401, and its simulation in the worker does not call back. The error of a short one names the variable, never the value |
+| `CALLBACK_BASE_URL` | `http://localhost:<PORT>` | `http://` or `https://`, a trailing slash dropped; read by the worker only: where its simulated providers send their status callbacks |
 | `CALLBACK_TIMESTAMP_TOLERANCE_SECONDS` | `300` | integer ≥ 1; how far a provider callback's `X-Callback-Timestamp` may be from now, before or after, for the callback to be accepted |
 | `PROVIDER_<NAME>_CONCURRENCY` | `8` | integer ≥ 1; the most calls one worker may have in flight to the provider, its bulkhead ([ADR 0008](adr/0008-bulkheads-per-provider.md)); at or above `WORKER_MAX_IN_FLIGHT` it never binds |
 | `MESSAGE_TTL_SECONDS` | `86400` | integer ≥ 1; how long after it is due (its `scheduled_at`, else its `created_at`) a message may still be sent; after that it fails as `expired` |

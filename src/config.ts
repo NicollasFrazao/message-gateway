@@ -128,6 +128,15 @@ const postgresUrl = z.preprocess(
   z.url({ protocol: /^postgres(ql)?$/ }).optional(),
 );
 
+/** An `http://` or `https://` URL, or unset; a trailing slash is dropped, so paths join on it cleanly. */
+const httpUrl = z.preprocess(
+  unsetWhenEmpty,
+  z.url({ protocol: /^https?$/ }).transform((url) => (url.endsWith('/') ? url.slice(
+    0,
+    -1,
+  ) : url)).optional(),
+);
+
 /**
  * Where Redis listens: a `redis://` or `rediss://` URL, which the client reads as it is, or a Unix
  * socket and the database index to select on it.
@@ -532,6 +541,7 @@ const schema = z.object({
   CIRCUIT_BREAKER_WINDOW_MS: positiveInteger(DEFAULT_CIRCUIT_BREAKER_WINDOW_MS),
   CIRCUIT_BREAKER_COOLDOWN_MS: positiveInteger(DEFAULT_CIRCUIT_BREAKER_COOLDOWN_MS),
   CALLBACK_TIMESTAMP_TOLERANCE_SECONDS: positiveInteger(DEFAULT_CALLBACK_TIMESTAMP_TOLERANCE_SECONDS),
+  CALLBACK_BASE_URL: httpUrl,
 }).refine(
   (env) => env.IP_RATE_LIMIT_BURST >= env.IP_RATE_LIMIT_PER_SECOND,
   {
@@ -563,7 +573,7 @@ interface ProviderSettings {
   readonly rateLimitPerSecond: number;
   /** Where the provider's random draws start. */
   readonly seed: number;
-  /** The delivery callbacks the provider will simulate; parsed, not used yet. */
+  /** The status callback the provider sends after each accepted send, when it has a callback secret. */
   readonly callback: {
     /** The share of accepted sends, from 0 to 1, later reported delivered. */
     readonly deliveredRate: number;
@@ -574,7 +584,7 @@ interface ProviderSettings {
   readonly concurrency: number;
   /**
    * The secret the provider signs its status callbacks with, at least 32 characters, or `null` when
-   * unset: every callback of the provider is then refused.
+   * unset: the simulated provider then does not call back, and every callback in its name is refused.
    */
   readonly callbackSecret: string | null;
 }
@@ -645,6 +655,12 @@ export interface Config {
    * the callback to be accepted.
    */
   callbackTimestampToleranceSeconds: number;
+  /**
+   * Where the worker's simulated providers send their status callbacks: the API's base URL, without a
+   * trailing slash, to which `/v1/providers/<name>/callbacks` is added. `http://localhost:<PORT>`
+   * unless `CALLBACK_BASE_URL` says otherwise.
+   */
+  callbackBaseUrl: string;
   /** The simulated providers, in `PROVIDERS` order. */
   providers: readonly ProviderSettings[];
   /** The providers of each channel in the order they are tried, one plan per channel. */
@@ -721,6 +737,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       cooldownMs: parsed.data.CIRCUIT_BREAKER_COOLDOWN_MS,
     },
     callbackTimestampToleranceSeconds: parsed.data.CALLBACK_TIMESTAMP_TOLERANCE_SECONDS,
+    callbackBaseUrl: parsed.data.CALLBACK_BASE_URL ?? `http://localhost:${parsed.data.PORT}`,
     providers,
     routePlans,
   };

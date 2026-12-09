@@ -5,7 +5,9 @@ import type {
   ProviderResponse,
   Timer,
 } from '../../application/ports.js';
+import { randomBytes } from 'node:crypto';
 import type { Channel } from '../../domain/channel.js';
+import type { CallbackSender } from './callback-sender.js';
 import { seededRandom } from './seeded-random.js';
 
 const MS_PER_SECOND = 1000;
@@ -17,6 +19,15 @@ const SIMULATED_PERMANENT_FAILURE = 'simulated_permanent_failure';
 const SIMULATED_TRANSIENT_FAILURE = 'simulated_transient_failure';
 /** The reason a provider gives for a message of a channel it does not deliver. */
 const UNSUPPORTED_CHANNEL = 'unsupported_channel';
+/** The reason of the delivery failures the simulation reports in its callbacks. */
+const SIMULATED_DELIVERY_FAILURE = 'simulated_delivery_failure';
+/**
+ * Mixed into the seed of the callback draws, so they form a sequence apart from the send draws: a
+ * provider that calls back answers its sends as it did before it called back.
+ */
+const CALLBACK_SEED_SALT = 0x5B_D1_E9_95;
+/** The random bytes of an instance's part of the provider message ids, written as twice as many hex digits. */
+const INSTANCE_BYTES = 4;
 
 /**
  * How long a simulated send takes: always the same, or drawn from a normal distribution.
@@ -50,8 +61,24 @@ export interface SimulatedProviderOptions {
   readonly seed: number;
   /** What the rate limit is measured against. */
   readonly clock: Clock;
-  /** What the latency is waited on. */
+  /** What the latency, and the delay of each callback, are waited on. */
   readonly timer: Timer;
+  /** The status callback that follows each accepted send; none when left out. */
+  readonly callback?: {
+    /** The share of accepted sends, in [0, 1], reported `delivered`; the others are reported `failed`. */
+    readonly deliveredRate: number;
+    /** How long after the acceptance the callback is sent. */
+    readonly delayMs: number;
+  };
+  /**
+   * What sets this instance's provider message ids apart from those of the same provider in other
+   * processes; random hex digits, drawn apart from the seeded sequence, when left out.
+   */
+  readonly instance?: string;
+  /** The secret the callbacks are signed with; without one, the provider does not call back. */
+  readonly callbackSecret?: string | null;
+  /** What sends the callbacks; without one, the provider does not call back. */
+  readonly callbackSender?: CallbackSender;
 }
 
 /**
@@ -63,9 +90,16 @@ export interface SimulatedProviderOptions {
  * bucket of `rateLimitPerSecond` tokens, full at first, refilled continuously on the clock; a refused
  * send draws nothing. Results kept for idempotency stay in memory for the life of the process.
  *
- * An accepted send gets the provider message id `<name>_<n>`, where `n` counts the provider's accepted
- * sends from 1. The id takes no draw, so it leaves the seeded sequence of answers as it was, and a kept
- * answer repeats its id.
+ * An accepted send gets the provider message id `<name>_<instance>_<n>`, where `n` counts the
+ * provider's accepted sends from 1 and `instance` is given or, when left out, random for this object,
+ * so two workers running the same provider never hand out the same id. The id takes no seeded draw,
+ * so it leaves the seeded sequence of answers as it was, and a kept answer repeats its id.
+ *
+ * With `callback`, `callbackSecret` and `callbackSender` all given, each accepted send is followed,
+ * `callback.delayMs` later on the timer, by one status callback: `delivered` or `failed`, drawn at
+ * acceptance from a second seeded sequence, derived from the seed, so the answers of a seed are the
+ * same with or without callbacks. The send answers without waiting for it, and a kept answer does not
+ * call back again.
  */
 export class SimulatedProvider implements Provider {
   /** {@inheritDoc Provider.name} */
@@ -78,9 +112,13 @@ export class SimulatedProvider implements Provider {
 
   readonly #random: () => number;
 
+  readonly #callbackRandom: () => number;
+
   // A send in flight is kept as its promise, so an overlapping call with
   // the same key waits for it instead of sending a second time.
   readonly #results = new Map<string, Promise<ProviderResponse>>();
+
+  readonly #instance: string;
 
   #accepted = 0;
 
@@ -92,7 +130,9 @@ export class SimulatedProvider implements Provider {
     this.name = options.name;
     this.channel = options.channel;
     this.#options = options;
+    this.#instance = options.instance ?? randomBytes(INSTANCE_BYTES).toString('hex');
     this.#random = seededRandom(options.seed);
+    this.#callbackRandom = seededRandom(options.seed ^ CALLBACK_SEED_SALT);
     this.#tokens = options.rateLimitPerSecond;
     this.#refilledAt = options.clock.now().getTime();
   }
@@ -185,10 +225,46 @@ export class SimulatedProvider implements Provider {
 
     this.#accepted += 1;
 
+    const providerMessageId = `${this.name}_${this.#instance}_${this.#accepted}`;
+
+    this.#scheduleCallback(providerMessageId);
+
     return {
       kind: 'accepted',
-      providerMessageId: `${this.name}_${this.#accepted}`,
+      providerMessageId,
     };
+  }
+
+  // Not awaited: a real provider answers the send long before it knows the
+  // outcome, and the callback reaches the gateway through its HTTP route.
+  #scheduleCallback(providerMessageId: string): void {
+    const {
+      callback,
+      callbackSecret,
+      callbackSender,
+      timer,
+    } = this.#options;
+
+    if (
+      callback === undefined
+      || callbackSecret === undefined
+      || callbackSecret === null
+      || callbackSender === undefined
+    ) {
+      return;
+    }
+
+    const isDelivered = this.#callbackRandom() < callback.deliveredRate;
+
+    void timer.wait(callback.delayMs).then(async () => callbackSender.send({
+      provider: this.name,
+      secret: callbackSecret,
+      providerMessageId,
+      ...(isDelivered ? { status: 'delivered' } : {
+        status: 'failed',
+        reason: SIMULATED_DELIVERY_FAILURE,
+      }),
+    }));
   }
 
   #drawLatency(): number {

@@ -656,6 +656,7 @@ describe('delivery through the PostgreSQL outbox', () => {
 
       await untilDrainedAsTimePasses(
         setup,
+        [drain],
         BULKHEAD_RETRY_DELAY_MS,
       );
 
@@ -781,6 +782,7 @@ describe('delivery through the PostgreSQL outbox', () => {
           clock,
           timer,
         },
+        workers.map((worker) => worker.drain),
         BULKHEAD_RETRY_DELAY_MS,
       );
 
