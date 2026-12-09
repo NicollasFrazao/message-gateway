@@ -19,8 +19,8 @@ Vitest 5, three projects in `vitest.config.ts`:
 | `integration` | `test/integration/**/*.test.ts` | PostgreSQL, Redis | the migration runner, the schema constraints, the repository contracts in PostgreSQL, the rate limiter contract in Redis, and the HTTP routes wired as `src/api.ts` wires them |
 
 `npm test` runs all three; `npm run test:coverage` adds the V8 coverage gate: **80% on lines,
-branches, functions and statements** over `src/`. The entry points `src/api.ts`, `src/worker.ts`
-`src/migrate.ts` and `src/create-account.ts` are excluded: they only wire tested parts together and
+branches, functions and statements** over `src/`. The entry points `src/api.ts`, `src/worker.ts`,
+`src/migrate.ts`, `src/create-account.ts` and `src/maintenance.ts` are excluded: they only wire tested parts together and
 start the process.
 
 ## Support code
@@ -103,8 +103,9 @@ cannot drift from the API.
 | --- | --- |
 | `migrate.test.ts` | the repository's migrations on an empty database; nothing applied twice; three concurrent runs; name order and incremental runs; a failing file rolled back whole; a misnamed file refused |
 | `schema-accounts.test.ts` | raw SQL against each constraint of `accounts` and `api_keys`: burst below the rate, rate 0, id and name lengths, a hash of 31 or 33 bytes, a duplicate hash, a key for an unknown account, a revocation before the creation |
-| `schema-opt-outs.test.ts` | raw SQL against each constraint of `opt_outs` |
-| `schema-messages.test.ts` | raw SQL against every CHECK, foreign key and primary key of `messages`, `message_events`, `outbox` and `idempotency_keys`, the indexes, and the trigger that refuses `UPDATE` and `DELETE` on `message_events` |
+| `schema-opt-outs.test.ts` | raw SQL against each constraint of `opt_outs`, including its primary key on `id` alone since 008 |
+| `schema-partitions.test.ts` | on a scratch database migrated to 006 and seeded across several months, 007 keeps every row of `messages`, `message_events` and `outbox` (count and checksum per table), each in its month's partition, with partitions from the oldest month through the current month + 3 and empty default partitions; both tables partitioned by range on the message's creation time; the constraints and the trigger on the parents, no table left behind; a far-future row in the default partition (rolled back); the primary key of `opt_outs` on `id` and its unique key unchanged; `runMaintenance` on a clock six months ahead creates eight partitions, then finds them, and a row of month + 3 lands in its own partition, whose events the trigger still guards; a month with rows in the default partition is `blocked` run after run without failing; a table not partitioned by month is refused |
+| `schema-messages.test.ts` | raw SQL against every CHECK, foreign key and primary key of `messages`, `message_events`, `outbox` and `idempotency_keys` (a key violation on the partitioned tables names the partition's index), the indexes, and the trigger that refuses `UPDATE` and `DELETE` on `message_events` |
 | `schema-message-batches.test.ts` | raw SQL against every CHECK of `message_batches` (1 to 1000 items, counts ≥ 0 adding up, one result per item, a jsonb array), its primary key and index, and the `namespace` and `resource_id` of `idempotency_keys` |
 | `repositories.postgres.test.ts` | the repository contracts against PostgreSQL |
 | `create-account.test.ts` | the stored `key_hash` is the SHA-256 of the key, and the key is nowhere in the table |

@@ -519,3 +519,37 @@ export interface QueueStats {
    */
   snapshot(): Promise<QueueSnapshot>;
 }
+
+/**
+ * What ensuring one month's partition of one table did.
+ *
+ * @remarks
+ * `blocked` means the table's default partition already holds rows of that month, so the partition
+ * cannot be created until they are moved; nothing was changed, and the rows stay readable where they are.
+ */
+export type MonthlyPartitionStatus = 'created' | 'exists' | 'blocked';
+
+/** The outcome of ensuring the partition of one table for one month. */
+export interface MonthlyPartitionOutcome {
+  /** The partitioned table, such as `messages`. */
+  readonly table: string;
+  /** The UTC month, as `YYYY-MM`. */
+  readonly month: string;
+  readonly status: MonthlyPartitionStatus;
+}
+
+/** The housekeeping the database needs over time, which no request does on its own. */
+export interface DatabaseMaintenance {
+  /**
+   * Makes sure every table partitioned by month has a partition for each of `months`, given as UTC `YYYY-MM`.
+   *
+   * @remarks
+   * Idempotent: a partition that exists is left alone. A month whose rows already sit in a default
+   * partition is reported as `blocked` rather than failing the call.
+   *
+   * @returns One outcome per table and month, months in the order given.
+   *
+   * @throws Whatever the store throws when it cannot be reached.
+   */
+  ensureMonthlyPartitions(months: readonly string[]): Promise<MonthlyPartitionOutcome[]>;
+}

@@ -14,6 +14,7 @@ export default defineConfig({
         'src/worker.ts',
         'src/migrate.ts',
         'src/create-account.ts',
+        'src/maintenance.ts',
       ],
       reporter: [
         'text',

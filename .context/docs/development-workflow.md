@@ -20,6 +20,7 @@ Requirements: Node.js 22, and Docker for PostgreSQL 16 and Redis 7 (or both reac
 npm ci                         # also installs the git hooks (husky, via "prepare")
 docker compose up -d --wait    # PostgreSQL 16 on localhost:5432 (user/password/db: gateway), Redis 7 on localhost:6379
 npm run migrate                # applies migrations/ to the development database
+npm run maintenance            # monthly partitions for this month and the next three; safe to rerun
 npm run account:create -- --name "Acme"   # prints an API key, once
 npm run start:api              # http://localhost:3000/health/ready
 npm run start:worker           # the worker process, in another terminal
@@ -53,6 +54,7 @@ REDIS_URL='unix:///var/run/redis/redis.sock?db=2' npm run start:api
 | Unused files, exports, dependencies | `npm run check:unused` |
 | Lint the OpenAPI document | `npm run lint:openapi` |
 | Regenerate the agent surfaces | `npm run export:context` |
+| Create the monthly partitions ahead (idempotent) | `npm run maintenance` |
 
 Before committing, the full gate in [development-conventions.md](development-conventions.md#quality-gate).
 
@@ -63,6 +65,12 @@ Before committing, the full gate in [development-conventions.md](development-con
    `test/integration/` with raw SQL that tries to break it.
 3. The integration suite recreates its database each run, so `npm run test:integration` applies it;
    `npm run migrate` applies it to the development database.
+4. A migration that moves rows (as `007_partition_messages_by_month.sql` does) is tested on a scratch
+   database migrated up to the file before it and seeded, then migrated the rest of the way, comparing
+   each table's count and checksum (`test/integration/schema-partitions.test.ts`).
+5. A new table partitioned by month gets its constraints on the parent, a default partition, and an
+   entry in `MONTHLY_PARTITIONED_TABLES` so `npm run maintenance` keeps its months ahead
+   ([ADR 0011](adr/0011-monthly-partitions-and-retention-by-dropping-partitions.md)).
 
 ## Recipe: a new route
 

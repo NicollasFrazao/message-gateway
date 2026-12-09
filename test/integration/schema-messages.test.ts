@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import pg from 'pg';
 import { afterAll, describe, expect, it } from 'vitest';
 import { testPool } from './helpers.js';
 
@@ -9,6 +10,19 @@ const CREATED_AT = new Date('2026-12-07T10:00:00Z');
 afterAll(async () => {
   await pool.end();
 });
+
+/** The constraint `insert` was refused by, or `undefined` when it succeeded or failed otherwise. */
+async function violatedConstraint(insert: Promise<unknown>): Promise<string | undefined> {
+  try {
+    await insert;
+  } catch (error) {
+    if (error instanceof pg.DatabaseError) {
+      return error.constraint;
+    }
+  }
+
+  return undefined;
+}
 
 /** Inserts an account with raw SQL and gives its id. */
 async function insertAccount(): Promise<string> {
@@ -252,7 +266,8 @@ describe('messages constraints', () => {
   it('keys rows by (id, created_at) and indexes (account_id, created_at DESC, id DESC)', async () => {
     const id = await insertMessage();
 
-    await expect(insertMessage({ id })).rejects.toMatchObject({ constraint: 'messages_pkey' });
+    // Since 007 the key is enforced by the index of the month's partition (or the default one).
+    expect(await violatedConstraint(insertMessage({ id }))).toMatch(/^messages_(\d{4}_\d{2}|default)_pkey$/);
 
     await expect(insertMessage({
       id,
@@ -307,7 +322,7 @@ describe('message_events constraints', () => {
 
     await insertEvent({ messageId });
 
-    await expect(insertEvent({ messageId })).rejects.toMatchObject({ constraint: 'message_events_pkey' });
+    expect(await violatedConstraint(insertEvent({ messageId }))).toMatch(/^message_events_(\d{4}_\d{2}|default)_pkey$/);
   });
 
   it('is append-only: UPDATE and DELETE are refused, and the event stays', async () => {

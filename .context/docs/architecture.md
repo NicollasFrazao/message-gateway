@@ -31,6 +31,7 @@ src/
   worker.ts        composition root of the worker process                    imports everything it wires
   migrate.ts       entry point of `npm run migrate`                          imports config, infrastructure
   create-account.ts entry point of `npm run account:create`                  imports everything it wires
+  maintenance.ts   entry point of `npm run maintenance`                      imports everything it wires
 ```
 
 See "What exists today" below for what each layer holds so far. The rules below hold for every
@@ -45,7 +46,7 @@ Checked by `npm run check:architecture` (dependency-cruiser, `.dependency-cruise
 | `domain-imports-nothing` | The message rules are testable in microseconds and cannot depend on I/O by accident. |
 | `application-imports-only-domain` | Use cases depend on interfaces (ports), so persistence, providers and time are swappable and visible in one place. |
 | `adapters-do-not-import-each-other` | `src/http/` and `src/worker/` reach `src/infrastructure/` only through what the composition roots `src/api.ts` and `src/worker.ts` hand them. |
-| `config-only-in-composition-roots` | The environment is read in one place, once, at startup. The roots are `src/api.ts`, `src/worker.ts`, `src/migrate.ts` and `src/create-account.ts`. |
+| `config-only-in-composition-roots` | The environment is read in one place, once, at startup. The roots are `src/api.ts`, `src/worker.ts`, `src/migrate.ts`, `src/create-account.ts` and `src/maintenance.ts`. |
 | `no-circular` | A cycle makes module load order matter. Type-only imports count too. |
 | `redis-only-in-infrastructure` | `ioredis` is an adapter detail: the rest of `src/` reaches Redis through the `RateLimiter` port and the `redis` probe. |
 | `no-orphans`, `not-to-unresolvable`, `no-dev-dependencies-in-src`, `src-does-not-import-tests` | Dead modules, broken imports, production code that needs a devDependency, and tests leaking into the build. |
@@ -57,7 +58,7 @@ Checked by `npm run check:architecture` (dependency-cruiser, `.dependency-cruise
 | `src/domain/` | The rules of delivery and the account, as pure code (below) |
 | `src/application/` | The ports and the account use cases (below) |
 | `src/worker/` | Nothing yet: the outbox drain lands in a later phase |
-| `src/infrastructure/` | The `pg` pool, the database probe, the migration runner, the PostgreSQL repositories, the Redis client and probe (`redis.ts`), the token bucket (`redis-rate-limiter.ts`), the in-process counters (`in-process-metrics.ts`, exposed nowhere yet: TD-11), the `node:crypto` adapters (`crypto-key-generator.ts`) and the system clock |
+| `src/infrastructure/` | The `pg` pool, the database probe, the migration runner, the PostgreSQL repositories, the Redis client and probe (`redis.ts`), the token bucket (`redis-rate-limiter.ts`), the in-process counters (`in-process-metrics.ts`, exposed nowhere yet: TD-11), the database maintenance (`postgres-database-maintenance.ts`), the `node:crypto` adapters (`crypto-key-generator.ts`) and the system clock |
 | `src/http/` | The Fastify app, the API conventions and the routes (below) |
 
 ### The domain
@@ -88,7 +89,7 @@ through ports.
 
 | Module | What it holds |
 | --- | --- |
-| `ports.ts` | `AccountRepository` (`create`, `findById`), `ApiKeyRepository` (`create`, `findActiveByHash` → the key with its account's `rateLimit`, joined in one query, `revoke`), `OptOutRepository` (with `findOptedOut`, many pairs in one read), `MessageRepository` (`insert`, `insertMany` for a batch, `findById` → the `StoredMessage` read model, `listEvents` by `seq`, `list` newest first → `MessageSummary`), `IdempotencyStore` (`tryLock`, `find`, `save` for a message key; `tryLockMany`, `findMany`, `saveMany` for keys in the `message` or `batch` namespace), `Outbox` (`add`, `addMany`; writer only), `MessageBatchRepository` (`insert`, `findById` → `StoredMessageBatch`), `SubmissionUnitOfWork` (`run(work)`, see [Transactions](#transactions)), `RateLimiter` (`consume(key, cost, policy)` → `RateLimitDecision`, see [Rate limits](#rate-limits)), `Metrics` (`increment(name)`, fire and forget), `QueueStats` (`snapshot()` → `{ pending, oldestPendingAgeSeconds }`, see [Backpressure](#backpressure)), `Clock`, `IdGenerator`, `KeyGenerator` (random secret, SHA-256) |
+| `ports.ts` | `AccountRepository` (`create`, `findById`), `ApiKeyRepository` (`create`, `findActiveByHash` → the key with its account's `rateLimit`, joined in one query, `revoke`), `OptOutRepository` (with `findOptedOut`, many pairs in one read), `MessageRepository` (`insert`, `insertMany` for a batch, `findById` → the `StoredMessage` read model, `listEvents` by `seq`, `list` newest first → `MessageSummary`), `IdempotencyStore` (`tryLock`, `find`, `save` for a message key; `tryLockMany`, `findMany`, `saveMany` for keys in the `message` or `batch` namespace), `Outbox` (`add`, `addMany`; writer only), `MessageBatchRepository` (`insert`, `findById` → `StoredMessageBatch`), `SubmissionUnitOfWork` (`run(work)`, see [Transactions](#transactions)), `RateLimiter` (`consume(key, cost, policy)` → `RateLimitDecision`, see [Rate limits](#rate-limits)), `Metrics` (`increment(name)`, fire and forget), `QueueStats` (`snapshot()` → `{ pending, oldestPendingAgeSeconds }`, see [Backpressure](#backpressure)), `DatabaseMaintenance` (`ensureMonthlyPartitions(months)` → a `created`, `exists` or `blocked` outcome per table and month, see [Partitions](#partitions)), `Clock`, `IdGenerator`, `KeyGenerator` (random secret, SHA-256) |
 | `errors.ts` | `ApplicationError` with a stable `code`: `unauthenticated`, `not_found`, `idempotency_key_in_flight` (`IdempotencyKeyInFlightError`), `idempotency_key_reused` (`IdempotencyKeyReusedError`); and `RateLimiterUnavailableError`, which is not one: no request is refused, the limit is unknown |
 | `api-key.ts` | The key format: `mgw_` and 32 random bytes in base64url; the 12-character display prefix |
 | `create-account.ts` | `createAccount`: the account, its first key, and the key in clear once |
@@ -96,6 +97,7 @@ through ports.
 | `get-account.ts` | `getAccount`: the account by id, or `not_found` |
 | `opt-outs.ts` | The opt-out use cases: create (idempotent), get, list, delete |
 | `messages.ts` | `submitMessage` (idempotent submission in one transaction, [ADR 0005](adr/0005-idempotency-stored-with-the-response.md)), `getMessage`, `listMessageEvents` and `listMessages` (each reads `limit + 1` rows), bound in `messageUseCases` |
+| `maintenance.ts` | `runMaintenance`: the partitions of the current UTC month and the three after it, with the `blocked` ones apart; `monthsFrom(now, count)`, the pure list of `YYYY-MM` months |
 | `message-batches.ts` | `submitBatch` (each item validated and its key checked as a single submission's; one multi-row write per table in one transaction) and `getBatch`, bound in `messageBatchUseCases` |
 
 ### The HTTP layer
@@ -134,6 +136,11 @@ The conventions every route inherits are in [api-conventions.md](api-conventions
   roots it is excluded from coverage (its parts are tested), a knip entry point (knip finds it through the `account:create` script, so `knip.json` does not
   repeat it), and part
   of dependency-cruiser's `COMPOSITION_ROOTS`, so it may import `src/config.ts` and nothing imports it.
+- `src/maintenance.ts` is the entry point of `npm run maintenance`: it wires
+  `PostgresDatabaseMaintenance` and the system clock into `runMaintenance`, prints one line per table
+  and month, and a `blocked:` line on stderr for each blocked month, exits 0 either way, and closes
+  the pool. Excluded from coverage, a knip entry point through its script, and one of
+  dependency-cruiser's `COMPOSITION_ROOTS`, like `src/create-account.ts`.
 - `src/worker.ts` reads the configuration, opens the pool, checks the database and stays up until
   `SIGINT` / `SIGTERM`. The outbox drain is wired here when it lands.
 - Both close the pool on `SIGINT` and `SIGTERM`; the API also quits its Redis client.
@@ -282,17 +289,40 @@ An empty variable counts as unset.
 | --- | --- | --- |
 | `accounts` | `002_accounts.sql` | `id` (1 to 128 characters), `name` (1 to 200 after trimming), `rate_limit_per_sec` > 0, `burst` ≥ `rate_limit_per_sec`, `created_at` |
 | `api_keys` | `003_api_keys.sql` | `id`, `account_id` → `accounts`, `key_hash` (32 bytes, unique), `key_prefix`, `created_at`, `revoked_at` (≥ `created_at`), indexed by `account_id` |
-| `opt_outs` | `004_opt_outs.sql` | `id` (1 to 128 characters), `account_id` → `accounts`, `channel` (`email`, `sms`, `push`), `recipient` (normalised, 1 to 4096 characters, trimmed), `created_at`; primary key (`id`, `created_at`), unique (`account_id`, `channel`, `recipient`), indexed by (`account_id`, `channel`, `created_at`, `id`) |
-| `messages` | `005_messages.sql` | `id` (1 to 128), `account_id` → `accounts`, `batch_id` (nullable, 1 to 128, no foreign key), `channel`, `recipient` (as in `opt_outs`), `content` and `metadata` (jsonb objects), `status` (the seven of `MessageStatus`), `attempts` ≥ 0, `last_provider`, `scheduled_at`, `created_at`; primary key (`id`, `created_at`), indexed by (`account_id`, `created_at DESC`, `id DESC`) |
-| `message_events` | `005_messages.sql` | (`message_id`, `message_created_at`) → `messages`, `seq` ≥ 1, `type` (a status), `at`, `attempt` (null or ≥ 1), `provider`, `reason`; primary key (`message_id`, `message_created_at`, `seq`); **append-only**: a trigger refuses `UPDATE` and `DELETE` |
+| `opt_outs` | `004_opt_outs.sql`, `008_opt_outs_primary_key.sql` | `id` (1 to 128 characters), `account_id` → `accounts`, `channel` (`email`, `sms`, `push`), `recipient` (normalised, 1 to 4096 characters, trimmed), `created_at`; primary key (`id`) since 008, unique (`account_id`, `channel`, `recipient`), indexed by (`account_id`, `channel`, `created_at`, `id`) |
+| `messages` | `005_messages.sql`, `007_partition_messages_by_month.sql` | `id` (1 to 128), `account_id` → `accounts`, `batch_id` (nullable, 1 to 128, no foreign key), `channel`, `recipient` (as in `opt_outs`), `content` and `metadata` (jsonb objects), `status` (the seven of `MessageStatus`), `attempts` ≥ 0, `last_provider`, `scheduled_at`, `created_at`; primary key (`id`, `created_at`), indexed by (`account_id`, `created_at DESC`, `id DESC`); **partitioned by month** on `created_at` since 007 |
+| `message_events` | `005_messages.sql`, `007_partition_messages_by_month.sql` | (`message_id`, `message_created_at`) → `messages`, `seq` ≥ 1, `type` (a status), `at`, `attempt` (null or ≥ 1), `provider`, `reason`; primary key (`message_id`, `message_created_at`, `seq`); **append-only**: a trigger refuses `UPDATE` and `DELETE`; **partitioned by month** on `message_created_at` since 007 |
 | `outbox` | `005_messages.sql` | (`message_id`, `message_created_at`) → `messages` and primary key, `partition_key` (the account id, 1 to 128), `available_at` (indexed), `attempts` ≥ 0 |
 | `idempotency_keys` | `005_messages.sql`, `006_message_batches.sql` | `account_id` → `accounts`, `namespace` (`message` or `batch`, default `message`, since 006), `key` (1 to 255), `resource_id` (the message or batch the key created; nullable, 1 to 128, since 006), `fingerprint`, `response_status` (100 to 599), `response_headers` (jsonb object), `response_body` (text, the exact bytes), `created_at` (indexed); primary key (`account_id`, `namespace`, `key`) |
 | `message_batches` | `006_message_batches.sql` | `id` (1 to 128), `account_id` → `accounts`, `item_count` (1 to 1000), `accepted_count`, `replayed_count`, `rejected_count`, `invalid_count` (each ≥ 0, adding up to `item_count`), `results` (a jsonb array of `item_count` results), `created_at`; primary key (`id`, `created_at`), indexed by (`account_id`, `created_at`, `id`) |
 
 `accounts` and `api_keys` are small, so they keep a plain primary key and are not partitioned.
-`opt_outs`, `messages`, `message_events`, `outbox` and `message_batches` are large tables: the (message's) `created_at`
-is in their primary key, ready for partitioning by it (#10).
+`messages` and `message_events` are partitioned by month (below). `outbox` and `message_batches`
+keep the message's `created_at` in their primary key, but are not partitioned: the outbox is a
+queue, and `message_batches` is TD-12. `opt_outs` and `idempotency_keys` are state that expires row
+by row, so they stay plain tables ([ADR 0011](adr/0011-monthly-partitions-and-retention-by-dropping-partitions.md)).
 Ids are server-generated UUIDs stored as `text`.
+
+### Partitions
+
+- `messages` is `PARTITION BY RANGE (created_at)` and `message_events` is
+  `PARTITION BY RANGE (message_created_at)`, one partition per UTC month, named `<table>_YYYY_MM`
+  (`messages_2026_12` holds `[2026-12-01 00:00 UTC, 2027-01-01 00:00 UTC)`), plus
+  `<table>_default`, where a row whose month has no partition lands instead of failing the insert.
+- The keys, CHECKs, foreign keys, the `messages_account_created` index and the append-only trigger
+  are declared on the parents, so every partition gets them, the ones created later included. A key
+  violation names the partition's index (`messages_2026_12_pkey`).
+- `ensure_monthly_partition(parent regclass, month date)` creates one month's partition and answers
+  `created`, `exists` or `blocked` (the default partition already holds rows of that month: nothing
+  is done, and a `WARNING` is raised instead of an error). `PostgresDatabaseMaintenance` calls it
+  once per table and month, one autocommitted statement each.
+- `007_partition_messages_by_month.sql` created the months from the oldest one with rows through the
+  current month + 3; `npm run maintenance` keeps the current month + 3 ahead, and has to run at least
+  once every three months (daily is the intent).
+- Retention drops `message_events_YYYY_MM`, then detaches and drops `messages_YYYY_MM` (attached, it
+  cannot be dropped: the foreign keys of `message_events` and `outbox` depend on it, and the
+  `DETACH` refuses while either still references a row of it). Why, and what stays
+  unpartitioned: [ADR 0011](adr/0011-monthly-partitions-and-retention-by-dropping-partitions.md).
 
 ## Health
 
