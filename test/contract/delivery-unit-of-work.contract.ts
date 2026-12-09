@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { expect } from 'vitest';
 import type { DeliveryUnitOfWork, MessageKey } from '../../src/application/ports.js';
 import type { Message, MessageEvent } from '../../src/domain/message.js';
@@ -25,6 +26,41 @@ function keyOf(message: Message): MessageKey {
 
 const LATER = new Date('2026-12-07T10:00:05.000Z');
 const LATEST = new Date('2026-12-07T10:00:06.000Z');
+
+/** Stores a new message of the fixture's account and moves it to `sent` through `provider`, under `providerMessageId`. */
+async function storeSent(
+  fixture: DeliveryUnitOfWorkFixture,
+  provider: string,
+  providerMessageId: string,
+  acceptedAt?: Date,
+): Promise<Message> {
+  const message = newMessage(
+    fixture.accountId,
+    acceptedAt === undefined ? {} : { acceptedAt },
+  );
+
+  await fixture.add(message);
+
+  await fixture.unitOfWork.run(async (scope) => {
+    const loaded = await scope.load(keyOf(message));
+
+    if (loaded !== null) {
+      loaded.startAttempt(
+        LATER,
+        provider,
+      );
+
+      loaded.markSent(
+        LATEST,
+        providerMessageId,
+      );
+
+      await scope.save(loaded);
+    }
+  });
+
+  return message;
+}
 
 /** The behaviour every {@link DeliveryUnitOfWork} shares; each adapter's test file runs every case. */
 export const deliveryUnitOfWorkContract: readonly ContractCase<DeliveryUnitOfWorkFixture>[] = [
@@ -168,6 +204,122 @@ export const deliveryUnitOfWorkContract: readonly ContractCase<DeliveryUnitOfWor
       expect(reloaded).toMatchObject({
         status: 'sent',
         providerMessageId: 'sms_primary_1',
+      });
+    },
+  },
+  {
+    name: 'loads a sent message by its provider and provider message id',
+    check: async (fixture) => {
+      const providerMessageId = `pm-${randomUUID()}`;
+
+      const message = await storeSent(
+        fixture,
+        'sms_primary',
+        providerMessageId,
+      );
+
+      const loaded = await fixture.unitOfWork.run(async (scope) => scope.loadByProviderMessage({
+        provider: 'sms_primary',
+        providerMessageId,
+      }));
+
+      expect(loaded).toMatchObject({
+        id: message.id,
+        acceptedAt: message.acceptedAt,
+        status: 'sent',
+        lastProvider: 'sms_primary',
+        providerMessageId,
+        events: [],
+      });
+    },
+  },
+  {
+    name: 'loads nothing by an unknown provider message id, nor by a known one under another provider',
+    check: async (fixture) => {
+      const providerMessageId = `pm-${randomUUID()}`;
+
+      await storeSent(
+        fixture,
+        'sms_primary',
+        providerMessageId,
+      );
+
+      const [
+        unknownId,
+        otherProvider,
+      ] = await fixture.unitOfWork.run(async (scope) => Promise.all([
+        scope.loadByProviderMessage({
+          provider: 'sms_primary',
+          providerMessageId: `pm-${randomUUID()}`,
+        }),
+        scope.loadByProviderMessage({
+          provider: 'sms_backup',
+          providerMessageId,
+        }),
+      ]));
+
+      expect(unknownId).toBeNull();
+      expect(otherProvider).toBeNull();
+    },
+  },
+  {
+    name: 'loads the newest message when two share a provider message id',
+    check: async (fixture) => {
+      const providerMessageId = `pm-${randomUUID()}`;
+
+      await storeSent(
+        fixture,
+        'sms_primary',
+        providerMessageId,
+        new Date('2026-12-06T10:00:00.000Z'),
+      );
+
+      const newest = await storeSent(
+        fixture,
+        'sms_primary',
+        providerMessageId,
+      );
+
+      const loaded = await fixture.unitOfWork.run(async (scope) => scope.loadByProviderMessage({
+        provider: 'sms_primary',
+        providerMessageId,
+      }));
+
+      expect(loaded?.id).toBe(newest.id);
+    },
+  },
+  {
+    name: 'saves a message loaded by its provider message id',
+    check: async (fixture) => {
+      const providerMessageId = `pm-${randomUUID()}`;
+
+      const message = await storeSent(
+        fixture,
+        'sms_primary',
+        providerMessageId,
+      );
+
+      await fixture.unitOfWork.run(async (scope) => {
+        const loaded = await scope.loadByProviderMessage({
+          provider: 'sms_primary',
+          providerMessageId,
+        });
+
+        loaded?.markDelivered(LATEST);
+
+        if (loaded !== null) {
+          await scope.save(loaded);
+        }
+      });
+
+      expect(await fixture.unitOfWork.run(async (scope) => scope.load(keyOf(message)))).toMatchObject({ status: 'delivered' });
+
+      expect((await fixture.events(keyOf(message))).at(-1)).toEqual({
+        type: 'delivered',
+        at: LATEST,
+        attempt: 1,
+        provider: 'sms_primary',
+        reason: null,
       });
     },
   },

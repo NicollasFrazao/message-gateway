@@ -44,6 +44,7 @@ const TAGS = {
   account: 'The account the API key belongs to.',
   'opt-outs': 'Recipients an account must no longer send to, per channel.',
   messages: 'Messages submitted for delivery, and where each one is in it.',
+  providers: 'Status callbacks from the delivery providers, signed with each provider\'s secret.',
   meta: 'About the API itself.',
 } as const;
 
@@ -148,6 +149,11 @@ export interface RouteDocumentation {
   isConditional?: boolean;
   /** The problem statuses particular to this route, beyond those every route or every body may answer. */
   problems?: readonly number[];
+  /**
+   * The headers of a problem status of this route, each with its description, in place of those the
+   * status carries elsewhere; `{}` documents none, as for a 401 that is not about an API key.
+   */
+  problemHeaders?: Readonly<Partial<Record<number, Readonly<Record<string, string>>>>>;
 }
 
 /** What a handler answers: a status listed in its route's `statuses`, the body, and any headers. */
@@ -177,6 +183,13 @@ export interface RouteSpec<
   query?: Query;
   body?: Body;
   result?: Result;
+  /**
+   * Runs before the body, the query and the path parameters are validated, such as to check a
+   * signature so that a forged request is a 401 before it can be a 422.
+   *
+   * @throws Whatever refuses the request: an `ApplicationError` or an `HttpProblem`.
+   */
+  preValidation?: (request: FastifyRequest) => Promise<void>;
   handler: (input: RouteInput<Body, Params, Query>) => Promise<RouteResult<Result>>;
 }
 
@@ -329,6 +342,8 @@ function headersObject(headers: Readonly<Record<string, string>>): JsonObject {
 
 /** What decides the headers of an operation's problem responses. */
 interface ProblemContext {
+  /** The route's own headers of some problem statuses, which replace the usual ones. */
+  overrides: Readonly<Partial<Record<number, Readonly<Record<string, string>>>>>;
   /** Whether the operation needs an API key, so its problems may carry the rate limit headers. */
   isAuthenticated: boolean;
   /** Whether the operation is a submission, refused with a 503 while the outbox lags. */
@@ -340,6 +355,12 @@ function problemHeaders(
   status: number,
   context: ProblemContext,
 ): Record<string, string> {
+  const override = context.overrides[status];
+
+  if (override !== undefined) {
+    return { ...override };
+  }
+
   if (
     context.isBackpressured
     && status === HttpStatus.serviceUnavailable
@@ -472,6 +493,7 @@ export class RouteRegistry {
       url: spec.url,
       schema,
       ...(spec.isConditional === true ? { onSend: conditionalResponses(this.#digest) } : {}),
+      ...(spec.preValidation === undefined ? {} : { preValidation: spec.preValidation }),
       handler: async (
         request,
         reply,
@@ -619,6 +641,7 @@ export class RouteRegistry {
     }
 
     const context = {
+      overrides: route.problemHeaders ?? {},
       isAuthenticated,
       isBackpressured: isBackpressuredRoute(
         route.method,

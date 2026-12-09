@@ -37,11 +37,13 @@ and every route inherits them by registering through the route registry (`RouteR
 | `GET` | `/v1/messages/{id}/events` | Bearer | a page of the message's events, oldest first; `404` for an unknown id or another account's |
 | `POST` | `/v1/message-batches` | Bearer | `201` with the outcome of each of 1 to 1000 messages and `Location`, never `207`; needs `Idempotency-Key` (see [Message batches](#message-batches)) |
 | `GET` | `/v1/message-batches/{id}` | Bearer | one batch of the account, with the outcome of each item; `404` for an unknown id or another account's |
+| `POST` | `/v1/providers/{provider}/callbacks` | signature | `204`; a provider reports a sent message `delivered` or `failed` (see [Provider callbacks](#provider-callbacks)) |
 
 ## Authentication
 
-- `Authorization: Bearer <api key>` on every route under `/v1/` except the document. The scheme is
-  read in any case.
+- `Authorization: Bearer <api key>` on every route under `/v1/` except the document and the
+  provider callbacks, which are signed instead ([Provider callbacks](#provider-callbacks)). The
+  scheme is read in any case.
 - A missing, malformed, unknown or revoked key is the same answer: **401**, `WWW-Authenticate: Bearer`
   and a problem body with `code: "unauthenticated"`. The answer never tells which case it was.
 - The account a request acts for is always the key's, never one named in the request, so no request
@@ -259,6 +261,40 @@ An opt-out is a recipient an account must no longer send to on one channel.
 - `GET /v1/message-batches/{id}` answers the same representation, with a weak `ETag`. The messages
   a batch created are listed with `GET /v1/messages?batch_id={id}`.
 
+## Provider callbacks
+
+`POST /v1/providers/{provider}/callbacks` is where a provider reports what became of a message it
+accepted, naming it by the id it gave it
+([ADR 0014](adr/0014-provider-callbacks-signed-with-hmac-over-the-timestamp-and-raw-body.md)).
+
+```http
+POST /v1/providers/sms_primary/callbacks
+Content-Type: application/json
+X-Callback-Timestamp: 1796637600
+X-Callback-Signature: sha256=<hex of HMAC-SHA256(secret, "1796637600." + raw body)>
+
+{"provider_message_id": "sms_primary_42", "status": "failed", "reason": "handset_unreachable"}
+```
+
+- **Public**: registered with `isPublic: true`, so no API key, no IP or account rate limit, no
+  backpressure, and no security requirement in the document. The signature authenticates the
+  provider instead: the HMAC-SHA256 of `<timestamp>.<raw body>` under
+  `PROVIDER_<NAME>_CALLBACK_SECRET`, as `sha256=<hex>`; the raw body is the bytes sent, kept by the
+  JSON parser before it parses them.
+- **Order of checks**: the JSON is parsed (unreadable: **400**), then the route's `preValidation`
+  hook checks the provider (unknown: **404**) and the signature (**401** `invalid_signature`, without
+  `WWW-Authenticate`: a provider without a secret, a missing or malformed header, a timestamp further
+  than `CALLBACK_TIMESTAMP_TOLERANCE_SECONDS` from now in either direction, or a signature that does
+  not match). Only then is the body validated against its strict schema (**422**), so a forged
+  callback never learns the schema.
+- **Body**: `provider_message_id` (1 to 256 characters), `status` (`delivered` or `failed`) and an
+  optional `reason` (1 to 200 characters) for a failure, `provider_reported_failure` when left out.
+- **Answer**: **204** whenever the callback is authentic. A `sent` message whose last provider and
+  provider message id match moves to `delivered`, or to `failed` with the reason, with one new event.
+  Anything else changes nothing and is still a 204: a duplicate callback, one for a message already
+  `delivered` or `failed`, or an id no message has. A provider that resends gets the answer it
+  expects, and learns nothing about which ids exist.
+
 ## Idempotency
 
 Every `POST /v1/messages` and `POST /v1/message-batches` needs an `Idempotency-Key` header: any text of 1 to 255 characters the
@@ -306,6 +342,7 @@ not-found handler:
 | 400 | `malformed_request` | the body is not valid JSON, or another client error Fastify raises |
 | 400 | `idempotency_key_missing` | a submission without `Idempotency-Key` |
 | 401 | `unauthenticated` | no valid API key (with `WWW-Authenticate: Bearer`) |
+| 401 | `invalid_signature` | a provider callback whose signature, timestamp or provider secret does not check out (no `WWW-Authenticate`) |
 | 404 | `not_found` | no route answers the path, or the resource does not exist |
 | 405 | `method_not_allowed` | the path exists with other methods (listed in `Allow`) |
 | 406 | `not_acceptable` | the client does not accept JSON |
@@ -323,7 +360,7 @@ not-found handler:
   change. `type` is `urn:message-gateway:problem:<code>`.
 - `errors[]` is present only when there are field errors (422).
 - Application errors (`ApplicationError` in `src/application/errors.ts`) carry a `code` that maps to a
-  status: `unauthenticated` → 401, `not_found` → 404, `idempotency_key_in_flight` → 409 (with
+  status: `unauthenticated` → 401, `invalid_signature` → 401, `not_found` → 404, `idempotency_key_in_flight` → 409 (with
   `Retry-After`), `idempotency_key_reused` → 422.
 
 Successes are 200, **201** when a request created the resource, **204** when there is no body
@@ -347,9 +384,12 @@ Successes are 200, **201** when a request created the resource, **204** when the
   and the 503 of an authenticated route `Retry-After`. The responses of an authenticated operation
   document `RateLimit` and `RateLimit-Policy`, except its 401, 406 and 503; the 503 of a `POST`
   under `/v1/` documents them too, as `queue_lagging` carries them, and its `Retry-After` names both
-  values.
+  values. A route's `problemHeaders` replaces the headers of a problem status for that route alone:
+  the provider callback's 401 documents none.
 - Request headers are parameters `in: header`: those a route lists in `requestHeaders`
-  (`Idempotency-Key`, required, 1 to 255 characters) and `If-None-Match` on conditional routes.
+  (`Idempotency-Key`, required, 1 to 255 characters; `X-Callback-Timestamp` and
+  `X-Callback-Signature`, required, on the provider callback) and `If-None-Match` on conditional
+  routes.
 - `npm run lint:openapi` dumps the document (`scripts/openapi-dump.ts`) and lints it with Redocly's
   recommended rules; it is part of `npm run gate`.
 - Every HTTP integration test calls through `ConformantClient`
@@ -360,7 +400,8 @@ Successes are 200, **201** when a request created the resource, **204** when the
 
 1. Write the request and response schemas in camelCase with `z.strictObject`.
 2. Register it with `routes.add(app, { method, url, operationId, summary, tag, params?, query?,
-   body?, result?, statuses, headers?, isConditional?, problems?, handler })` in a module under
+   body?, result?, statuses, headers?, isConditional?, problems?, problemHeaders?, preValidation?,
+   handler })` in a module under
    `src/http/routes/`, called from `buildApp`. `params` and `query` are strict `z.strictObject`s and are
    documented as OpenAPI parameters; leave `result` out for a route that answers no body (204);
    `headers` documents the response headers, `requestHeaders` the request headers it reads;

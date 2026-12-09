@@ -7,13 +7,16 @@ import { getAccount } from '../../../src/application/get-account.js';
 import { messageBatchUseCases } from '../../../src/application/message-batches.js';
 import { messageUseCases } from '../../../src/application/messages.js';
 import { optOutUseCases } from '../../../src/application/opt-outs.js';
+import { providerCallbackUseCases } from '../../../src/application/provider-callbacks.js';
 import type { Clock, Metrics, QueueStats, RateLimiter } from '../../../src/application/ports.js';
 import type { RateLimit } from '../../../src/domain/account.js';
 import { buildApp, type AppDependencies } from '../../../src/http/app.js';
 import { cryptoKeyGenerator, uuidIdGenerator } from '../../../src/infrastructure/crypto-key-generator.js';
 import { pingDatabase } from '../../../src/infrastructure/database.js';
+import { hmacCallbackSignatures } from '../../../src/infrastructure/hmac-callback-signatures.js';
 import { PostgresAccountRepository } from '../../../src/infrastructure/postgres-account-repository.js';
 import { PostgresApiKeyRepository } from '../../../src/infrastructure/postgres-api-key-repository.js';
+import { PostgresDeliveryUnitOfWork } from '../../../src/infrastructure/postgres-delivery-unit-of-work.js';
 import { PostgresMessageBatchRepository } from '../../../src/infrastructure/postgres-message-batch-repository.js';
 import { PostgresMessageRepository } from '../../../src/infrastructure/postgres-message-repository.js';
 import { PostgresOptOutRepository } from '../../../src/infrastructure/postgres-opt-out-repository.js';
@@ -24,6 +27,15 @@ import { RedisRateLimiter } from '../../../src/infrastructure/redis-rate-limiter
 import { systemClock } from '../../../src/infrastructure/system-clock.js';
 import { testRedis } from '../helpers.js';
 import { ConformantClient } from './openapi-conformance.js';
+
+/** The callback secret of {@link SIGNED_PROVIDER}. */
+export const CALLBACK_SECRET = 'integration-callback-secret-of-32-chars';
+
+/** A provider configured with {@link CALLBACK_SECRET}. */
+export const SIGNED_PROVIDER = 'sms_primary';
+
+/** How far a callback's timestamp may be from now, in seconds. */
+export const CALLBACK_TOLERANCE_SECONDS = 300;
 
 /** The app wired as `src/api.ts` wires it, over `pool`, with a conformance-checking client. */
 export interface IntegrationApp {
@@ -139,6 +151,22 @@ export async function integrationApp(
       batches: new PostgresMessageBatchRepository(pool),
       clock: options.clock ?? systemClock,
       ids: uuidIdGenerator,
+    }),
+    providerCallbacks: providerCallbackUseCases({
+      unitOfWork: new PostgresDeliveryUnitOfWork(pool),
+      signatures: hmacCallbackSignatures,
+      clock: options.clock ?? systemClock,
+      callbackSecrets: new Map([
+        [
+          SIGNED_PROVIDER,
+          CALLBACK_SECRET,
+        ],
+        [
+          'sms_backup',
+          null,
+        ],
+      ]),
+      timestampToleranceSeconds: CALLBACK_TOLERANCE_SECONDS,
     }),
     digest: (text) => cryptoKeyGenerator.sha256(text),
     probes: {

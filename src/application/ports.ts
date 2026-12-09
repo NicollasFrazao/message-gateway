@@ -64,6 +64,44 @@ export interface Clock {
   now(): Date;
 }
 
+/**
+ * The signatures of provider status callbacks: an HMAC-SHA256 of `${timestamp}.${rawBody}` under the
+ * provider's secret, written `sha256=<hex>`.
+ *
+ * @remarks
+ * Signing the timestamp with the body lets the receiver refuse an old callback replayed later
+ * (ADR 0014). The application cannot import `node:crypto`, so the hashing is an adapter's.
+ */
+export interface CallbackSignatures {
+  /**
+   * Returns the signature of a callback, as `sha256=<64 lower-case hex digits>`.
+   *
+   * @param secret - The provider's callback secret.
+   * @param timestamp - When the callback was sent, in Unix seconds.
+   * @param rawBody - The body exactly as sent.
+   */
+  sign(
+    secret: string,
+    timestamp: number,
+    rawBody: string,
+  ): string;
+
+  /**
+   * Tells whether `signature` is the signature of the callback, compared in constant time.
+   *
+   * @param secret - The provider's callback secret.
+   * @param timestamp - When the callback was sent, in Unix seconds.
+   * @param rawBody - The body exactly as received.
+   * @param signature - The signature the callback came with.
+   */
+  verify(
+    secret: string,
+    timestamp: number,
+    rawBody: string,
+    signature: string,
+  ): boolean;
+}
+
 /** New unique ids for stored records. */
 export interface IdGenerator {
   /** Returns a new id, never returned before. */
@@ -450,6 +488,13 @@ export interface MessageKey {
   readonly messageCreatedAt: Date;
 }
 
+/** How a provider names a message it accepted: its own name, and the id it gave the message. */
+export interface ProviderMessageKey {
+  /** The provider of the accepted attempt, as the route plans name it. */
+  readonly provider: string;
+  readonly providerMessageId: string;
+}
+
 /**
  * What a delivery reads and writes, bound to one transaction.
  *
@@ -465,6 +510,18 @@ export interface DeliveryScope {
    * @throws Whatever {@link Message.restore} throws when the stored message no longer parses.
    */
   load(key: MessageKey): Promise<Message | null>;
+
+  /**
+   * Loads, locked like {@link DeliveryScope.load}, the message whose last provider and provider
+   * message id are these, or `null` when there is none.
+   *
+   * @remarks
+   * A provider's status callback names a message this way. Should two messages match, the newest one
+   * is loaded.
+   *
+   * @throws Whatever {@link Message.restore} throws when the stored message no longer parses.
+   */
+  loadByProviderMessage(key: ProviderMessageKey): Promise<Message | null>;
 
   /**
    * Saves the status, the attempts and the last provider of a loaded message, and appends the events

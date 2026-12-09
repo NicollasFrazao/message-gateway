@@ -23,6 +23,8 @@ export const HttpHeader = {
   accept: 'accept',
   allow: 'allow',
   authorization: 'authorization',
+  callbackSignature: 'x-callback-signature',
+  callbackTimestamp: 'x-callback-timestamp',
   contentType: 'content-type',
   etag: 'etag',
   idempotencyKey: 'idempotency-key',

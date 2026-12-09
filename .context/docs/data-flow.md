@@ -130,6 +130,23 @@ listMessages(messages, { account, filters, before: cursor, limit + 1 })
   -> 200 {data (no events), next_cursor} (+ Link while more follow), weak ETag, 304
 ```
 
+## Today: `POST /v1/providers/{provider}/callbacks`
+
+```
+public route: no auth hook, no IP or account limit, no backpressure
+JSON parser             keeps the raw body per request (WeakMap) -> or 400 malformed_request
+preValidation (route)   verifyProviderCallback: unknown provider -> 404 not_found
+                        no secret, bad X-Callback-Timestamp (outside the tolerance, either way)
+                        or X-Callback-Signature != sha256=HMAC(secret, "<ts>.<raw body>") -> 401 invalid_signature
+validator compiler      {provider_message_id, status: delivered|failed, reason?} -> or 422 + pointers
+receiveProviderCallback -> DeliveryUnitOfWork.run:
+  SELECT ... FROM messages WHERE last_provider AND provider_message_id
+   ORDER BY created_at DESC LIMIT 1 FOR UPDATE        (messages_provider_message, every month)
+  sent -> markDelivered | fail(reason ?? provider_reported_failure); UPDATE + one message_events row
+  anything else, or no row -> nothing
+  -> 204
+```
+
 ## Today: `GET /health/ready`
 
 ```

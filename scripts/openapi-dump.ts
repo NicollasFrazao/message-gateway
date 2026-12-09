@@ -47,6 +47,12 @@ const app = buildApp({
     submit: () => Promise.reject(new Error(NOT_CALLED)),
     get: () => Promise.reject(new Error(NOT_CALLED)),
   },
+  providerCallbacks: {
+    verify: () => {
+      throw new Error(NOT_CALLED);
+    },
+    receive: () => Promise.reject(new Error(NOT_CALLED)),
+  },
   digest: () => new Uint8Array(),
   probes: {},
   requestIds: { next: () => 'openapi-dump' },

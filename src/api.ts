@@ -1,18 +1,21 @@
 // Composition root of the API process: reads the configuration, opens the
 // pool and the Redis client, wires the repositories, the authenticator, the rate limits, the
-// backpressure and the probes into the HTTP app, and listens. The HTTP layer reaches the infrastructure only
+// backpressure, the provider callbacks and the probes into the HTTP app, and listens. The HTTP layer reaches the infrastructure only
 // through what this file hands it.
 import { Authenticator } from './application/authenticate.js';
 import { getAccount } from './application/get-account.js';
 import { messageBatchUseCases } from './application/message-batches.js';
 import { messageUseCases } from './application/messages.js';
 import { optOutUseCases } from './application/opt-outs.js';
+import { providerCallbackUseCases } from './application/provider-callbacks.js';
 import { loadConfig } from './config.js';
 import { buildApp } from './http/app.js';
 import { cryptoKeyGenerator, uuidIdGenerator } from './infrastructure/crypto-key-generator.js';
 import { createPool, pingDatabase } from './infrastructure/database.js';
+import { hmacCallbackSignatures } from './infrastructure/hmac-callback-signatures.js';
 import { PostgresAccountRepository } from './infrastructure/postgres-account-repository.js';
 import { PostgresApiKeyRepository } from './infrastructure/postgres-api-key-repository.js';
+import { PostgresDeliveryUnitOfWork } from './infrastructure/postgres-delivery-unit-of-work.js';
 import { PostgresMessageBatchRepository } from './infrastructure/postgres-message-batch-repository.js';
 import { PostgresMessageRepository } from './infrastructure/postgres-message-repository.js';
 import { PostgresOptOutRepository } from './infrastructure/postgres-opt-out-repository.js';
@@ -80,6 +83,16 @@ const app = buildApp({
     batches: new PostgresMessageBatchRepository(pool),
     clock: systemClock,
     ids: uuidIdGenerator,
+  }),
+  providerCallbacks: providerCallbackUseCases({
+    unitOfWork: new PostgresDeliveryUnitOfWork(pool),
+    signatures: hmacCallbackSignatures,
+    clock: systemClock,
+    callbackSecrets: new Map(config.providers.map((provider) => [
+      provider.name,
+      provider.callbackSecret,
+    ])),
+    timestampToleranceSeconds: config.callbackTimestampToleranceSeconds,
   }),
   digest: (text) => cryptoKeyGenerator.sha256(text),
   probes: {

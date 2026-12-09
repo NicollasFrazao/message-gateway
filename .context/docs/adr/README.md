@@ -17,3 +17,4 @@ New records take the next number and today's date.
 | [0011](0011-monthly-partitions-and-retention-by-dropping-partitions.md) | Monthly partitions of `messages` and `message_events`, and retention by dropping partitions | Accepted |
 | [0012](0012-postgresql-through-pg-and-plain-sql-without-an-orm.md) | PostgreSQL through `pg` and plain SQL, without an ORM | Accepted |
 | [0013](0013-circuit-breakers-shared-in-redis-failing-open.md) | Circuit breakers shared in Redis, failing open | Accepted |
+| [0014](0014-provider-callbacks-signed-with-hmac-over-the-timestamp-and-raw-body.md) | Provider callbacks signed with HMAC over the timestamp and raw body | Accepted |

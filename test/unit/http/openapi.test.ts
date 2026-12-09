@@ -156,6 +156,60 @@ describe('the OpenAPI document', () => {
     expect(account.responses[401]?.headers?.['WWW-Authenticate']).toBeDefined();
   });
 
+  it('documents the provider callback: public, its headers, its statuses, and a 401 that is not about an API key', async () => {
+    const document = await fetchDocument();
+
+    const callback = operation(
+      document,
+      '/v1/providers/{provider}/callbacks',
+      'post',
+    );
+
+    expect(callback.security).toEqual([]);
+
+    expect(Object.keys(callback.responses)).toEqual([
+      '204',
+      '400',
+      '401',
+      '404',
+      '406',
+      '415',
+      '422',
+      '500',
+    ]);
+
+    expect(callback.responses[204]?.content).toBeUndefined();
+    expect(callback.responses[204]?.headers).toBeUndefined();
+    expect(callback.responses[401]?.headers).toBeUndefined();
+
+    expect(callback.parameters?.map((parameter) => [
+      parameter.name,
+      parameter.in,
+      parameter.required,
+    ])).toEqual([
+      [
+        'provider',
+        'path',
+        true,
+      ],
+      [
+        'X-Callback-Timestamp',
+        'header',
+        true,
+      ],
+      [
+        'X-Callback-Signature',
+        'header',
+        true,
+      ],
+    ]);
+
+    expect(callback.requestBody?.content['application/json']?.schema.required).toEqual([
+      'provider_message_id',
+      'status',
+    ]);
+  });
+
   it('documents path and query parameters, the conditional 304 and a 204 without a body', async () => {
     const document = await fetchDocument();
 

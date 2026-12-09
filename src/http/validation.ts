@@ -1,4 +1,4 @@
-import type { FastifyInstance, FastifySchemaCompiler, FastifySerializerCompiler } from 'fastify';
+import type { FastifyInstance, FastifyRequest, FastifySchemaCompiler, FastifySerializerCompiler } from 'fastify';
 import type { z } from 'zod';
 import { nonSnakeCaseKeys, toCamelCase, toJsonPointer, toSnakeCase, toWirePath, type FreeFormMaps, type PathSegment } from './case.js';
 import { freeFormMapsOf } from './free-form.js';
@@ -15,6 +15,21 @@ const ACCEPTABLE_MEDIA_RANGES = new Set<string>([
   'application/*',
   '*/*',
 ]);
+
+/** The body of each request with a JSON body, as the client sent it, before it was parsed. */
+const rawBodies = new WeakMap<FastifyRequest, string>();
+
+/**
+ * Returns the body of a request exactly as the client sent it, or `undefined` for a request without
+ * a JSON body.
+ *
+ * @remarks
+ * For a signature over the bytes sent, such as a provider callback's: parsing and writing the body
+ * back would not give them again.
+ */
+export function rawBodyOf(request: FastifyRequest): string | undefined {
+  return rawBodies.get(request);
+}
 
 /** Returns a zod issue's path, without the symbol keys JSON cannot have. */
 function pathOf(issue: z.core.$ZodIssue): PathSegment[] {
@@ -143,18 +158,36 @@ function acceptsJson(accept: string | undefined): boolean {
 
 /**
  * Accepts only `application/json` bodies (415 otherwise) and only clients that accept JSON (406
- * otherwise).
+ * otherwise), and keeps each body as it was sent (see {@link rawBodyOf}).
  */
 export function installContentNegotiation(app: FastifyInstance): void {
   app.removeAllContentTypeParsers();
 
+  const parseJson = app.getDefaultJsonParser(
+    'error',
+    'error',
+  );
+
   app.addContentTypeParser(
     MediaType.json,
     { parseAs: 'string' },
-    app.getDefaultJsonParser(
-      'error',
-      'error',
-    ),
+    (
+      request,
+      body,
+      done,
+    ) => {
+      rawBodies.set(
+        request,
+        body as string,
+      );
+
+      // The default parser is synchronous: it answers through `done`, and its result carries nothing.
+      void parseJson(
+        request,
+        body as string,
+        done,
+      );
+    },
   );
 
   app.addHook(
