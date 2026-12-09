@@ -1,4 +1,8 @@
 import { z } from 'zod';
+import { CHANNELS, type Channel } from './domain/channel.js';
+import { InvalidRoutePlanError } from './domain/errors.js';
+import { createRoutePlan, type RoutePlan } from './domain/routing.js';
+import type { LatencyDistribution } from './infrastructure/providers/simulated-provider.js';
 
 /** PgBouncer of the local docker compose, in transaction mode: the pooled path of the API and the worker. */
 const DEFAULT_DATABASE_URL = 'postgres://gateway:gateway@localhost:6432/gateway';
@@ -25,6 +29,32 @@ const DEFAULT_IP_RATE_LIMIT_BURST = 40;
 const DEFAULT_MAX_QUEUE_LAG_SECONDS = 60;
 /** How many months of messages are kept, the current month included. */
 const DEFAULT_MESSAGE_RETENTION_MONTHS = 6;
+
+/** The simulated providers when `PROVIDERS` is unset, two per channel, with the channel each one delivers. */
+const DEFAULT_PROVIDERS: Readonly<Record<string, Channel>> = {
+  email_primary: 'email',
+  email_backup: 'email',
+  sms_primary: 'sms',
+  sms_backup: 'sms',
+  push_primary: 'push',
+  push_backup: 'push',
+};
+
+/** A simulated send's latency unless `PROVIDER_<NAME>_LATENCY` says otherwise: normal, mean 80 ms, deviation 20 ms. */
+const DEFAULT_PROVIDER_LATENCY = 'normal:80,20';
+const DEFAULT_PROVIDER_RETRYABLE_RATE = 0.05;
+const DEFAULT_PROVIDER_PERMANENT_RATE = 0.01;
+const DEFAULT_PROVIDER_RATE_LIMIT_PER_SECOND = 50;
+const DEFAULT_PROVIDER_CALLBACK_DELIVERED_RATE = 0.95;
+const DEFAULT_PROVIDER_CALLBACK_DELAY_MS = 1000;
+/** The largest seed, as the generator reads its seed as a 32-bit unsigned integer. */
+const MAX_PROVIDER_SEED = 4_294_967_295;
+const FNV_OFFSET_BASIS = 0x81_1C_9D_C5;
+const FNV_PRIME = 0x01_00_01_93;
+/** A provider name: lower-case letters, digits and underscores, starting with a letter, so it maps to variable names. */
+const PROVIDER_NAME_PATTERN = /^[a-z][a-z0-9_]*$/;
+const FIXED_LATENCY_PATTERN = /^fixed:(\d+)$/;
+const NORMAL_LATENCY_PATTERN = /^normal:(\d+(?:\.\d+)?),(\d+(?:\.\d+)?)$/;
 const UNIX_SOCKET_PROTOCOL = 'unix:';
 const REDIS_DATABASE_PARAMETER = 'db';
 
@@ -125,6 +155,293 @@ function parseRedisUrl(
   };
 }
 
+/** Builds a share variable, a number from 0 to 1, with its default. */
+const rate = (fallback: number) => z.preprocess(
+  unsetWhenEmpty,
+  z.coerce.number().min(0).max(1).default(fallback),
+);
+
+/** Splits a comma-separated list, trimming each item and dropping the empty ones. */
+function splitList(value: string): string[] {
+  return value
+    .split(',')
+    .map((item) => item.trim())
+    .filter((item) => item !== '');
+}
+
+/**
+ * Reads `fixed:<ms>` or `normal:<mean ms>,<deviation ms>` into a latency distribution.
+ *
+ * @remarks
+ * Anything else is reported as an issue, and the value returned then is never used.
+ */
+function parseLatency(
+  value: string,
+  context: z.RefinementCtx,
+): LatencyDistribution {
+  const fixed = FIXED_LATENCY_PATTERN.exec(value);
+
+  if (fixed !== null) {
+    return {
+      kind: 'fixed',
+      ms: Number(fixed[1]),
+    };
+  }
+
+  const normal = NORMAL_LATENCY_PATTERN.exec(value);
+
+  if (normal === null) {
+    context.addIssue({
+      code: 'custom',
+      message: 'is fixed:<ms> or normal:<mean ms>,<deviation ms>',
+    });
+
+    return z.NEVER;
+  }
+
+  return {
+    kind: 'normal',
+    meanMs: Number(normal[1]),
+    deviationMs: Number(normal[2]),
+  };
+}
+
+/**
+ * Computes the 32-bit FNV-1a hash of a provider name: its default seed.
+ *
+ * @remarks
+ * Derived from the name, so each provider draws its own sequence and keeps it when the list is reordered.
+ */
+function defaultSeed(name: string): number {
+  let hash = FNV_OFFSET_BASIS;
+
+  for (const character of name) {
+    hash = Math.imul(
+      hash ^ (character.codePointAt(0) ?? 0),
+      FNV_PRIME,
+    ) >>> 0;
+  }
+
+  return hash;
+}
+
+/** The `PROVIDERS` variable: names, comma-separated, each once; the six default providers when unset. */
+const providerNames = z.preprocess(
+  unsetWhenEmpty,
+  z.string().default(Object.keys(DEFAULT_PROVIDERS).join(',')),
+).transform((
+  value,
+  context,
+) => {
+  const names = splitList(value);
+
+  for (const name of names.filter((item) => !PROVIDER_NAME_PATTERN.test(item))) {
+    context.addIssue({
+      code: 'custom',
+      message: `${name} is not lower-case letters, digits and underscores, starting with a letter`,
+    });
+  }
+
+  if (new Set(names).size !== names.length) {
+    context.addIssue({
+      code: 'custom',
+      message: 'lists a provider twice',
+    });
+  }
+
+  return names;
+});
+
+/**
+ * Builds the schema of one provider's variables, read without their `PROVIDER_<NAME>_` prefix.
+ *
+ * @remarks
+ * `CHANNEL` is required, except for the default providers, which know theirs.
+ */
+function providerSchema(name: string) {
+  const knownChannel = DEFAULT_PROVIDERS[name];
+  const channel = z.enum(CHANNELS);
+
+  return z.object({
+    CHANNEL: z.preprocess(
+      unsetWhenEmpty,
+      knownChannel === undefined ? channel : channel.default(knownChannel),
+    ),
+    LATENCY: z.preprocess(
+      unsetWhenEmpty,
+      z.string().default(DEFAULT_PROVIDER_LATENCY).transform(parseLatency),
+    ),
+    RETRYABLE_RATE: rate(DEFAULT_PROVIDER_RETRYABLE_RATE),
+    PERMANENT_RATE: rate(DEFAULT_PROVIDER_PERMANENT_RATE),
+    RATE_LIMIT_PER_SECOND: positiveInteger(DEFAULT_PROVIDER_RATE_LIMIT_PER_SECOND),
+    SEED: z.preprocess(
+      unsetWhenEmpty,
+      z.coerce.number().int().min(0).max(MAX_PROVIDER_SEED).default(defaultSeed(name)),
+    ),
+    CALLBACK_DELIVERED_RATE: rate(DEFAULT_PROVIDER_CALLBACK_DELIVERED_RATE),
+    CALLBACK_DELAY_MS: integerAtLeast(
+      0,
+      DEFAULT_PROVIDER_CALLBACK_DELAY_MS,
+    ),
+  }).refine(
+    (settings) => settings.RETRYABLE_RATE + settings.PERMANENT_RATE <= 1,
+    {
+      error: 'added to RETRYABLE_RATE, is at most 1',
+      path: ['PERMANENT_RATE'],
+    },
+  );
+}
+
+/** The variable suffixes of a provider, after `PROVIDER_<NAME>_`. */
+const PROVIDER_VARIABLES = [
+  'CHANNEL',
+  'LATENCY',
+  'RETRYABLE_RATE',
+  'PERMANENT_RATE',
+  'RATE_LIMIT_PER_SECOND',
+  'SEED',
+  'CALLBACK_DELIVERED_RATE',
+  'CALLBACK_DELAY_MS',
+] as const;
+
+/** Formats zod issues as `<variable>: <message>`, the variable being the issue path after `prefix`. */
+function describeIssues(
+  issues: readonly z.core.$ZodIssue[],
+  prefix: string,
+): string[] {
+  return issues.map((issue) => `${prefix}${issue.path.join('.')}: ${issue.message}`);
+}
+
+/**
+ * Reads `PROVIDERS` and every listed provider's `PROVIDER_<NAME>_*` variables.
+ *
+ * @returns The providers in list order, or `undefined` after adding to `problems` when one does not parse.
+ */
+function parseProviders(
+  env: NodeJS.ProcessEnv,
+  problems: string[],
+): ProviderSettings[] | undefined {
+  const names = providerNames.safeParse(env.PROVIDERS);
+
+  if (!names.success) {
+    problems.push(...describeIssues(
+      names.error.issues,
+      'PROVIDERS',
+    ));
+
+    return undefined;
+  }
+
+  const found = problems.length;
+  const providers: ProviderSettings[] = [];
+
+  for (const name of names.data) {
+    const prefix = `PROVIDER_${name.toUpperCase()}_`;
+
+    const variables = Object.fromEntries(PROVIDER_VARIABLES.map((variable) => [
+      variable,
+      env[`${prefix}${variable}`],
+    ]));
+
+    const parsed = providerSchema(name).safeParse(variables);
+
+    if (parsed.success) {
+      providers.push({
+        name,
+        channel: parsed.data.CHANNEL,
+        latency: parsed.data.LATENCY,
+        retryableRate: parsed.data.RETRYABLE_RATE,
+        permanentRate: parsed.data.PERMANENT_RATE,
+        rateLimitPerSecond: parsed.data.RATE_LIMIT_PER_SECOND,
+        seed: parsed.data.SEED,
+        callback: {
+          deliveredRate: parsed.data.CALLBACK_DELIVERED_RATE,
+          delayMs: parsed.data.CALLBACK_DELAY_MS,
+        },
+      });
+    } else {
+      problems.push(...describeIssues(
+        parsed.error.issues,
+        prefix,
+      ));
+    }
+  }
+
+  return problems.length === found ? providers : undefined;
+}
+
+/** Lists what is wrong with the providers a route names: not configured, or of another channel. */
+function routeProblems(
+  channel: Channel,
+  listed: readonly string[],
+  providers: ReadonlyMap<string, ProviderSettings>,
+): string[] {
+  return listed.flatMap((name) => {
+    const provider = providers.get(name);
+
+    if (provider === undefined) {
+      return [`${name} is not configured in PROVIDERS`];
+    }
+
+    return provider.channel === channel ? [] : [`${name} delivers ${provider.channel}, not ${channel}`];
+  });
+}
+
+/**
+ * Builds the route plan of every channel from `ROUTE_<CHANNEL>`, or, when unset, from the channel's
+ * providers in `PROVIDERS` order.
+ *
+ * @returns One plan per channel, in {@link CHANNELS} order, or `undefined` after adding to `problems`
+ * when a route names a provider that is not configured or of another channel, is empty, or lists one twice.
+ *
+ * @throws Whatever {@link createRoutePlan} throws other than {@link InvalidRoutePlanError}.
+ */
+function parseRoutePlans(
+  env: NodeJS.ProcessEnv,
+  providers: readonly ProviderSettings[],
+  problems: string[],
+): RoutePlan[] | undefined {
+  const byName = new Map(providers.map((provider) => [
+    provider.name,
+    provider,
+  ]));
+
+  const plans: RoutePlan[] = [];
+  const before = problems.length;
+
+  for (const channel of CHANNELS) {
+    const variable = `ROUTE_${channel.toUpperCase()}`;
+    const route = unsetWhenEmpty(env[variable]);
+
+    const listed = typeof route === 'string'
+      ? splitList(route)
+      : providers.filter((provider) => provider.channel === channel).map((provider) => provider.name);
+
+    const found = routeProblems(
+      channel,
+      listed,
+      byName,
+    );
+
+    try {
+      plans.push(createRoutePlan(
+        channel,
+        listed,
+      ));
+    } catch (error) {
+      if (!(error instanceof InvalidRoutePlanError)) {
+        throw error;
+      }
+
+      found.push(error.message);
+    }
+
+    problems.push(...found.map((problem) => `${variable}: ${problem}`));
+  }
+
+  return problems.length === before ? plans : undefined;
+}
+
 const schema = z.object({
   DATABASE_URL: postgresUrl,
   MIGRATION_DATABASE_URL: postgresUrl,
@@ -165,6 +482,29 @@ const schema = z.object({
 
 /** A level the logger accepts. */
 type LogLevel = typeof LOG_LEVELS[number];
+
+/** How one simulated provider behaves, read from `PROVIDER_<NAME>_*`. */
+interface ProviderSettings {
+  /** The name `PROVIDERS` and the routes list it by, lower case. */
+  readonly name: string;
+  readonly channel: Channel;
+  readonly latency: LatencyDistribution;
+  /** The share of sends, from 0 to 1, that answer a transient error. */
+  readonly retryableRate: number;
+  /** The share of sends, from 0 to 1, that answer a permanent error. */
+  readonly permanentRate: number;
+  /** The sends a second the provider takes before it answers `rate_limited`. */
+  readonly rateLimitPerSecond: number;
+  /** Where the provider's random draws start. */
+  readonly seed: number;
+  /** The delivery callbacks the provider will simulate; parsed, not used yet. */
+  readonly callback: {
+    /** The share of accepted sends, from 0 to 1, later reported delivered. */
+    readonly deliveredRate: number;
+    /** How long after acceptance the callback comes. */
+    readonly delayMs: number;
+  };
+}
 
 /** Runtime settings, read from the environment. */
 export interface Config {
@@ -211,6 +551,10 @@ export interface Config {
    * partitions are dropped by maintenance.
    */
   messageRetentionMonths: number;
+  /** The simulated providers, in `PROVIDERS` order. */
+  providers: readonly ProviderSettings[];
+  /** The providers of each channel in the order they are tried, one plan per channel. */
+  routePlans: readonly RoutePlan[];
 }
 
 /**
@@ -218,16 +562,35 @@ export interface Config {
  *
  * @remarks
  * The only place that reads the environment. The composition roots call it once at startup, so a
- * bad value stops the process before it accepts work.
+ * bad value stops the process before it accepts work; so does a route that names a provider
+ * `PROVIDERS` does not configure.
  *
  * @throws {@link Error} Naming every invalid variable when one does not parse.
  */
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const parsed = schema.safeParse(env);
 
-  if (!parsed.success) {
-    const problems = parsed.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`);
+  const problems = parsed.success ? [] : describeIssues(
+    parsed.error.issues,
+    '',
+  );
 
+  const providers = parseProviders(
+    env,
+    problems,
+  );
+
+  const routePlans = providers === undefined ? undefined : parseRoutePlans(
+    env,
+    providers,
+    problems,
+  );
+
+  if (
+    !parsed.success
+    || providers === undefined
+    || routePlans === undefined
+  ) {
     throw new Error(`invalid configuration: ${problems.join('; ')}`);
   }
 
@@ -250,5 +613,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     trustProxy: parsed.data.TRUST_PROXY,
     maxQueueLagSeconds: parsed.data.MAX_QUEUE_LAG_SECONDS,
     messageRetentionMonths: parsed.data.MESSAGE_RETENTION_MONTHS,
+    providers,
+    routePlans,
   };
 }

@@ -51,16 +51,16 @@ Playbooks tailored to this repository, for agents that support them:
 
 ## Repository map
 
-- `src/config.ts` — the only module that reads the environment (`DATABASE_URL`, `MIGRATION_DATABASE_URL`, `API_DATABASE_POOL_SIZE`, `WORKER_DATABASE_POOL_SIZE`, `PORT`, `LOG_LEVEL`, `API_KEY_CACHE_TTL_SECONDS`, `REDIS_URL`, `RATE_LIMIT_FAIL_CLOSED`, `IP_RATE_LIMIT_PER_SECOND`, `IP_RATE_LIMIT_BURST`, `TRUST_PROXY`, `MAX_QUEUE_LAG_SECONDS`, `MESSAGE_RETENTION_MONTHS`), validated with zod
+- `src/config.ts` — the only module that reads the environment (`DATABASE_URL`, `MIGRATION_DATABASE_URL`, `API_DATABASE_POOL_SIZE`, `WORKER_DATABASE_POOL_SIZE`, `PORT`, `LOG_LEVEL`, `API_KEY_CACHE_TTL_SECONDS`, `REDIS_URL`, `RATE_LIMIT_FAIL_CLOSED`, `IP_RATE_LIMIT_PER_SECOND`, `IP_RATE_LIMIT_BURST`, `TRUST_PROXY`, `MAX_QUEUE_LAG_SECONDS`, `MESSAGE_RETENTION_MONTHS`, `PROVIDERS` and each provider's `PROVIDER_<NAME>_*`, `ROUTE_EMAIL`, `ROUTE_SMS`, `ROUTE_PUSH`), validated with zod; builds the route plan of each channel
 - `src/api.ts` — composition root of the API process: config, pool, Redis client, HTTP app, listen
-- `src/worker.ts` — composition root of the worker process: runs maintenance every hour, one instance at a time (drains the outbox in a later phase)
+- `src/worker.ts` — composition root of the worker process: builds the simulated providers, runs maintenance every hour, one instance at a time (drains the outbox in a later phase)
 - `src/migrate.ts` — entry point of `npm run migrate`
 - `src/create-account.ts` — entry point of `npm run account:create -- --name <name>`
 - `src/maintenance.ts` — entry point of `npm run maintenance`: the monthly partitions of the current month and the three after it, retention by dropping older months, idempotency key expiry
 - `src/http/` — Fastify app, the API conventions (problem details, request id, case mapping, zod validation, auth, rate limits, backpressure, OpenAPI) and the routes
-- `src/infrastructure/` — `pg` pool, database probe, migration runner, PostgreSQL repositories, the Redis client and probe, the Redis token bucket (the only home of `ioredis`), the in-process metrics counters, the outbox lag (`PostgresQueueStats`), the outbox drain under leases (`PostgresMessageQueue`, over the loop in `lease-consumer.ts`), the database maintenance (`PostgresDatabaseMaintenance`), `node:crypto` adapters
+- `src/infrastructure/` — `pg` pool, database probe, migration runner, PostgreSQL repositories, the Redis client and probe, the Redis token bucket (the only home of `ioredis`), the in-process metrics counters, the outbox lag (`PostgresQueueStats`), the outbox drain under leases (`PostgresMessageQueue`, over the loop in `lease-consumer.ts`), the database maintenance (`PostgresDatabaseMaintenance`), the simulated providers and their seeded generator (`providers/`), the system clock and timer, `node:crypto` adapters
 - `src/domain/` — the message model, accounts and the delivery rules
-- `src/application/` — the ports (repositories, the outbox, the submission unit of work, the rate limiter, metrics, queue stats, the message queue and its timer, database maintenance) and the use cases (accounts, authentication, opt-outs, message submission, maintenance)
+- `src/application/` — the ports (repositories, the outbox, the submission unit of work, the rate limiter, metrics, queue stats, the message queue and its timer, database maintenance, the provider) and the use cases (accounts, authentication, opt-outs, message submission, maintenance)
 - `pgbouncer/` — the PgBouncer configuration of the docker compose: transaction mode, the pool sizes of the connection budget
 - `migrations/` — `NNN_description.sql`, applied in name order and recorded in `schema_migrations`; `messages` and `message_events` are partitioned by month since `007`; `outbox` carries the drain's lease and claim token since `010`
 - `test/unit/`, `test/integration/` — Vitest; integration runs against a real PostgreSQL and Redis; `test/contract/` holds the suites both run against each repository

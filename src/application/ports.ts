@@ -4,6 +4,7 @@ import type { EmailContent, PushContent, SmsContent } from '../domain/content.js
 import type { BatchCounts, BatchItemResult, MessageBatch } from '../domain/message-batch.js';
 import type { Message, MessageEvent, MessageStatus } from '../domain/message.js';
 import type { OptOut } from '../domain/opt-out.js';
+import type { ProviderResult } from '../domain/retry-policy.js';
 
 /** Where accounts are stored. */
 export interface AccountRepository {
@@ -735,4 +736,56 @@ export interface DatabaseMaintenance {
    * @throws Whatever the store throws when it cannot be reached.
    */
   ensureMonthlyPartitions(months: readonly string[]): Promise<MonthlyPartitionOutcome[]>;
+}
+
+/** What a provider is asked to deliver: one attempt at one message. */
+export interface ProviderRequest {
+  readonly messageId: string;
+  /**
+   * The key the provider deduplicates by: the same key never sends twice and gets the first result
+   * again.
+   */
+  readonly idempotencyKey: string;
+  readonly channel: Channel;
+  /** The normalised recipient: an e-mail address, an E.164 phone number or a device token. */
+  readonly recipient: string;
+  readonly content: EmailContent | SmsContent | PushContent;
+}
+
+/**
+ * What a provider answered to a send: one of the domain's {@link ProviderResult}s, or a refusal
+ * because the provider's own rate limit was reached.
+ *
+ * @remarks
+ * `rate_limited` means nothing was attempted: the message was not sent and no attempt should be
+ * counted against it. `retryAt` is the earliest time the provider expects to take a call again.
+ */
+export type ProviderResponse =
+  | ProviderResult
+  | {
+    readonly kind: 'rate_limited';
+    readonly retryAt: Date;
+  };
+
+/**
+ * A provider that delivers messages of one channel, such as an e-mail service.
+ *
+ * @remarks
+ * Every provider is idempotent by {@link ProviderRequest.idempotencyKey}: a key it has accepted or
+ * refused for good is answered with that first result and never sent again, even when the calls
+ * overlap. A `transient_error`, a `timeout` or a `rate_limited` answer is not kept, so a retry with
+ * the same key is a real new attempt (ADR 0003).
+ */
+export interface Provider {
+  /** The name the route plans refer to the provider by. */
+  readonly name: string;
+  /** The only channel the provider delivers. */
+  readonly channel: Channel;
+
+  /**
+   * Sends one message, or answers the result already given to its idempotency key.
+   *
+   * @throws Whatever the provider's transport throws when it cannot be reached.
+   */
+  send(request: ProviderRequest): Promise<ProviderResponse>;
 }
