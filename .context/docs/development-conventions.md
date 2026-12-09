@@ -37,8 +37,7 @@ npm run check:context       # agent surfaces are copies of .context/docs/README.
 ```
 
 These are the CI jobs, one job per command (plus `commitlint` on pull requests), and every one of
-them is meant to be a required check on `master`; `lint:openapi` is the exception until its job is
-added (TD-08 in [tech-debt.md](tech-debt.md)). A green local gate means a green CI.
+them is a required check on `master`. A green local gate means a green CI.
 
 - They run **one at a time** on purpose. Each of `lint`, `typecheck` and `test:coverage` takes a few hundred MB
   to over a GB; running them in parallel on a small machine is how it runs out of memory.
