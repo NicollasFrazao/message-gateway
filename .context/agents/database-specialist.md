@@ -71,18 +71,39 @@ the idempotency design in [ADR 0005](../docs/adr/0005-idempotency-stored-with-th
   and answers `created`, `exists` or `blocked`. `blocked` means the default partition holds rows of
   that month; the function changes nothing, raises a `WARNING`, and does not fail. Its DDL is built
   with `format('%I')` and `%L` only.
-- `npm run maintenance` (`PostgresDatabaseMaintenance` behind the `DatabaseMaintenance` port) keeps
-  the current month + 3 ahead. A new table partitioned by month is added to
+- Maintenance (`runMaintenance`, through `PostgresDatabaseMaintenance` behind the
+  `DatabaseMaintenance` port), run hourly by the worker and once by `npm run maintenance`, keeps the
+  current month + 3 ahead, drops the months past `MESSAGE_RETENTION_MONTHS` and expires idempotency
+  keys. A new table partitioned by month is added to
   `MONTHLY_PARTITIONED_TABLES` in `src/infrastructure/postgres-database-maintenance.ts`, parents first.
 - A key violation names the partition's index (`messages_2026_12_pkey`); a test matches the pattern,
   not `messages_pkey`.
 - A unique key on a partitioned table must contain the partition key. A uniqueness rule that does not
   (like `opt_outs`' (`account_id`, `channel`, `recipient`)) means the table stays unpartitioned.
-- Retention drops `message_events_YYYY_MM`, then `ALTER TABLE messages DETACH PARTITION
-  messages_YYYY_MM` and drops it: an attached `messages` partition cannot be dropped, because the
-  foreign keys of `message_events` and `outbox` depend on it, and the `DETACH` fails while either
-  still references one of its rows. Never a `DELETE` by age on these tables (the trigger refuses it on events anyway). Rows in a default
-  partition are not moved by anything yet (TD-13).
+- Retention (`dropMonthlyPartitionsBefore`) keeps the `MESSAGE_RETENTION_MONTHS` most recent UTC
+  months, the current one included (default 6). For each older month, oldest first:
+  1. a month with `outbox` rows (by `message_created_at`) is `referenced` and kept whole;
+  2. `message_events_YYYY_MM`, then `messages_YYYY_MM`, each in its own transaction:
+     `set_config('lock_timeout', '5000ms', true)`, `ALTER TABLE <parent> DETACH PARTITION <child>`,
+     `DROP TABLE <child>`. Names come from the catalog as `regclass::text`, never from input;
+  3. `23503` from the `DETACH` (rows elsewhere still reference the partition, such as events in
+     `message_events_default`) is `referenced`, `55P03` (the lock timeout) is `locked`, and either
+     keeps the rest of the month for the next run; any other error fails the run.
+  An attached `messages` partition cannot be dropped, because the foreign keys of `message_events`
+  and `outbox` depend on it. Only partitions named `<table>_YYYY_MM` with a range bound are
+  considered, so a default partition is never dropped. Never a `DELETE` by age on these tables (the
+  trigger refuses it on events anyway). Rows in a default partition are not moved by anything yet
+  (TD-13).
+- Idempotency keys older than 24 hours go in batches (`expireIdempotencyKeys`):
+  `DELETE FROM idempotency_keys WHERE ctid IN (SELECT ctid ... WHERE created_at < $1 ORDER BY
+  created_at LIMIT $2)`, autocommitted, looped until a batch deletes fewer than its size (1000 by
+  default, the constructor's `idempotencyExpiryBatchSize`). The inner select walks
+  `idempotency_keys_created_at`.
+- One run at a time: `runExclusively` opens a transaction on a connection of its own, takes
+  `pg_try_advisory_xact_lock(hashtextextended('message-gateway:maintenance', 0))`, runs the work on
+  other connections of the pool, and commits. `false` means another instance runs: skip, do not wait.
+  Never a session-level `pg_advisory_lock` here: PgBouncer in transaction mode would hand the session
+  to another client. The pool needs at least two connections.
 - To partition another table: a migration that renames the old table with its constraints and
   indexes, creates the partitioned parent with the same definitions and a default partition, calls
   `ensure_monthly_partition` from the oldest month present through the current month + 3, copies with

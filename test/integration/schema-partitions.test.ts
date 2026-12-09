@@ -513,7 +513,12 @@ describe('npm run maintenance', () => {
         const first = await runMaintenance({
           maintenance,
           clock,
+          retentionMonths: 6,
         });
+
+        if (first.status !== 'ran') {
+          throw new Error('maintenance did not run');
+        }
 
         expect(first.partitions).toHaveLength(8);
         expect(first.partitions.every((outcome) => outcome.status === 'created')).toBe(true);
@@ -522,7 +527,12 @@ describe('npm run maintenance', () => {
         const second = await runMaintenance({
           maintenance,
           clock,
+          retentionMonths: 6,
         });
+
+        if (second.status !== 'ran') {
+          throw new Error('maintenance did not run');
+        }
 
         expect(second.partitions.map((outcome) => outcome.status)).toEqual(Array.from(
           { length: 8 },

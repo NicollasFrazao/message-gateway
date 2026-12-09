@@ -20,7 +20,7 @@ Requirements: Node.js 22, and Docker for PostgreSQL 16 and Redis 7 (or both reac
 npm ci                         # also installs the git hooks (husky, via "prepare")
 docker compose up -d --wait    # PostgreSQL 16 on localhost:5432 (user/password/db: gateway), Redis 7 on localhost:6379
 npm run migrate                # applies migrations/ to the development database
-npm run maintenance            # monthly partitions for this month and the next three; safe to rerun
+npm run maintenance            # partitions ahead, retention, idempotency key expiry; safe to rerun
 npm run account:create -- --name "Acme"   # prints an API key, once
 npm run start:api              # http://localhost:3000/health/ready
 npm run start:worker           # the worker process, in another terminal
@@ -54,7 +54,7 @@ REDIS_URL='unix:///var/run/redis/redis.sock?db=2' npm run start:api
 | Unused files, exports, dependencies | `npm run check:unused` |
 | Lint the OpenAPI document | `npm run lint:openapi` |
 | Regenerate the agent surfaces | `npm run export:context` |
-| Create the monthly partitions ahead (idempotent) | `npm run maintenance` |
+| Run maintenance once: partitions ahead, retention, key expiry (idempotent; the worker runs it hourly) | `npm run maintenance` |
 
 Before committing, the full gate in [development-conventions.md](development-conventions.md#quality-gate).
 

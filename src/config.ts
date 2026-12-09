@@ -11,6 +11,8 @@ const DEFAULT_IP_RATE_LIMIT_PER_SECOND = 20;
 const DEFAULT_IP_RATE_LIMIT_BURST = 40;
 /** How old, in seconds, the oldest due outbox row may get before submissions are refused. */
 const DEFAULT_MAX_QUEUE_LAG_SECONDS = 60;
+/** How many months of messages are kept, the current month included. */
+const DEFAULT_MESSAGE_RETENTION_MONTHS = 6;
 const UNIX_SOCKET_PROTOCOL = 'unix:';
 const REDIS_DATABASE_PARAMETER = 'db';
 
@@ -122,6 +124,7 @@ const schema = z.object({
   IP_RATE_LIMIT_BURST: positiveInteger(DEFAULT_IP_RATE_LIMIT_BURST),
   TRUST_PROXY: flag,
   MAX_QUEUE_LAG_SECONDS: positiveInteger(DEFAULT_MAX_QUEUE_LAG_SECONDS),
+  MESSAGE_RETENTION_MONTHS: positiveInteger(DEFAULT_MESSAGE_RETENTION_MONTHS),
 }).refine(
   (env) => env.IP_RATE_LIMIT_BURST >= env.IP_RATE_LIMIT_PER_SECOND,
   {
@@ -159,6 +162,11 @@ export interface Config {
    * 503 `queue_lagging`.
    */
   maxQueueLagSeconds: number;
+  /**
+   * How many months of messages and their events are kept, the current month included; older monthly
+   * partitions are dropped by maintenance.
+   */
+  messageRetentionMonths: number;
 }
 
 /**
@@ -192,5 +200,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     },
     trustProxy: parsed.data.TRUST_PROXY,
     maxQueueLagSeconds: parsed.data.MAX_QUEUE_LAG_SECONDS,
+    messageRetentionMonths: parsed.data.MESSAGE_RETENTION_MONTHS,
   };
 }

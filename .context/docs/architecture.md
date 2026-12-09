@@ -89,7 +89,7 @@ through ports.
 
 | Module | What it holds |
 | --- | --- |
-| `ports.ts` | `AccountRepository` (`create`, `findById`), `ApiKeyRepository` (`create`, `findActiveByHash` → the key with its account's `rateLimit`, joined in one query, `revoke`), `OptOutRepository` (with `findOptedOut`, many pairs in one read), `MessageRepository` (`insert`, `insertMany` for a batch, `findById` → the `StoredMessage` read model, `listEvents` by `seq`, `list` newest first → `MessageSummary`), `IdempotencyStore` (`tryLock`, `find`, `save` for a message key; `tryLockMany`, `findMany`, `saveMany` for keys in the `message` or `batch` namespace), `Outbox` (`add`, `addMany`; writer only), `MessageBatchRepository` (`insert`, `findById` → `StoredMessageBatch`), `SubmissionUnitOfWork` (`run(work)`, see [Transactions](#transactions)), `RateLimiter` (`consume(key, cost, policy)` → `RateLimitDecision`, see [Rate limits](#rate-limits)), `Metrics` (`increment(name)`, fire and forget), `QueueStats` (`snapshot()` → `{ pending, oldestPendingAgeSeconds }`, see [Backpressure](#backpressure)), `DatabaseMaintenance` (`ensureMonthlyPartitions(months)` → a `created`, `exists` or `blocked` outcome per table and month, see [Partitions](#partitions)), `Clock`, `IdGenerator`, `KeyGenerator` (random secret, SHA-256) |
+| `ports.ts` | `AccountRepository` (`create`, `findById`), `ApiKeyRepository` (`create`, `findActiveByHash` → the key with its account's `rateLimit`, joined in one query, `revoke`), `OptOutRepository` (with `findOptedOut`, many pairs in one read), `MessageRepository` (`insert`, `insertMany` for a batch, `findById` → the `StoredMessage` read model, `listEvents` by `seq`, `list` newest first → `MessageSummary`), `IdempotencyStore` (`tryLock`, `find`, `save` for a message key; `tryLockMany`, `findMany`, `saveMany` for keys in the `message` or `batch` namespace), `Outbox` (`add`, `addMany`; writer only), `MessageBatchRepository` (`insert`, `findById` → `StoredMessageBatch`), `SubmissionUnitOfWork` (`run(work)`, see [Transactions](#transactions)), `RateLimiter` (`consume(key, cost, policy)` → `RateLimitDecision`, see [Rate limits](#rate-limits)), `Metrics` (`increment(name)`, fire and forget), `QueueStats` (`snapshot()` → `{ pending, oldestPendingAgeSeconds }`, see [Backpressure](#backpressure)), `DatabaseMaintenance` (`runExclusively(work)` → the result, or `undefined` when another instance holds the run; `ensureMonthlyPartitions(months)` → a `created`, `exists` or `blocked` outcome per table and month; `dropMonthlyPartitionsBefore(month)` → a `dropped`, `referenced` or `locked` outcome per partition; `expireIdempotencyKeys(createdBefore)` → `{ deleted, batches }`; see [Partitions](#partitions)), `Clock`, `IdGenerator`, `KeyGenerator` (random secret, SHA-256) |
 | `errors.ts` | `ApplicationError` with a stable `code`: `unauthenticated`, `not_found`, `idempotency_key_in_flight` (`IdempotencyKeyInFlightError`), `idempotency_key_reused` (`IdempotencyKeyReusedError`); and `RateLimiterUnavailableError`, which is not one: no request is refused, the limit is unknown |
 | `api-key.ts` | The key format: `mgw_` and 32 random bytes in base64url; the 12-character display prefix |
 | `create-account.ts` | `createAccount`: the account, its first key, and the key in clear once |
@@ -97,7 +97,7 @@ through ports.
 | `get-account.ts` | `getAccount`: the account by id, or `not_found` |
 | `opt-outs.ts` | The opt-out use cases: create (idempotent), get, list, delete |
 | `messages.ts` | `submitMessage` (idempotent submission in one transaction, [ADR 0005](adr/0005-idempotency-stored-with-the-response.md)), `getMessage`, `listMessageEvents` and `listMessages` (each reads `limit + 1` rows), bound in `messageUseCases` |
-| `maintenance.ts` | `runMaintenance`: the partitions of the current UTC month and the three after it, with the `blocked` ones apart; `monthsFrom(now, count)`, the pure list of `YYYY-MM` months |
+| `maintenance.ts` | `runMaintenance`, under `runExclusively` (`busy` when another instance holds it): the partitions of the current UTC month and the three after it, with the `blocked` ones apart; the partitions before the `retentionMonths` most recent months dropped, with the `kept` ones apart; the idempotency keys older than 24 hours expired. `monthsFrom(now, count)` and `oldestRetainedMonth(now, retentionMonths)`, pure `YYYY-MM` arithmetic; `maintenanceWarnings(outcome)`, the lines to log at `warn` |
 | `message-batches.ts` | `submitBatch` (each item validated and its key checked as a single submission's; one multi-row write per table in one transaction) and `getBatch`, bound in `messageBatchUseCases` |
 
 ### The HTTP layer
@@ -137,12 +137,17 @@ The conventions every route inherits are in [api-conventions.md](api-conventions
   repeat it), and part
   of dependency-cruiser's `COMPOSITION_ROOTS`, so it may import `src/config.ts` and nothing imports it.
 - `src/maintenance.ts` is the entry point of `npm run maintenance`: it wires
-  `PostgresDatabaseMaintenance` and the system clock into `runMaintenance`, prints one line per table
-  and month, and a `blocked:` line on stderr for each blocked month, exits 0 either way, and closes
+  `PostgresDatabaseMaintenance` (on a pool of two: one connection holds the lock, the other works),
+  the system clock and `MESSAGE_RETENTION_MONTHS` into `runMaintenance`, prints one line per table
+  and month created, dropped or kept and the idempotency keys expired, or `skipped` when a worker
+  holds the lock, writes each `maintenanceWarnings` line on stderr, exits 0 either way, and closes
   the pool. Excluded from coverage, a knip entry point through its script, and one of
   dependency-cruiser's `COMPOSITION_ROOTS`, like `src/create-account.ts`.
-- `src/worker.ts` reads the configuration, opens the pool, checks the database and stays up until
-  `SIGINT` / `SIGTERM`. The outbox drain is wired here when it lands.
+- `src/worker.ts` reads the configuration, opens the pool, checks the database, runs
+  `runMaintenance` at startup and every hour (a tick is skipped while a run is in flight, and only
+  one instance of the fleet runs at a time), logs each `maintenanceWarnings` line at `warn`, and
+  stays up until `SIGINT` / `SIGTERM`, when it waits for a run in flight before closing the pool. The
+  outbox drain is wired here when it lands.
 - Both close the pool on `SIGINT` and `SIGTERM`; the API also quits its Redis client.
 
 ## Transactions
@@ -270,6 +275,7 @@ schema. Every invalid variable is reported at once and stops the process at star
 | `IP_RATE_LIMIT_BURST` | `40` | integer ≥ 1 and at least `IP_RATE_LIMIT_PER_SECOND`; the most such requests at once |
 | `TRUST_PROXY` | `false` | a boolean, as above; `true` reads the client IP from `X-Forwarded-For` (Fastify's `trustProxy`), for a deployment behind a proxy that overwrites it |
 | `MAX_QUEUE_LAG_SECONDS` | `60` | integer ≥ 1; how old, in seconds, the oldest due outbox row may get before `POST` routes under `/v1/` answer 503 `queue_lagging` |
+| `MESSAGE_RETENTION_MONTHS` | `6` | integer ≥ 1; how many UTC months of `messages` and `message_events` are kept, the current one included; maintenance drops the monthly partitions before them |
 
 An empty variable counts as unset.
 
@@ -317,11 +323,20 @@ Ids are server-generated UUIDs stored as `text`.
   is done, and a `WARNING` is raised instead of an error). `PostgresDatabaseMaintenance` calls it
   once per table and month, one autocommitted statement each.
 - `007_partition_messages_by_month.sql` created the months from the oldest one with rows through the
-  current month + 3; `npm run maintenance` keeps the current month + 3 ahead, and has to run at least
-  once every three months (daily is the intent).
-- Retention drops `message_events_YYYY_MM`, then detaches and drops `messages_YYYY_MM` (attached, it
-  cannot be dropped: the foreign keys of `message_events` and `outbox` depend on it, and the
-  `DETACH` refuses while either still references a row of it). Why, and what stays
+  current month + 3; maintenance keeps the current month + 3 ahead. The worker runs it every hour;
+  `npm run maintenance` runs the same thing once.
+- Retention keeps the `MESSAGE_RETENTION_MONTHS` most recent UTC months, the current one included.
+  For each older month, oldest first: a month with `outbox` rows is `referenced` and kept whole;
+  otherwise `message_events_YYYY_MM`, then `messages_YYYY_MM`, are each detached and dropped in their
+  own transaction under a 5 s `lock_timeout`. A `DETACH` that still finds referencing rows is
+  `referenced`, one whose lock is not granted in time is `locked`, and either keeps the rest of the
+  month for the next run. Default partitions are never dropped, and nothing is deleted row by row.
+- Idempotency keys older than 24 hours are deleted in batches of 1000
+  (`DELETE ... WHERE ctid IN (SELECT ctid ... ORDER BY created_at LIMIT n)`, looped until a batch
+  comes back short), through `idempotency_keys_created_at`.
+- A run holds `pg_try_advisory_xact_lock` in a transaction left open on its own connection: one
+  instance runs, the others skip at once. Being transaction-scoped, the lock goes with the transaction,
+  and PgBouncer in transaction mode keeps it on one server connection. Why, and what stays
   unpartitioned: [ADR 0011](adr/0011-monthly-partitions-and-retention-by-dropping-partitions.md).
 
 ## Health

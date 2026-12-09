@@ -281,6 +281,8 @@ client chooses, such as a UUID per logical message ([ADR 0005](adr/0005-idempote
   order, with their keys.
 - A request refused before the transaction (validation, a domain rule) stores nothing, so the key
   can be used again once the request is fixed.
+- A key is kept for at least 24 hours: maintenance deletes the keys stored before that, so a retry
+  more than 24 hours after the first request may run as a new submission.
 
 ## Errors: problem details
 
