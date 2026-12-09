@@ -26,6 +26,7 @@ function snapshotOf(message: Message): MessageSnapshot {
     status: message.status,
     attempts: message.attempts,
     lastProvider: message.lastProvider,
+    providerMessageId: message.providerMessageId,
   };
 }
 

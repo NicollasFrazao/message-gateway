@@ -35,6 +35,9 @@ export const METADATA_LIMITS = {
 /** The longest message id or account id. */
 export const IDENTIFIER_MAX_LENGTH = 128;
 
+/** The longest id a provider may give a message it accepted. */
+export const PROVIDER_MESSAGE_ID_MAX_LENGTH = 256;
+
 /**
  * Where a message is in its delivery.
  *
@@ -143,6 +146,8 @@ export interface MessageSnapshot {
   readonly attempts: number;
   /** The provider of the latest attempt, or `null` before the first one. */
   readonly lastProvider: string | null;
+  /** The id the provider gave the message when it accepted it, or `null` before. */
+  readonly providerMessageId: string | null;
 }
 
 /** Where a message is in its delivery: what changes after it is created. */
@@ -150,23 +155,25 @@ interface DeliveryState {
   status: MessageStatus;
   attempts: number;
   provider: string | null;
+  providerMessageId: string | null;
 }
 
 /**
- * Checks that an id has 1 to {@link IDENTIFIER_MAX_LENGTH} characters and no surrounding whitespace.
+ * Checks that an id has 1 to `maxLength` characters and no surrounding whitespace.
  *
  * @throws {@link InvalidMessageError} When it does not.
  */
 function requireIdentifier(
   field: string,
   value: string,
+  maxLength: number = IDENTIFIER_MAX_LENGTH,
 ): string {
   if (
     value.length === 0
-    || value.length > IDENTIFIER_MAX_LENGTH
+    || value.length > maxLength
     || value.trim() !== value
   ) {
-    throw new InvalidMessageError(`the ${field} has 1 to ${IDENTIFIER_MAX_LENGTH} characters and no surrounding whitespace`);
+    throw new InvalidMessageError(`the ${field} has 1 to ${maxLength} characters and no surrounding whitespace`);
   }
 
   return value;
@@ -231,6 +238,8 @@ export class Message {
 
   #provider: string | null = null;
 
+  #providerMessageId: string | null = null;
+
   readonly #events: MessageEvent[] = [];
 
   // A restored message starts from its stored state and records nothing
@@ -261,6 +270,7 @@ export class Message {
     this.#status = restored.status;
     this.#attempts = restored.attempts;
     this.#provider = restored.provider;
+    this.#providerMessageId = restored.providerMessageId;
   }
 
   /**
@@ -305,7 +315,7 @@ export class Message {
   }
 
   /**
-   * Rebuilds a stored message with its status, attempts and last provider, so its transitions keep
+   * Rebuilds a stored message with its status, attempts, last provider and provider message id, so its transitions keep
    * guarding the state machine.
    *
    * @remarks
@@ -342,6 +352,7 @@ export class Message {
         status: snapshot.status,
         attempts: snapshot.attempts,
         provider: snapshot.lastProvider,
+        providerMessageId: snapshot.providerMessageId,
       },
     );
   }
@@ -359,6 +370,11 @@ export class Message {
   /** The provider of the latest attempt, or `null` before the first one. */
   get lastProvider(): string | null {
     return this.#provider;
+  }
+
+  /** The id the provider gave the message when it accepted it, or `null` until it is sent. */
+  get providerMessageId(): string | null {
+    return this.#providerMessageId;
   }
 
   /**
@@ -425,11 +441,27 @@ export class Message {
   }
 
   /**
-   * Records that the provider of the current attempt accepted the message.
+   * Records that the provider of the current attempt accepted the message, under the provider's own id.
    *
+   * @param at - When the provider accepted the message.
+   * @param providerMessageId - The provider's id of the message, which its status callbacks name it by.
+   *
+   * @throws {@link InvalidMessageError} When the id is not 1 to {@link PROVIDER_MESSAGE_ID_MAX_LENGTH} characters without surrounding whitespace; the message stays `sending`.
    * @throws {@link IllegalTransitionError} Unless the message is `sending`.
    */
-  markSent(at: Date): void {
+  markSent(
+    at: Date,
+    providerMessageId: string,
+  ): void {
+    const id = requireIdentifier(
+      'provider message id',
+      providerMessageId,
+      PROVIDER_MESSAGE_ID_MAX_LENGTH,
+    );
+
+    this.#ensureAllowed('sent');
+    this.#providerMessageId = id;
+
     this.#transition(
       'sent',
       at,

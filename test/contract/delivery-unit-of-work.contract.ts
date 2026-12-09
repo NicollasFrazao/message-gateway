@@ -38,7 +38,7 @@ export const deliveryUnitOfWorkContract: readonly ContractCase<DeliveryUnitOfWor
     },
   },
   {
-    name: 'loads a stored message with its parts, status, attempts and last provider, and no events',
+    name: 'loads a stored message with its parts, status, attempts and last provider, no provider message id, and no events',
     check: async ({
       unitOfWork,
       accountId,
@@ -70,6 +70,7 @@ export const deliveryUnitOfWorkContract: readonly ContractCase<DeliveryUnitOfWor
         status: 'sending',
         attempts: 1,
         lastProvider: 'sms_primary',
+        providerMessageId: null,
         events: [],
       });
     },
@@ -131,6 +132,43 @@ export const deliveryUnitOfWorkContract: readonly ContractCase<DeliveryUnitOfWor
           reason: 'timeout',
         },
       ]);
+    },
+  },
+  {
+    name: 'saves the provider message id of a sent message, and loads it back',
+    check: async ({
+      unitOfWork,
+      accountId,
+      add,
+    }) => {
+      const message = newMessage(accountId);
+
+      await add(message);
+
+      await unitOfWork.run(async (scope) => {
+        const loaded = await scope.load(keyOf(message));
+
+        if (loaded !== null) {
+          loaded.startAttempt(
+            LATER,
+            'sms_primary',
+          );
+
+          loaded.markSent(
+            LATEST,
+            'sms_primary_1',
+          );
+
+          await scope.save(loaded);
+        }
+      });
+
+      const reloaded = await unitOfWork.run(async (scope) => scope.load(keyOf(message)));
+
+      expect(reloaded).toMatchObject({
+        status: 'sent',
+        providerMessageId: 'sms_primary_1',
+      });
     },
   },
   {

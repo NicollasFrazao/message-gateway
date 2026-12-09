@@ -70,7 +70,11 @@ describe('SimulatedProvider', () => {
     const timer = new RecordingTimer();
     const provider = new SimulatedProvider(options({ timer }));
 
-    await expect(provider.send(request('key-1'))).resolves.toEqual({ kind: 'accepted' });
+    await expect(provider.send(request('key-1'))).resolves.toEqual({
+      kind: 'accepted',
+      providerMessageId: 'email_primary_1',
+    });
+
     expect(timer.waits).toEqual([50]);
     expect(provider.name).toBe('email_primary');
     expect(provider.channel).toBe('email');
@@ -92,7 +96,7 @@ describe('SimulatedProvider', () => {
 
     timer.fire();
 
-    await expect(sending).resolves.toEqual({ kind: 'accepted' });
+    await expect(sending).resolves.toMatchObject({ kind: 'accepted' });
   });
 
   it('draws latencies with the mean and the deviation of a normal distribution', async () => {
@@ -246,8 +250,8 @@ describe('SimulatedProvider', () => {
       rateLimitPerSecond: 2,
     }));
 
-    await expect(provider.send(request('key-1'))).resolves.toEqual({ kind: 'accepted' });
-    await expect(provider.send(request('key-2'))).resolves.toEqual({ kind: 'accepted' });
+    await expect(provider.send(request('key-1'))).resolves.toMatchObject({ kind: 'accepted' });
+    await expect(provider.send(request('key-2'))).resolves.toMatchObject({ kind: 'accepted' });
 
     await expect(provider.send(request('key-3'))).resolves.toEqual({
       kind: 'rate_limited',
@@ -263,7 +267,7 @@ describe('SimulatedProvider', () => {
     await expect(provider.send(request('key-3'))).resolves.toMatchObject({ kind: 'rate_limited' });
 
     clock.advance(1);
-    await expect(provider.send(request('key-3'))).resolves.toEqual({ kind: 'accepted' });
+    await expect(provider.send(request('key-3'))).resolves.toMatchObject({ kind: 'accepted' });
   });
 
   it('refills its bucket no higher than its rate', async () => {
@@ -316,8 +320,8 @@ describe('SimulatedProvider', () => {
   it('answers a repeated key with the first result even when the rate limit is reached', async () => {
     const provider = new SimulatedProvider(options({ rateLimitPerSecond: 1 }));
 
-    await expect(provider.send(request('key-1'))).resolves.toEqual({ kind: 'accepted' });
-    await expect(provider.send(request('key-1'))).resolves.toEqual({ kind: 'accepted' });
+    await expect(provider.send(request('key-1'))).resolves.toMatchObject({ kind: 'accepted' });
+    await expect(provider.send(request('key-1'))).resolves.toMatchObject({ kind: 'accepted' });
   });
 
   it('sends once when two calls with the same key overlap', async () => {
@@ -336,8 +340,14 @@ describe('SimulatedProvider', () => {
       first,
       second,
     ])).resolves.toEqual([
-      { kind: 'accepted' },
-      { kind: 'accepted' },
+      {
+        kind: 'accepted',
+        providerMessageId: 'email_primary_1',
+      },
+      {
+        kind: 'accepted',
+        providerMessageId: 'email_primary_1',
+      },
     ]);
   });
 
@@ -367,7 +377,111 @@ describe('SimulatedProvider', () => {
 
     clock.advance(1000);
 
-    await expect(provider.send(request('key-2'))).resolves.toEqual({ kind: 'accepted' });
+    await expect(provider.send(request('key-2'))).resolves.toMatchObject({ kind: 'accepted' });
+  });
+
+  it('numbers the ids of its accepted sends from 1, after its own name', async () => {
+    const responses = await sendMany(
+      new SimulatedProvider(options()),
+      3,
+    );
+
+    expect(responses).toEqual([
+      {
+        kind: 'accepted',
+        providerMessageId: 'email_primary_1',
+      },
+      {
+        kind: 'accepted',
+        providerMessageId: 'email_primary_2',
+      },
+      {
+        kind: 'accepted',
+        providerMessageId: 'email_primary_3',
+      },
+    ]);
+  });
+
+  it('answers a repeated key with the id of its first acceptance, without counting it again', async () => {
+    const provider = new SimulatedProvider(options());
+
+    await provider.send(request('key-1'));
+
+    await expect(provider.send(request('key-1'))).resolves.toEqual({
+      kind: 'accepted',
+      providerMessageId: 'email_primary_1',
+    });
+
+    await expect(provider.send(request('key-2'))).resolves.toEqual({
+      kind: 'accepted',
+      providerMessageId: 'email_primary_2',
+    });
+  });
+
+  it('does not count a transient error or a rate-limited send', async () => {
+    const clock = new FakeClock();
+
+    // Seed 42 under these rates draws accepted, then a transient error, then accepted (pinned below).
+    const provider = new SimulatedProvider(options({
+      clock,
+      retryableRate: 0.3,
+      permanentRate: 0.3,
+      rateLimitPerSecond: 1,
+    }));
+
+    await expect(provider.send(request('key-1'))).resolves.toEqual({
+      kind: 'accepted',
+      providerMessageId: 'email_primary_1',
+    });
+
+    await expect(provider.send(request('key-2'))).resolves.toMatchObject({ kind: 'rate_limited' });
+
+    clock.advance(1000);
+    await expect(provider.send(request('key-2'))).resolves.toMatchObject({ kind: 'transient_error' });
+
+    clock.advance(1000);
+
+    await expect(provider.send(request('key-3'))).resolves.toEqual({
+      kind: 'accepted',
+      providerMessageId: 'email_primary_2',
+    });
+  });
+
+  it('answers the same seeded sequence of results as before the ids were added', async () => {
+    const responses = await sendMany(
+      new SimulatedProvider(options({
+        retryableRate: 0.3,
+        permanentRate: 0.3,
+      })),
+      12,
+    );
+
+    expect(responses.map((response) => response.kind)).toEqual([
+      'accepted',
+      'transient_error',
+      'accepted',
+      'accepted',
+      'permanent_error',
+      'transient_error',
+      'permanent_error',
+      'accepted',
+      'accepted',
+      'transient_error',
+      'permanent_error',
+      'accepted',
+    ]);
+
+    expect(responses.filter((response) => response.kind === 'accepted')).toEqual([
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+    ].map((count) => ({
+      kind: 'accepted',
+      providerMessageId: `email_primary_${count}`,
+    })));
   });
 
   it('refuses for good a message of a channel it does not deliver, without waiting', async () => {

@@ -1,11 +1,16 @@
 import type { Provider, ProviderRequest, ProviderResponse } from '../../src/application/ports.js';
 import type { Channel } from '../../src/domain/channel.js';
 
-const ACCEPTED: ProviderResponse = { kind: 'accepted' };
+/** A scripted answer: any response, with an `accepted` one's id left to the provider. */
+export type ScriptedAnswer =
+  | Exclude<ProviderResponse, { kind: 'accepted' }>
+  | { readonly kind: 'accepted' };
 
 /**
  * A provider that answers from a script, one answer per real send, and `accepted` once the script is
  * spent; idempotent by key as the port requires.
+ *
+ * An `accepted` answer, scripted or not, carries the provider message id `${name}-${idempotencyKey}`.
  *
  * @remarks
  * `calls` logs every call, `sends` only those that were really attempted: a key already accepted or
@@ -25,14 +30,14 @@ export class ScriptedProvider implements Provider {
   /** Runs before each real send answers, such as to hold it until a test lets it go. */
   beforeAnswer: () => Promise<void> = () => Promise.resolve();
 
-  readonly #script: ProviderResponse[];
+  readonly #script: ScriptedAnswer[];
 
   readonly #kept = new Map<string, ProviderResponse>();
 
   constructor(
     name: string,
     channel: Channel,
-    script: readonly ProviderResponse[] = [],
+    script: readonly ScriptedAnswer[] = [],
   ) {
     this.name = name;
     this.channel = channel;
@@ -49,7 +54,14 @@ export class ScriptedProvider implements Provider {
       return kept;
     }
 
-    const response = this.#script.shift() ?? ACCEPTED;
+    const scripted = this.#script.shift() ?? { kind: 'accepted' };
+
+    const response: ProviderResponse = scripted.kind === 'accepted'
+      ? {
+          kind: 'accepted',
+          providerMessageId: `${this.name}-${request.idempotencyKey}`,
+        }
+      : scripted;
 
     if (response.kind !== 'rate_limited') {
       this.sends.push(request.idempotencyKey);

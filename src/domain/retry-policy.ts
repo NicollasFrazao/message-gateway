@@ -16,7 +16,11 @@ export interface RetryPolicy {
  * timeout are worth trying again, a permanent error is not.
  */
 export type ProviderResult =
-  | { readonly kind: 'accepted' }
+  | {
+    readonly kind: 'accepted';
+    /** The provider's own id of the message, which its status callbacks name it by. */
+    readonly providerMessageId: string;
+  }
   | {
     readonly kind: 'transient_error';
     readonly reason: string;
@@ -32,7 +36,11 @@ type ResultClass = 'accepted' | 'retryable' | 'permanent';
 
 /** What to do with a message after an attempt. */
 export type RetryDecision =
-  | { readonly action: 'complete' }
+  | {
+    readonly action: 'complete';
+    /** The id the provider gave the message when it accepted it. */
+    readonly providerMessageId: string;
+  }
   | {
     readonly action: 'retry';
     readonly at: Date;
@@ -109,11 +117,14 @@ export function isExpired(
  * the deadline; a retry that would land after it fails the message as expired now rather than later.
  */
 export function decideAfterAttempt(outcome: AttemptOutcome): RetryDecision {
-  const resultClass = classifyResult(outcome.result);
-
-  if (resultClass === 'accepted') {
-    return { action: 'complete' };
+  if (outcome.result.kind === 'accepted') {
+    return {
+      action: 'complete',
+      providerMessageId: outcome.result.providerMessageId,
+    };
   }
+
+  const resultClass = classifyResult(outcome.result);
 
   if (resultClass === 'permanent') {
     return {

@@ -29,7 +29,10 @@ const transient: ProviderResult = {
 describe('classifyResult', () => {
   it.each([
     [
-      { kind: 'accepted' },
+      {
+        kind: 'accepted',
+        providerMessageId: 'sms-a_1',
+      },
       'accepted',
     ],
     [
@@ -165,11 +168,17 @@ describe('decideAfterAttempt', () => {
     random: () => 0.5,
   };
 
-  it('completes an accepted attempt', () => {
+  it('completes an accepted attempt with the provider message id', () => {
     expect(decideAfterAttempt({
       ...base,
-      result: { kind: 'accepted' },
-    })).toEqual({ action: 'complete' });
+      result: {
+        kind: 'accepted',
+        providerMessageId: 'sms-a_1',
+      },
+    })).toEqual({
+      action: 'complete',
+      providerMessageId: 'sms-a_1',
+    });
   });
 
   it('fails a permanent error without retrying', () => {

@@ -264,6 +264,7 @@ describe('007_partition_messages_by_month.sql', () => {
           '008_opt_outs_primary_key.sql',
           '009_hot_query_indexes.sql',
           '010_outbox_claims.sql',
+          '011_message_provider_message_id.sql',
         ]);
 
         const after = await Promise.all(tables.map(([
@@ -420,6 +421,7 @@ describe('007_partition_messages_by_month.sql', () => {
       'messages_id_check',
       'messages_metadata_check',
       'messages_pkey',
+      'messages_provider_message_id_length',
       'messages_recipient_check',
       'messages_status_check',
       'outbox_attempts_check',
