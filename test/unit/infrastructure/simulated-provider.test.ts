@@ -59,6 +59,7 @@ function options(overrides: Partial<SimulatedProviderOptions> = {}): SimulatedPr
     permanentRate: 0,
     rateLimitPerSecond: 1_000_000,
     seed: 42,
+    instance: 'test',
     clock: new FakeClock(),
     timer: new RecordingTimer(),
     ...overrides,
@@ -101,7 +102,7 @@ describe('SimulatedProvider', () => {
 
     await expect(provider.send(request('key-1'))).resolves.toEqual({
       kind: 'accepted',
-      providerMessageId: 'email_primary_1',
+      providerMessageId: 'email_primary_test_1',
     });
 
     expect(timer.waits).toEqual([50]);
@@ -371,11 +372,11 @@ describe('SimulatedProvider', () => {
     ])).resolves.toEqual([
       {
         kind: 'accepted',
-        providerMessageId: 'email_primary_1',
+        providerMessageId: 'email_primary_test_1',
       },
       {
         kind: 'accepted',
-        providerMessageId: 'email_primary_1',
+        providerMessageId: 'email_primary_test_1',
       },
     ]);
   });
@@ -418,17 +419,39 @@ describe('SimulatedProvider', () => {
     expect(responses).toEqual([
       {
         kind: 'accepted',
-        providerMessageId: 'email_primary_1',
+        providerMessageId: 'email_primary_test_1',
       },
       {
         kind: 'accepted',
-        providerMessageId: 'email_primary_2',
+        providerMessageId: 'email_primary_test_2',
       },
       {
         kind: 'accepted',
-        providerMessageId: 'email_primary_3',
+        providerMessageId: 'email_primary_test_3',
       },
     ]);
+  });
+
+  it('gives two instances of the same provider different ids when no instance is set', async () => {
+    const instanceOptions = options();
+
+    delete (instanceOptions as { instance?: string }).instance;
+
+    const [first] = await sendMany(
+      new SimulatedProvider(instanceOptions),
+      1,
+    );
+
+    const [second] = await sendMany(
+      new SimulatedProvider(instanceOptions),
+      1,
+    );
+
+    const generated = /^email_primary_[0-9a-f]{8}_1$/u;
+
+    expect(first?.kind === 'accepted' && generated.test(first.providerMessageId)).toBe(true);
+    expect(second?.kind === 'accepted' && generated.test(second.providerMessageId)).toBe(true);
+    expect(first).not.toEqual(second);
   });
 
   it('answers a repeated key with the id of its first acceptance, without counting it again', async () => {
@@ -438,12 +461,12 @@ describe('SimulatedProvider', () => {
 
     await expect(provider.send(request('key-1'))).resolves.toEqual({
       kind: 'accepted',
-      providerMessageId: 'email_primary_1',
+      providerMessageId: 'email_primary_test_1',
     });
 
     await expect(provider.send(request('key-2'))).resolves.toEqual({
       kind: 'accepted',
-      providerMessageId: 'email_primary_2',
+      providerMessageId: 'email_primary_test_2',
     });
   });
 
@@ -460,7 +483,7 @@ describe('SimulatedProvider', () => {
 
     await expect(provider.send(request('key-1'))).resolves.toEqual({
       kind: 'accepted',
-      providerMessageId: 'email_primary_1',
+      providerMessageId: 'email_primary_test_1',
     });
 
     await expect(provider.send(request('key-2'))).resolves.toMatchObject({ kind: 'rate_limited' });
@@ -472,7 +495,7 @@ describe('SimulatedProvider', () => {
 
     await expect(provider.send(request('key-3'))).resolves.toEqual({
       kind: 'accepted',
-      providerMessageId: 'email_primary_2',
+      providerMessageId: 'email_primary_test_2',
     });
   });
 
@@ -509,7 +532,7 @@ describe('SimulatedProvider', () => {
       6,
     ].map((count) => ({
       kind: 'accepted',
-      providerMessageId: `email_primary_${count}`,
+      providerMessageId: `email_primary_test_${count}`,
     })));
   });
 
@@ -556,7 +579,7 @@ describe('SimulatedProvider callbacks', () => {
 
     await expect(sending).resolves.toEqual({
       kind: 'accepted',
-      providerMessageId: 'email_primary_1',
+      providerMessageId: 'email_primary_test_1',
     });
 
     expect(timer.pending).toEqual([1000]);
@@ -569,7 +592,7 @@ describe('SimulatedProvider callbacks', () => {
       {
         provider: 'email_primary',
         secret: SECRET,
-        providerMessageId: 'email_primary_1',
+        providerMessageId: 'email_primary_test_1',
         status: 'delivered',
       },
     ]);
@@ -721,7 +744,7 @@ describe('SimulatedProvider callbacks', () => {
     await nextTurn();
 
     expect(responses.map((response) => response.kind)).not.toContain('accepted');
-    expect(sender.callbacks.map((callback) => callback.providerMessageId)).toEqual(['email_primary_1']);
+    expect(sender.callbacks.map((callback) => callback.providerMessageId)).toEqual(['email_primary_test_1']);
   });
 
   it('calls back once for a repeated key', async () => {

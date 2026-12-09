@@ -74,12 +74,17 @@ How a send is simulated, so tests can rely on it:
   the sum of both rates, and `accepted` otherwise. The simulation draws no `timeout`; it stays in the
   result type for real adapters.
 - **The provider message id.** An `accepted` answer carries `providerMessageId`, the id a provider's
-  status callbacks name the message by (added 2026-12-09). The simulation makes it `<name>_<n>`,
-  where `n` counts the provider's accepted sends from 1 (`email_primary_1`, `email_primary_2`, ...).
-  It takes no draw, so the seeded sequence of latencies and results is the one it was before the id
-  existed; a `transient_error`, a `permanent_error` or a `rate_limited` answer does not advance the
-  count; and a kept answer repeats its id. The count lives in memory, so ids restart at 1 with the
-  process: unique within one run of one provider, which is all a simulation needs. Delivery stores
+  status callbacks name the message by (added 2026-12-09). The simulation makes it
+  `<name>_<instance>_<n>`, where `n` counts the provider's accepted sends from 1 and `instance` is
+  eight hex digits drawn from `node:crypto` when the provider is built (`email_primary_3f9a01c2_1`,
+  `email_primary_3f9a01c2_2`, ...); tests may set it. It takes no seeded draw, so the seeded sequence
+  of latencies and results is the one it was before the id existed; a `transient_error`, a
+  `permanent_error` or a `rate_limited` answer does not advance the count; and a kept answer repeats
+  its id. The count lives in memory and restarts at 1 with the process, so the instance part is what
+  keeps the ids apart across processes: the callbacks find their message by provider and id, and
+  two workers running the same provider, or a worker after a restart, would otherwise hand out the
+  same `<name>_1` and have one message's callback applied to another (corrected 2026-12-09, when the
+  callbacks went live; a per-run count alone was enough while nothing routed by the id). Delivery stores
   the id on the message with `markSent` (`messages.provider_message_id`, since 011).
 - **Rate limit before anything else.** A refused send draws nothing and waits nothing, so it does not
   shift the sequence of the sends that go through.
