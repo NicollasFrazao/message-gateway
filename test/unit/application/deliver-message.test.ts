@@ -127,7 +127,7 @@ function setup(scenario: Scenario = {}) {
 }
 
 describe('deliverMessage', () => {
-  it('starts an attempt, sends it with the key messageId:attempt, and marks the message sent', async () => {
+  it('starts an attempt, sends it with the key messageId:attempt, and marks the message sent with the provider message id', async () => {
     const {
       deliver,
       primary,
@@ -155,6 +155,7 @@ describe('deliverMessage', () => {
       status: 'sent',
       attempts: 1,
       lastProvider: 'sms_primary',
+      providerMessageId: `sms_primary-${message.id}:1`,
     });
 
     expect(types()).toEqual([
@@ -189,6 +190,7 @@ describe('deliverMessage', () => {
 
     expect(primary.calls.map((call) => call.idempotencyKey)).toEqual([`${message.id}:1`]);
     expect(backup.calls.map((call) => call.idempotencyKey)).toEqual([`${message.id}:2`]);
+    expect(stored().snapshot.providerMessageId).toBe(`sms_backup-${message.id}:2`);
 
     expect(types()).toEqual([
       'accepted',

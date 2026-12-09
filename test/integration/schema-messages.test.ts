@@ -47,6 +47,7 @@ interface MessageColumns {
   metadata?: string;
   status?: string;
   attempts?: number;
+  providerMessageId?: string | null;
   createdAt?: Date;
 }
 
@@ -55,8 +56,8 @@ async function insertMessage(columns: MessageColumns = {}): Promise<string> {
   const id = columns.id ?? `msg-${randomUUID()}`;
 
   await pool.query(
-    `INSERT INTO messages (id, account_id, batch_id, channel, recipient, content, metadata, status, attempts, created_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+    `INSERT INTO messages (id, account_id, batch_id, channel, recipient, content, metadata, status, attempts, created_at, provider_message_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
     [
       id,
       columns.accountId ?? await insertAccount(),
@@ -68,6 +69,7 @@ async function insertMessage(columns: MessageColumns = {}): Promise<string> {
       columns.status ?? 'queued',
       columns.attempts ?? 0,
       columns.createdAt ?? CREATED_AT,
+      columns.providerMessageId ?? null,
     ],
   );
 
@@ -247,12 +249,44 @@ describe('messages constraints', () => {
       { attempts: -1 },
       'messages_attempts_check',
     ],
+    [
+      'an empty provider message id',
+      { providerMessageId: '' },
+      'messages_provider_message_id_length',
+    ],
+    [
+      'a provider message id of 257 characters',
+      { providerMessageId: 'p'.repeat(257) },
+      'messages_provider_message_id_length',
+    ],
   ])('refuses %s', async (
     _case,
     columns: MessageColumns,
     constraint,
   ) => {
     await expect(insertMessage(columns)).rejects.toMatchObject({ constraint });
+  });
+
+  it('has a nullable provider_message_id that takes 1 to 256 characters', async () => {
+    const { rows: [column] } = await pool.query<{
+      data_type: string;
+      is_nullable: string;
+    }>(
+      "SELECT data_type, is_nullable FROM information_schema.columns WHERE table_name = 'messages' AND column_name = 'provider_message_id'",
+    );
+
+    expect(column).toEqual({
+      data_type: 'text',
+      is_nullable: 'YES',
+    });
+
+    await expect(insertMessage({ providerMessageId: null })).resolves.toEqual(expect.any(String));
+    await expect(insertMessage({ providerMessageId: 'p' })).resolves.toEqual(expect.any(String));
+
+    await expect(insertMessage({
+      status: 'sent',
+      providerMessageId: 'p'.repeat(256),
+    })).resolves.toEqual(expect.any(String));
   });
 
   it.each([

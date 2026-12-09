@@ -62,7 +62,7 @@ Playbooks tailored to this repository, for agents that support them:
 - `src/domain/` — the message model (created, or restored from the store), accounts and the delivery rules
 - `src/application/` — the ports (repositories, the outbox, the submission unit of work, the rate limiter, metrics, queue stats, the message queue and its timer, the delivery unit of work, the breaker store, database maintenance, the provider) and the use cases (accounts, authentication, opt-outs, message submission, delivery, maintenance), and the per-provider bulkheads of a worker
 - `pgbouncer/` — the PgBouncer configuration of the docker compose: transaction mode, the pool sizes of the connection budget
-- `migrations/` — `NNN_description.sql`, applied in name order and recorded in `schema_migrations`; `messages` and `message_events` are partitioned by month since `007`; `outbox` carries the drain's lease and claim token since `010`
+- `migrations/` — `NNN_description.sql`, applied in name order and recorded in `schema_migrations`; `messages` and `message_events` are partitioned by month since `007`; `outbox` carries the drain's lease and claim token since `010`; `messages` carries the provider message id of the accepted send since `011`
 - `test/unit/`, `test/integration/` — Vitest; integration runs against a real PostgreSQL and Redis; `test/contract/` holds the suites both run against each repository
 - `eslint-rules/` — local readability rules, with RuleTester tests
 - `scripts/` — `check-context-surfaces.mjs` (export and check of the agent surfaces and template gaps), `openapi-dump.ts` (the document `lint:openapi` lints)

@@ -368,7 +368,10 @@ function applyResult(
 
   switch (decision.action) {
     case 'complete': {
-      message.markSent(now);
+      message.markSent(
+        now,
+        decision.providerMessageId,
+      );
 
       return ACK;
     }

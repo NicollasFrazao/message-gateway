@@ -62,6 +62,10 @@ export interface SimulatedProviderOptions {
  * fixed seed, a fake clock and a fake timer gets the same answers every run. The rate limit is a token
  * bucket of `rateLimitPerSecond` tokens, full at first, refilled continuously on the clock; a refused
  * send draws nothing. Results kept for idempotency stay in memory for the life of the process.
+ *
+ * An accepted send gets the provider message id `<name>_<n>`, where `n` counts the provider's accepted
+ * sends from 1. The id takes no draw, so it leaves the seeded sequence of answers as it was, and a kept
+ * answer repeats its id.
  */
 export class SimulatedProvider implements Provider {
   /** {@inheritDoc Provider.name} */
@@ -77,6 +81,8 @@ export class SimulatedProvider implements Provider {
   // A send in flight is kept as its promise, so an overlapping call with
   // the same key waits for it instead of sending a second time.
   readonly #results = new Map<string, Promise<ProviderResponse>>();
+
+  #accepted = 0;
 
   #tokens: number;
 
@@ -177,7 +183,12 @@ export class SimulatedProvider implements Provider {
       };
     }
 
-    return { kind: 'accepted' };
+    this.#accepted += 1;
+
+    return {
+      kind: 'accepted',
+      providerMessageId: `${this.name}_${this.#accepted}`,
+    };
   }
 
   #drawLatency(): number {

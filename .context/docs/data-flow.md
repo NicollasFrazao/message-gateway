@@ -199,7 +199,7 @@ deliverMessage(claim)
       rate_limited               -> nothing saved; retry_later at its retryAt, still sending
                                     (or fail(expired) when retryAt is past the deadline)
       decideAfterAttempt(RETRY_* policy, result, attempt, now, deadline)
-        accepted                 -> markSent; save; COMMIT; ack
+        accepted                 -> markSent(providerMessageId); save; COMMIT; ack
         transient_error, timeout -> enqueue(reason = the result's kind); save; COMMIT;
                                     retry_later at now + full-jitter backoff
         permanent_error          -> fail(permanent_error); save; COMMIT; ack

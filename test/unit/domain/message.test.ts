@@ -9,6 +9,7 @@ import {
   IDENTIFIER_MAX_LENGTH,
   METADATA_LIMITS,
   Message,
+  PROVIDER_MESSAGE_ID_MAX_LENGTH,
   type MessageDraft,
   type MessageStatus,
 } from '../../../src/domain/message.js';
@@ -48,7 +49,11 @@ function messageIn(status: MessageStatus): Message {
     },
     sent: (subject) => {
       steps.sending(subject);
-      subject.markSent(later(3));
+
+      subject.markSent(
+        later(3),
+        'sms-a_1',
+      );
     },
     delivered: (subject) => {
       steps.sent(subject);
@@ -240,7 +245,11 @@ describe('the delivery state machine', () => {
       'sms-a',
     );
 
-    message.markSent(later(3));
+    message.markSent(
+      later(3),
+      'sms-a_1',
+    );
+
     message.markDelivered(later(4));
 
     expect(message.status).toBe('delivered');
@@ -373,7 +382,10 @@ describe('the delivery state machine', () => {
       );
     },
     sent: (message) => {
-      message.markSent(later(9));
+      message.markSent(
+        later(9),
+        'sms-z_1',
+      );
     },
     delivered: (message) => {
       message.markDelivered(later(9));
@@ -462,6 +474,79 @@ describe('the delivery state machine', () => {
   });
 });
 
+describe('Message.markSent', () => {
+  it('stores the provider message id, which is null until then', () => {
+    const message = messageIn('sending');
+
+    expect(message.providerMessageId).toBeNull();
+
+    message.markSent(
+      later(3),
+      'sms-a_42',
+    );
+
+    expect(message.status).toBe('sent');
+    expect(message.providerMessageId).toBe('sms-a_42');
+  });
+
+  it('takes an id of the longest length', () => {
+    const message = messageIn('sending');
+    const longest = 'x'.repeat(PROVIDER_MESSAGE_ID_MAX_LENGTH);
+
+    message.markSent(
+      later(3),
+      longest,
+    );
+
+    expect(message.providerMessageId).toBe(longest);
+  });
+
+  it.each([
+    [
+      'empty',
+      '',
+    ],
+    [
+      'too long',
+      'x'.repeat(PROVIDER_MESSAGE_ID_MAX_LENGTH + 1),
+    ],
+    [
+      'whitespace-padded',
+      ' sms-a_1 ',
+    ],
+  ])('refuses an id that is %s, and leaves the message sending', (
+    _case,
+    providerMessageId,
+  ) => {
+    const message = messageIn('sending');
+    const before = message.events;
+
+    expect(() => {
+      message.markSent(
+        later(3),
+        providerMessageId,
+      );
+    }).toThrow(InvalidMessageError);
+
+    expect(message.status).toBe('sending');
+    expect(message.providerMessageId).toBeNull();
+    expect(message.events).toEqual(before);
+  });
+
+  it('keeps no id when the move is illegal', () => {
+    const message = messageIn('queued');
+
+    expect(() => {
+      message.markSent(
+        later(3),
+        'sms-a_1',
+      );
+    }).toThrow(IllegalTransitionError);
+
+    expect(message.providerMessageId).toBeNull();
+  });
+});
+
 describe('Message.restore', () => {
   /** The stored form of an SMS that is `sending` its second attempt through `sms_backup`. */
   const snapshot = {
@@ -479,6 +564,7 @@ describe('Message.restore', () => {
     status: 'sending',
     attempts: 2,
     lastProvider: 'sms_backup',
+    providerMessageId: null,
   } as const;
 
   it('rebuilds the message with its status, attempts and last provider, and no events', () => {
@@ -510,7 +596,10 @@ describe('Message.restore', () => {
       );
     }).toThrow(IllegalTransitionError);
 
-    message.markSent(later(3));
+    message.markSent(
+      later(3),
+      'sms_backup_7',
+    );
 
     expect(message.events).toEqual([
       {
@@ -528,6 +617,14 @@ describe('Message.restore', () => {
         status: 'failed',
       }).enqueue(later(4));
     }).toThrow(IllegalTransitionError);
+  });
+
+  it('keeps the provider message id of a sent message', () => {
+    expect(Message.restore({
+      ...snapshot,
+      status: 'sent',
+      providerMessageId: 'sms_backup_7',
+    }).providerMessageId).toBe('sms_backup_7');
   });
 
   it.each([

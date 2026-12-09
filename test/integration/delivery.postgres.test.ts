@@ -209,7 +209,7 @@ function messageIdsOf(keys: readonly string[]): string[] {
 }
 
 describe('delivery through the PostgreSQL outbox', () => {
-  it('retries a provider that failed once, then the message is sent, with every event recorded', async () => {
+  it('retries a provider that failed once, then the message is sent with the provider message id, with every event recorded', async () => {
     await withCase(async ({
       pool,
       clock,
@@ -241,6 +241,13 @@ describe('delivery through the PostgreSQL outbox', () => {
       );
 
       expect(await statusOf(id)).toBe('sent');
+
+      const { rows: [row] } = await pool.query<{ provider_message_id: string | null }>(
+        'SELECT provider_message_id FROM messages WHERE id = $1',
+        [id],
+      );
+
+      expect(row?.provider_message_id).toBe(`sms_backup-${id}:2`);
 
       expect(await eventTypes(id)).toEqual([
         'accepted',

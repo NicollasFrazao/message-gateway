@@ -71,6 +71,14 @@ How a send is simulated, so tests can rely on it:
 - **The result** is `permanent_error` for a draw below the permanent rate, `transient_error` below
   the sum of both rates, and `accepted` otherwise. The simulation draws no `timeout`; it stays in the
   result type for real adapters.
+- **The provider message id.** An `accepted` answer carries `providerMessageId`, the id a provider's
+  status callbacks name the message by (added 2026-12-09). The simulation makes it `<name>_<n>`,
+  where `n` counts the provider's accepted sends from 1 (`email_primary_1`, `email_primary_2`, ...).
+  It takes no draw, so the seeded sequence of latencies and results is the one it was before the id
+  existed; a `transient_error`, a `permanent_error` or a `rate_limited` answer does not advance the
+  count; and a kept answer repeats its id. The count lives in memory, so ids restart at 1 with the
+  process: unique within one run of one provider, which is all a simulation needs. Delivery stores
+  the id on the message with `markSent` (`messages.provider_message_id`, since 011).
 - **Rate limit before anything else.** A refused send draws nothing and waits nothing, so it does not
   shift the sequence of the sends that go through.
 - **Idempotent by key.** The answer to an idempotency key is kept and returned again, without

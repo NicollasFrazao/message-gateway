@@ -43,7 +43,7 @@ budget) is mapped to the test that proves it in
   `InMemoryDeliveryUnitOfWork` (`in-memory-delivery.ts`), messages kept as `MessageSnapshot`s with
   their events, a run's saves staged and applied on success, runs taking turns as the row lock makes
   them; `ScriptedProvider` (`scripted-provider.ts`), a provider that answers from a script, then
-  `accepted`, idempotent by key, logging every call (`calls`) and every real send (`sends`), with a
+  `accepted`, each `accepted` with the provider message id `${name}-${idempotencyKey}`, idempotent by key, logging every call (`calls`) and every real send (`sends`), with a
   `beforeAnswer` hook a test holds a call on; `FakeClock`,
   `ManualTimer` (waits end only on `fire()` or their signal; `waitingFor(ms)` resolves once a wait of
   that length is pending), `deferred()` and `nextTurn()` (`fakes.ts`); and `testApp({ unitOfWork?, accountRateLimit?, ipPolicy?, limiter?, metrics?, failClosed?, logger?, trustProxy?, queueStats?, maxQueueLagSeconds? })` (`http.ts`), the app over fakes,

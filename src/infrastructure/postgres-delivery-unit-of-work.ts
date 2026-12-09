@@ -11,14 +11,14 @@ import { runInTransaction } from './transaction.js';
  */
 const LOAD_SQL = `
   SELECT id, account_id, channel, recipient, content, metadata, status, attempts, last_provider,
-         scheduled_at, created_at
+         provider_message_id, scheduled_at, created_at
     FROM messages
    WHERE id = $1 AND created_at = $2
      FOR UPDATE`;
 
 const UPDATE_SQL = `
   UPDATE messages
-     SET status = $3, attempts = $4, last_provider = $5
+     SET status = $3, attempts = $4, last_provider = $5, provider_message_id = $6
    WHERE id = $1 AND created_at = $2`;
 
 /**
@@ -47,6 +47,7 @@ interface MessageRow {
   status: MessageStatus;
   attempts: number;
   last_provider: string | null;
+  provider_message_id: string | null;
   scheduled_at: Date | null;
   created_at: Date;
 }
@@ -87,6 +88,7 @@ class PostgresDeliveryScope implements DeliveryScope {
       status: row.status,
       attempts: row.attempts,
       lastProvider: row.last_provider,
+      providerMessageId: row.provider_message_id,
     });
   }
 
@@ -99,6 +101,7 @@ class PostgresDeliveryScope implements DeliveryScope {
         message.status,
         message.attempts,
         message.lastProvider,
+        message.providerMessageId,
       ],
     );
 
