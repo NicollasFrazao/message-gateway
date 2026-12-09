@@ -285,6 +285,8 @@ schema. Every invalid variable is reported at once and stops the process at star
 | `TRUST_PROXY` | `false` | a boolean, as above; `true` reads the client IP from `X-Forwarded-For` (Fastify's `trustProxy`), for a deployment behind a proxy that overwrites it |
 | `MAX_QUEUE_LAG_SECONDS` | `60` | integer ≥ 1; how old, in seconds, the oldest due outbox row may get before `POST` routes under `/v1/` answer 503 `queue_lagging` |
 | `MESSAGE_RETENTION_MONTHS` | `6` | integer ≥ 1; how many UTC months of `messages` and `message_events` are kept, the current one included; maintenance drops the monthly partitions before them |
+| `PROVIDERS` | two simulated providers per channel | the simulated providers, comma-separated; each reads `PROVIDER_<NAME>_CHANNEL`, `_LATENCY`, `_RETRYABLE_RATE`, `_PERMANENT_RATE`, `_RATE_LIMIT_PER_SECOND`, `_SEED`, `_CALLBACK_DELIVERED_RATE` and `_CALLBACK_DELAY_MS`; see [ADR 0003](adr/0003-simulated-providers.md#configuration-knobs) for each rule and default |
+| `ROUTE_EMAIL`, `ROUTE_SMS`, `ROUTE_PUSH` | the channel's providers, in `PROVIDERS` order | the route plan of the channel; a provider that is not configured, or of another channel, stops the process at startup |
 
 An empty variable counts as unset.
 

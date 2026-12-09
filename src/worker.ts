@@ -1,5 +1,6 @@
 // Composition root of the worker process. Draining the outbox arrives in a
-// later phase; until then the worker checks the database at startup and on an
+// later phase; until then the worker builds the simulated providers of the
+// configuration, checks the database at startup and on an
 // interval, runs maintenance (partitions ahead, retention, idempotency key
 // expiry) at startup and every hour, one instance at a time across the fleet,
 // and stops cleanly on SIGINT or SIGTERM.
@@ -7,7 +8,9 @@ import { maintenanceWarnings, runMaintenance } from './application/maintenance.j
 import { loadConfig } from './config.js';
 import { createPool, pingDatabase } from './infrastructure/database.js';
 import { PostgresDatabaseMaintenance } from './infrastructure/postgres-database-maintenance.js';
+import { SimulatedProvider } from './infrastructure/providers/simulated-provider.js';
 import { systemClock } from './infrastructure/system-clock.js';
+import { systemTimer } from './infrastructure/system-timer.js';
 
 const HEARTBEAT_INTERVAL_MS = 30_000;
 
@@ -24,8 +27,29 @@ const pool = createPool(
 
 const maintenance = new PostgresDatabaseMaintenance(pool);
 
+// The simulated providers, by name, which the route plans refer to; the
+// drain sends through them once it lands.
+const providers = new Map(config.providers.map((settings) => [
+  settings.name,
+  new SimulatedProvider({
+    ...settings,
+    clock: systemClock,
+    timer: systemTimer,
+  }),
+]));
+
 await pingDatabase(pool);
-console.info('worker started');
+
+console.info(
+  'worker started',
+  {
+    providers: [...providers.keys()],
+    routes: Object.fromEntries(config.routePlans.map((plan) => [
+      plan.channel,
+      plan.providers,
+    ])),
+  },
+);
 
 const heartbeat = setInterval(
   () => {

@@ -36,3 +36,47 @@ Option 1.
 - The simulations must be honest: a transient failure must be retryable, a permanent one must not,
   and a timeout must look like one to the caller. Their behaviour is part of what the tests verify.
 - Nothing leaves the process, so the "sent" state means "accepted by the simulated provider".
+
+## Configuration knobs
+
+Added 2026-12-09. The port is `Provider` in `src/application/ports.ts`: `send({ messageId,
+idempotencyKey, channel, recipient, content })` answers the domain's `ProviderResult` (`accepted`,
+`transient_error`, `timeout`, `permanent_error`) or `rate_limited` with a `retryAt` time. The
+simulation is `SimulatedProvider` in `src/infrastructure/providers/`, configured by `src/config.ts`:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `PROVIDERS` | `email_primary,email_backup,sms_primary,sms_backup,push_primary,push_backup` | the providers, comma-separated; names are lower-case letters, digits and `_`, starting with a letter, each listed once |
+| `PROVIDER_<NAME>_CHANNEL` | the channel in the default name; required for any other name | `email`, `sms` or `push`, the only channel the provider delivers |
+| `PROVIDER_<NAME>_LATENCY` | `normal:80,20` | `fixed:<ms>`, or `normal:<mean ms>,<deviation ms>`; a normal draw below 0 waits 0, every draw is rounded to the millisecond |
+| `PROVIDER_<NAME>_RETRYABLE_RATE` | `0.05` | the share of sends, 0 to 1, that answer `transient_error` |
+| `PROVIDER_<NAME>_PERMANENT_RATE` | `0.01` | the share of sends, 0 to 1, that answer `permanent_error`; with the retryable rate, at most 1 |
+| `PROVIDER_<NAME>_RATE_LIMIT_PER_SECOND` | `50` | integer ≥ 1; a token bucket of that many tokens, refilled at that rate on the clock; a send past it answers `rate_limited` |
+| `PROVIDER_<NAME>_SEED` | the 32-bit FNV-1a hash of the name | integer, 0 to 2^32 − 1; where the provider's random draws start |
+| `PROVIDER_<NAME>_CALLBACK_DELIVERED_RATE` | `0.95` | parsed and validated, not used yet: the share of accepted sends a later callback reports delivered |
+| `PROVIDER_<NAME>_CALLBACK_DELAY_MS` | `1000` | integer ≥ 0; parsed and validated, not used yet: how long after acceptance the callback comes |
+| `ROUTE_EMAIL`, `ROUTE_SMS`, `ROUTE_PUSH` | the channel's providers, in `PROVIDERS` order | the route plan of the channel, comma-separated, built with `createRoutePlan` |
+
+`<NAME>` is the provider's name in upper case: `email_primary` reads `PROVIDER_EMAIL_PRIMARY_*`.
+Startup fails, naming each variable, when a setting does not parse, when a route names a provider
+`PROVIDERS` does not configure or one of another channel, and when a channel's route is empty or
+lists a provider twice.
+
+How a send is simulated, so tests can rely on it:
+
+- **Deterministic.** Every draw comes from a Mulberry32 sequence started at the seed: the latency
+  first (two draws for a normal one, Box-Muller), then the result. The latency is waited on the
+  injected `Timer` and the rate limit is measured on the injected `Clock`, so a test with a fixed
+  seed, a fake clock and a fake timer gets the same answers every run and never sleeps.
+- **The result** is `permanent_error` for a draw below the permanent rate, `transient_error` below
+  the sum of both rates, and `accepted` otherwise. The simulation draws no `timeout`; it stays in the
+  result type for real adapters.
+- **Rate limit before anything else.** A refused send draws nothing and waits nothing, so it does not
+  shift the sequence of the sends that go through.
+- **Idempotent by key.** The answer to an idempotency key is kept and returned again, without
+  waiting or drawing, once it is final: `accepted` or `permanent_error`. An overlapping call with the
+  same key waits for the first one instead of sending again. A `transient_error` and a
+  `rate_limited` answer are not kept, since nothing was sent: a retry with the same key is a real new
+  attempt, as the retry policy expects. The kept answers live in memory for the life of the process.
+- A message of a channel the provider does not deliver answers `permanent_error`
+  (`unsupported_channel`) at once.

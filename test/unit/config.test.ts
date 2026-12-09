@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { loadConfig } from '../../src/config.js';
 
+/** The configuration of an empty environment, whose providers and routes the tests below compare with. */
+const DEFAULTS = loadConfig({});
+
 describe('loadConfig', () => {
   it('falls back to the docker compose defaults', () => {
     expect(loadConfig({})).toEqual({
@@ -20,6 +23,8 @@ describe('loadConfig', () => {
       trustProxy: false,
       maxQueueLagSeconds: 60,
       messageRetentionMonths: 6,
+      providers: DEFAULTS.providers,
+      routePlans: DEFAULTS.routePlans,
     });
   });
 
@@ -56,6 +61,8 @@ describe('loadConfig', () => {
       trustProxy: true,
       maxQueueLagSeconds: 120,
       messageRetentionMonths: 12,
+      providers: DEFAULTS.providers,
+      routePlans: DEFAULTS.routePlans,
     });
   });
 
@@ -75,6 +82,10 @@ describe('loadConfig', () => {
       TRUST_PROXY: '',
       MAX_QUEUE_LAG_SECONDS: '',
       MESSAGE_RETENTION_MONTHS: '',
+      PROVIDERS: '',
+      PROVIDER_EMAIL_PRIMARY_LATENCY: '',
+      PROVIDER_EMAIL_PRIMARY_SEED: '',
+      ROUTE_EMAIL: '',
     })).toEqual(loadConfig({}));
   });
 
@@ -238,5 +249,297 @@ describe('loadConfig', () => {
       PORT: 'abc',
       LOG_LEVEL: 'verbose',
     })).toThrow(/PORT: .*; LOG_LEVEL: /);
+  });
+});
+
+describe('loadConfig providers', () => {
+  /** Two SMS providers, the only ones configured, with every route but SMS's left out. */
+  const SMS_ONLY = {
+    PROVIDERS: 'sms_a,sms_b',
+    PROVIDER_SMS_A_CHANNEL: 'sms',
+    PROVIDER_SMS_B_CHANNEL: 'sms',
+    ROUTE_EMAIL: 'sms_a',
+  };
+
+  it('configures two simulated providers per channel by default', () => {
+    const config = loadConfig({});
+
+    expect(config.providers.map((provider) => [
+      provider.name,
+      provider.channel,
+    ])).toEqual([
+      [
+        'email_primary',
+        'email',
+      ],
+      [
+        'email_backup',
+        'email',
+      ],
+      [
+        'sms_primary',
+        'sms',
+      ],
+      [
+        'sms_backup',
+        'sms',
+      ],
+      [
+        'push_primary',
+        'push',
+      ],
+      [
+        'push_backup',
+        'push',
+      ],
+    ]);
+
+    expect(config.providers[0]?.seed).toBeTypeOf('number');
+
+    expect(config.providers[0]).toMatchObject({
+      name: 'email_primary',
+      channel: 'email',
+      latency: {
+        kind: 'normal',
+        meanMs: 80,
+        deviationMs: 20,
+      },
+      retryableRate: 0.05,
+      permanentRate: 0.01,
+      rateLimitPerSecond: 50,
+      callback: {
+        deliveredRate: 0.95,
+        delayMs: 1000,
+      },
+    });
+
+    expect(config.routePlans).toEqual([
+      {
+        channel: 'email',
+        providers: [
+          'email_primary',
+          'email_backup',
+        ],
+      },
+      {
+        channel: 'sms',
+        providers: [
+          'sms_primary',
+          'sms_backup',
+        ],
+      },
+      {
+        channel: 'push',
+        providers: [
+          'push_primary',
+          'push_backup',
+        ],
+      },
+    ]);
+  });
+
+  it('gives each default provider a seed of its own, the same on every start', () => {
+    const seeds = loadConfig({}).providers.map((provider) => provider.seed);
+
+    expect(new Set(seeds).size).toBe(seeds.length);
+    expect(loadConfig({}).providers.map((provider) => provider.seed)).toEqual(seeds);
+  });
+
+  it('reads every setting of a provider', () => {
+    const config = loadConfig({
+      PROVIDERS: ' mail_x , email_primary,sms_primary,push_primary',
+      PROVIDER_MAIL_X_CHANNEL: 'email',
+      PROVIDER_MAIL_X_LATENCY: 'fixed:25',
+      PROVIDER_MAIL_X_RETRYABLE_RATE: '0.3',
+      PROVIDER_MAIL_X_PERMANENT_RATE: '0.7',
+      PROVIDER_MAIL_X_RATE_LIMIT_PER_SECOND: '5',
+      PROVIDER_MAIL_X_SEED: '4294967295',
+      PROVIDER_MAIL_X_CALLBACK_DELIVERED_RATE: '1',
+      PROVIDER_MAIL_X_CALLBACK_DELAY_MS: '0',
+      PROVIDER_EMAIL_PRIMARY_LATENCY: 'normal:120.5,0',
+      ROUTE_EMAIL: 'email_primary, mail_x',
+    });
+
+    expect(config.providers[0]).toEqual({
+      name: 'mail_x',
+      channel: 'email',
+      latency: {
+        kind: 'fixed',
+        ms: 25,
+      },
+      retryableRate: 0.3,
+      permanentRate: 0.7,
+      rateLimitPerSecond: 5,
+      seed: 4_294_967_295,
+      callback: {
+        deliveredRate: 1,
+        delayMs: 0,
+      },
+    });
+
+    expect(config.providers[1]?.latency).toEqual({
+      kind: 'normal',
+      meanMs: 120.5,
+      deviationMs: 0,
+    });
+
+    expect(config.routePlans[0]).toEqual({
+      channel: 'email',
+      providers: [
+        'email_primary',
+        'mail_x',
+      ],
+    });
+  });
+
+  it('routes a channel through its providers in PROVIDERS order when its route is unset', () => {
+    const config = loadConfig({
+      PROVIDERS: 'push_b,email_primary,push_a,sms_primary',
+      PROVIDER_PUSH_A_CHANNEL: 'push',
+      PROVIDER_PUSH_B_CHANNEL: 'push',
+    });
+
+    expect(config.routePlans[2]).toEqual({
+      channel: 'push',
+      providers: [
+        'push_b',
+        'push_a',
+      ],
+    });
+  });
+
+  it('fails at startup when a route names a provider that is not configured', () => {
+    expect(() => loadConfig({ ROUTE_SMS: 'sms_primary,sms_ghost' })).toThrow(/ROUTE_SMS: sms_ghost is not configured in PROVIDERS/);
+  });
+
+  it('fails when a route names a provider of another channel', () => {
+    expect(() => loadConfig({ ROUTE_PUSH: 'push_primary,email_backup' })).toThrow(/ROUTE_PUSH: email_backup delivers email, not push/);
+  });
+
+  it('fails when a route lists a provider twice', () => {
+    expect(() => loadConfig({ ROUTE_EMAIL: 'email_primary,email_primary' })).toThrow(/ROUTE_EMAIL: the route plan for email lists a provider twice/);
+  });
+
+  it.each([
+    ' , ',
+    ',',
+  ])('fails when ROUTE_EMAIL=%s lists no provider', (value) => {
+    expect(() => loadConfig({ ROUTE_EMAIL: value })).toThrow(/ROUTE_EMAIL: the route plan for email has no provider/);
+  });
+
+  it('fails when a channel has no provider at all, naming each such channel', () => {
+    expect(() => loadConfig(SMS_ONLY)).toThrow(/ROUTE_EMAIL: sms_a delivers sms, not email.*ROUTE_PUSH: the route plan for push has no provider/);
+  });
+
+  it('requires the channel of a provider that is not a default one', () => {
+    expect(() => loadConfig({
+      PROVIDERS: 'email_primary,sms_primary,push_primary,mail_x',
+    })).toThrow(/PROVIDER_MAIL_X_CHANNEL: /);
+  });
+
+  it.each([
+    [
+      'CHANNEL',
+      'fax',
+    ],
+    [
+      'LATENCY',
+      'slow',
+    ],
+    [
+      'LATENCY',
+      'fixed:-1',
+    ],
+    [
+      'LATENCY',
+      'fixed:1.5',
+    ],
+    [
+      'LATENCY',
+      'normal:80',
+    ],
+    [
+      'LATENCY',
+      'normal:80,-5',
+    ],
+    [
+      'RETRYABLE_RATE',
+      '1.5',
+    ],
+    [
+      'RETRYABLE_RATE',
+      'often',
+    ],
+    [
+      'PERMANENT_RATE',
+      '-0.1',
+    ],
+    [
+      'RATE_LIMIT_PER_SECOND',
+      '0',
+    ],
+    [
+      'RATE_LIMIT_PER_SECOND',
+      '2.5',
+    ],
+    [
+      'SEED',
+      '-1',
+    ],
+    [
+      'SEED',
+      '4294967296',
+    ],
+    [
+      'SEED',
+      '1.5',
+    ],
+    [
+      'CALLBACK_DELIVERED_RATE',
+      '2',
+    ],
+    [
+      'CALLBACK_DELAY_MS',
+      '-1',
+    ],
+  ])('refuses PROVIDER_SMS_PRIMARY_%s=%s', (
+    variable,
+    value,
+  ) => {
+    expect(() => loadConfig({ [`PROVIDER_SMS_PRIMARY_${variable}`]: value })).toThrow(new RegExp(`PROVIDER_SMS_PRIMARY_${variable}: `));
+  });
+
+  it('refuses failure rates that add up to more than 1', () => {
+    expect(() => loadConfig({
+      PROVIDER_EMAIL_BACKUP_RETRYABLE_RATE: '0.6',
+      PROVIDER_EMAIL_BACKUP_PERMANENT_RATE: '0.5',
+    })).toThrow(/PROVIDER_EMAIL_BACKUP_PERMANENT_RATE: added to RETRYABLE_RATE, is at most 1/);
+  });
+
+  it.each([
+    [
+      'Email',
+      /PROVIDERS: Email is not lower-case/,
+    ],
+    [
+      '1st',
+      /PROVIDERS: 1st is not lower-case/,
+    ],
+    [
+      'email_primary,email_primary',
+      /PROVIDERS: lists a provider twice/,
+    ],
+  ])('refuses PROVIDERS=%s', (
+    value,
+    message,
+  ) => {
+    expect(() => loadConfig({ PROVIDERS: value })).toThrow(message);
+  });
+
+  it('names invalid provider settings with the other invalid variables', () => {
+    expect(() => loadConfig({
+      PORT: 'abc',
+      PROVIDER_PUSH_BACKUP_SEED: 'x',
+    })).toThrow(/PORT: .*; PROVIDER_PUSH_BACKUP_SEED: /);
   });
 });
