@@ -538,8 +538,68 @@ export interface MonthlyPartitionOutcome {
   readonly status: MonthlyPartitionStatus;
 }
 
+/**
+ * What dropping one month's partition of one table did.
+ *
+ * @remarks
+ * `referenced` means rows elsewhere, such as `outbox` rows of messages not yet delivered, still point
+ * at the month, so it is kept until they are gone. `locked` means the table's lock was not granted in
+ * time, so the month is kept for the next run instead of making the queries behind it wait.
+ */
+export type PartitionDropStatus = 'dropped' | 'referenced' | 'locked';
+
+/** The outcome of dropping the partition of one table for one month. */
+export interface PartitionDropOutcome {
+  /** The partitioned table, such as `messages`. */
+  readonly table: string;
+  /** The UTC month, as `YYYY-MM`. */
+  readonly month: string;
+  readonly status: PartitionDropStatus;
+}
+
+/** How many expired idempotency keys a run deleted, and in how many statements. */
+export interface IdempotencyKeyExpiry {
+  readonly deleted: number;
+  /** The `DELETE` statements run, the last one being the first to find fewer keys than a batch holds. */
+  readonly batches: number;
+}
+
 /** The housekeeping the database needs over time, which no request does on its own. */
 export interface DatabaseMaintenance {
+  /**
+   * Runs `work` unless another instance is running maintenance on the same database, and says which.
+   *
+   * @remarks
+   * Instances share nothing but the database, so the database decides: the first to ask runs, and the
+   * others skip at once instead of waiting.
+   *
+   * @returns The result of `work`, or `undefined` when another instance holds the run.
+   *
+   * @throws Whatever `work` throws, or the store throws when it cannot be reached.
+   */
+  runExclusively<Result>(work: () => Promise<Result>): Promise<Result | undefined>;
+
+  /**
+   * Drops the monthly partitions of every table partitioned by month whose month is before `month`,
+   * given as UTC `YYYY-MM`, the oldest month first.
+   *
+   * @remarks
+   * Whole partitions go, never rows one by one, and default partitions are never dropped. A month
+   * that is `referenced` or `locked` is kept and reported rather than failing the call.
+   *
+   * @returns One outcome per partition found before `month`.
+   *
+   * @throws Whatever the store throws when it cannot be reached.
+   */
+  dropMonthlyPartitionsBefore(month: string): Promise<PartitionDropOutcome[]>;
+
+  /**
+   * Deletes the idempotency keys stored before `createdBefore`, a batch at a time until none is left.
+   *
+   * @throws Whatever the store throws when it cannot be reached.
+   */
+  expireIdempotencyKeys(createdBefore: Date): Promise<IdempotencyKeyExpiry>;
+
   /**
    * Makes sure every table partitioned by month has a partition for each of `months`, given as UTC `YYYY-MM`.
    *

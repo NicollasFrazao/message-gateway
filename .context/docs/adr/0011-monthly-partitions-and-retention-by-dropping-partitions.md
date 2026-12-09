@@ -2,6 +2,7 @@
 
 - Status: accepted
 - Date: 2026-12-08
+- Updated: 2026-12-09, retention, idempotency key expiry and the scheduling in the worker (#53)
 
 ## Context
 
@@ -30,7 +31,8 @@ messages        PARTITION BY RANGE (created_at)          messages_YYYY_MM, messa
 message_events  PARTITION BY RANGE (message_created_at)  message_events_YYYY_MM, message_events_default
 bounds          [first day of the month 00:00 UTC, first day of the next month 00:00 UTC)
 ahead           the current month and the three after it, by `npm run maintenance`
-retention       DROP the month's events partition, then DETACH and DROP its messages partition; no DELETE
+retention       MESSAGE_RETENTION_MONTHS (6) most recent months kept; older ones DETACHed and DROPped, events first; no DELETE
+schedule        the worker, hourly, one instance at a time (pg_try_advisory_xact_lock); `npm run maintenance` once
 ```
 
 - **Both tables on the message's time.** An event's partition key is `message_created_at`, not its
@@ -61,6 +63,30 @@ retention       DROP the month's events partition, then DETACH and DROP its mess
   differ, and only then are the old tables dropped and the `outbox` foreign key recreated against the
   new `messages`. It is one transaction and holds `ACCESS EXCLUSIVE` locks for the copy, which is
   acceptable on the data sizes of this phase.
+- **Retention** keeps the `MESSAGE_RETENTION_MONTHS` most recent UTC months (default 6), the current
+  one included, and goes through the older monthly partitions oldest month first. A month with an
+  `outbox` row is skipped whole (`referenced`): its message has not been delivered, and dropping it
+  would take the work with it. Otherwise the `message_events` partition, then the `messages` one, is
+  detached and dropped, **each in its own short transaction under a `lock_timeout`** (5 s): a
+  `DETACH` takes an `ACCESS EXCLUSIVE` lock on the parent, and every query on the table queues behind
+  one that waits, so a drop that cannot have its lock at once gives up (`locked`) and the next run
+  tries again. A `DETACH` that still finds referencing rows (`23503`, such as events that landed in
+  `message_events_default`) is `referenced` too. A skipped month is reported and logged at `warn`,
+  never a failed run. Only partitions named `<table>_YYYY_MM` with a range bound are considered, so
+  **a default partition is never dropped**.
+- **Idempotency keys expire after 24 hours**, deleted in batches
+  (`DELETE ... WHERE ctid IN (SELECT ctid ... ORDER BY created_at LIMIT n)`, looped until a batch
+  comes back short) through `idempotency_keys_created_at`. The table is not partitioned (below), so
+  this is the one deletion by age; batches keep each statement, and the locks and WAL it holds,
+  small. 24 hours is long past any client's retry window, and a retry after it runs as new.
+- **One maintenance run at a time**, wherever it is started from: a run takes
+  `pg_try_advisory_xact_lock` in a transaction it keeps open on a connection of its own while the work
+  runs on others, and an instance that does not get it skips at once instead of waiting. The lock is
+  transaction-scoped rather than a session `pg_advisory_lock` so it is released with the transaction
+  even when the process dies, and so it stays on one server connection behind PgBouncer in
+  transaction mode, which would hand a session lock's connection to another client. The worker runs
+  maintenance at startup and every hour; `npm run maintenance` takes the same lock, so an operator
+  can run it by hand next to the workers.
 - **No extension** (option 4): the function is thirty lines of PL/pgSQL, and the managed PostgreSQL
   offerings do not all ship `pg_partman`.
 
@@ -71,17 +97,18 @@ retention       DROP the month's events partition, then DETACH and DROP its mess
 | `opt_outs` | State, not a log: a row lives until the recipient opts back in, whatever its age, so there is no month to drop. Its `UNIQUE (account_id, channel, recipient)` could not be enforced across partitions of `created_at`, since a unique key on a partitioned table must contain the partition key. `008_opt_outs_primary_key.sql` returns its primary key to `(id)`. |
 | `accounts`, `api_keys` | Small state tables, read by id. |
 | `outbox` | A queue: a row lives from submission until the drain finishes the message, so the table stays as small as the backlog. Its rows go away one by one, the very pattern partition drops do not serve. |
-| `idempotency_keys` | Its rows expire by age **one by one** (`idempotency_keys_created_at`), and its primary key (`account_id`, `namespace`, `key`) must stay unique across all time ranges, which a partition by time cannot enforce. |
+| `idempotency_keys` | Its rows expire by age **one by one**, after 24 hours, in batches (`idempotency_keys_created_at`), and its primary key (`account_id`, `namespace`, `key`) must stay unique across all time ranges, which a partition by time cannot enforce. |
 | `message_batches` | Partition-ready (its key holds `created_at`), but left for later: see TD-12 in [tech-debt.md](../tech-debt.md). |
 
 ## Consequences
 
-- Retention removes a month without touching its rows one by one: `DROP TABLE message_events_YYYY_MM`
-  first, then `ALTER TABLE messages DETACH PARTITION messages_YYYY_MM` and `DROP TABLE` it. No dead
-  tuples, no trigger in the way. A `messages` partition cannot be dropped while attached, since the
-  foreign keys of `message_events` and `outbox` depend on it; the `DETACH` checks that no row of
-  either still references it, so a month with `outbox` rows left is refused until the drain has
-  removed them, which is the order that is wanted anyway.
+- Retention removes a month without touching its rows one by one: `message_events_YYYY_MM` is
+  detached and dropped first, then `messages_YYYY_MM`. No dead tuples, no trigger in the way. A
+  `messages` partition cannot be dropped while attached, since the foreign keys of `message_events`
+  and `outbox` depend on it; the `DETACH` checks that no row of either still references it, so a
+  month with `outbox` rows left is kept until the drain has removed them, which is the order that is
+  wanted anyway. Until the drain lands (TD-05), every month with a queued message is kept.
+- Opt-outs are never touched by retention, whatever their age: they are not partitioned.
 - A duplicate key is reported by the index of the partition (`messages_2026_12_pkey`), not by the
   parent's `messages_pkey`; code and tests that read the constraint name of a key violation must
   accept either.
@@ -90,5 +117,8 @@ retention       DROP the month's events partition, then DETACH and DROP its mess
 - Rows that land in a default partition stay there: no job moves them (TD-13 in
   [tech-debt.md](../tech-debt.md)), and their month is reported `blocked` by every maintenance run
   until an operator moves them, creates the partition, and moves them back.
-- `npm run maintenance` has to run at least once in the three months a run prepares, or new rows go
-  to the default partition. Nothing schedules it yet; a cron job (or the worker, later) must.
+- Maintenance has to run at least once in the three months a run prepares, or new rows go to the
+  default partition. The worker runs it every hour, so a deployment with at least one worker needs
+  nothing else; one without workers needs `npm run maintenance` from a cron job.
+- The maintenance lock holds a transaction open for the length of a run, so
+  `idle_in_transaction_session_timeout`, if set, must be longer than a run.

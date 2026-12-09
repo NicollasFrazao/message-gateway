@@ -20,7 +20,7 @@ Requirements: Node.js 22 and Docker.
 npm ci
 docker compose up -d --wait    # PostgreSQL 16 on localhost:5432 (user/password/db: gateway), Redis 7 on localhost:6379
 npm run migrate                # applies migrations/ in name order
-npm run maintenance            # creates the monthly partitions of this month and the next three; run it daily
+npm run maintenance            # partitions ahead, retention, idempotency key expiry; the worker also runs it hourly
 npm run account:create -- --name "Acme"   # creates an account and prints its API key, once
 npm run start:api              # http://localhost:3000
 npm run start:worker           # the worker, in another terminal

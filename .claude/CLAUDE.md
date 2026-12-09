@@ -51,12 +51,12 @@ Playbooks tailored to this repository, for agents that support them:
 
 ## Repository map
 
-- `src/config.ts` — the only module that reads the environment (`DATABASE_URL`, `PORT`, `LOG_LEVEL`, `API_KEY_CACHE_TTL_SECONDS`, `REDIS_URL`, `RATE_LIMIT_FAIL_CLOSED`, `IP_RATE_LIMIT_PER_SECOND`, `IP_RATE_LIMIT_BURST`, `TRUST_PROXY`, `MAX_QUEUE_LAG_SECONDS`), validated with zod
+- `src/config.ts` — the only module that reads the environment (`DATABASE_URL`, `PORT`, `LOG_LEVEL`, `API_KEY_CACHE_TTL_SECONDS`, `REDIS_URL`, `RATE_LIMIT_FAIL_CLOSED`, `IP_RATE_LIMIT_PER_SECOND`, `IP_RATE_LIMIT_BURST`, `TRUST_PROXY`, `MAX_QUEUE_LAG_SECONDS`, `MESSAGE_RETENTION_MONTHS`), validated with zod
 - `src/api.ts` — composition root of the API process: config, pool, Redis client, HTTP app, listen
-- `src/worker.ts` — composition root of the worker process (drains the outbox in a later phase)
+- `src/worker.ts` — composition root of the worker process: runs maintenance every hour, one instance at a time (drains the outbox in a later phase)
 - `src/migrate.ts` — entry point of `npm run migrate`
 - `src/create-account.ts` — entry point of `npm run account:create -- --name <name>`
-- `src/maintenance.ts` — entry point of `npm run maintenance`: the monthly partitions of the current month and the three after it
+- `src/maintenance.ts` — entry point of `npm run maintenance`: the monthly partitions of the current month and the three after it, retention by dropping older months, idempotency key expiry
 - `src/http/` — Fastify app, the API conventions (problem details, request id, case mapping, zod validation, auth, rate limits, backpressure, OpenAPI) and the routes
 - `src/infrastructure/` — `pg` pool, database probe, migration runner, PostgreSQL repositories, the Redis client and probe, the Redis token bucket (the only home of `ioredis`), the in-process metrics counters, the outbox lag (`PostgresQueueStats`), the database maintenance (`PostgresDatabaseMaintenance`), `node:crypto` adapters
 - `src/domain/` — the message model, accounts and the delivery rules

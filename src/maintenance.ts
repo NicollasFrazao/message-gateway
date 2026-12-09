@@ -1,30 +1,51 @@
 // Entry point of `npm run maintenance`: creates the monthly partitions of the
-// current UTC month and the three after it in the database in DATABASE_URL.
-// Safe to run any number of times, as from a daily cron job. A blocked month
-// is reported on stderr but does not fail the run (ADR 0011).
-import { runMaintenance } from './application/maintenance.js';
+// current UTC month and the three after it, drops the ones older than
+// MESSAGE_RETENTION_MONTHS, and expires idempotency keys older than 24 hours,
+// in the database in DATABASE_URL. Safe to run any number of times, as from a
+// daily cron job, and next to running workers: it takes the same lock they do,
+// and skips when one of them holds it. A month left alone is reported on stderr
+// but does not fail the run (ADR 0011).
+import { maintenanceWarnings, runMaintenance } from './application/maintenance.js';
 import { loadConfig } from './config.js';
 import { createPool } from './infrastructure/database.js';
 import { PostgresDatabaseMaintenance } from './infrastructure/postgres-database-maintenance.js';
 import { systemClock } from './infrastructure/system-clock.js';
 
+// One connection holds the maintenance lock while the other does the work.
+const POOL_SIZE = 2;
+
+const config = loadConfig();
+
 const pool = createPool(
-  loadConfig().databaseUrl,
-  1,
+  config.databaseUrl,
+  POOL_SIZE,
 );
 
 try {
-  const report = await runMaintenance({
+  const outcome = await runMaintenance({
     maintenance: new PostgresDatabaseMaintenance(pool),
     clock: systemClock,
+    retentionMonths: config.messageRetentionMonths,
   });
 
-  for (const outcome of report.partitions) {
-    console.log(`${outcome.table} ${outcome.month}: ${outcome.status}`);
+  if (outcome.status === 'busy') {
+    console.log('skipped: another instance is running maintenance');
+  } else {
+    for (const partition of outcome.partitions) {
+      console.log(`${partition.table} ${partition.month}: ${partition.status}`);
+    }
+
+    for (const partition of outcome.retention) {
+      const result = partition.status === 'dropped' ? 'dropped' : `kept (${partition.status})`;
+
+      console.log(`${partition.table} ${partition.month}: ${result}`);
+    }
+
+    console.log(`idempotency keys expired: ${String(outcome.idempotencyKeys.deleted)} in ${String(outcome.idempotencyKeys.batches)} batches`);
   }
 
-  for (const outcome of report.blocked) {
-    console.warn(`blocked: ${outcome.table} ${outcome.month} has rows in its default partition; move them, then run again`);
+  for (const warning of maintenanceWarnings(outcome)) {
+    console.warn(warning);
   }
 } finally {
   await pool.end();
