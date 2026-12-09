@@ -63,3 +63,21 @@ export class RateLimiterUnavailableError extends Error {
     this.name = new.target.name;
   }
 }
+
+/**
+ * The store behind the circuit breakers did not answer, so no breaker was read or recorded.
+ *
+ * @remarks
+ * Not an {@link ApplicationError}: no request is refused. Delivery treats every breaker as closed
+ * while the store is unavailable, and fails open (ADR 0013). The store's own error is the `cause`.
+ */
+export class BreakerStoreUnavailableError extends Error {
+  constructor(cause: unknown) {
+    super(
+      'the circuit breaker store is unavailable',
+      { cause },
+    );
+
+    this.name = new.target.name;
+  }
+}

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { CHANNELS, type Channel } from './domain/channel.js';
+import type { CircuitBreakerSettings } from './domain/circuit-breaker.js';
 import { InvalidRoutePlanError } from './domain/errors.js';
 import type { RetryPolicy } from './domain/retry-policy.js';
 import { createRoutePlan, type RoutePlan } from './domain/routing.js';
@@ -40,6 +41,12 @@ const DEFAULT_RETRY_MAX_DELAY_MS = 300_000;
 const DEFAULT_RETRY_MAX_ATTEMPTS = 5;
 /** The deliveries one worker handles at once. */
 const DEFAULT_WORKER_CONCURRENCY = 16;
+/** How many failed calls within the window open a provider's breaker. */
+const DEFAULT_CIRCUIT_BREAKER_FAILURE_THRESHOLD = 5;
+/** How far back, in milliseconds, the failures that open a breaker are counted: thirty seconds. */
+const DEFAULT_CIRCUIT_BREAKER_WINDOW_MS = 30_000;
+/** How long, in milliseconds, an open breaker refuses calls before it lets a probe through: thirty seconds. */
+const DEFAULT_CIRCUIT_BREAKER_COOLDOWN_MS = 30_000;
 /** How long a stopping worker waits for the deliveries in flight before it releases their rows. */
 const DEFAULT_WORKER_SHUTDOWN_DEADLINE_MS = 10_000;
 
@@ -494,6 +501,9 @@ const schema = z.object({
     0,
     DEFAULT_WORKER_SHUTDOWN_DEADLINE_MS,
   ),
+  CIRCUIT_BREAKER_FAILURE_THRESHOLD: positiveInteger(DEFAULT_CIRCUIT_BREAKER_FAILURE_THRESHOLD),
+  CIRCUIT_BREAKER_WINDOW_MS: positiveInteger(DEFAULT_CIRCUIT_BREAKER_WINDOW_MS),
+  CIRCUIT_BREAKER_COOLDOWN_MS: positiveInteger(DEFAULT_CIRCUIT_BREAKER_COOLDOWN_MS),
 }).refine(
   (env) => env.IP_RATE_LIMIT_BURST >= env.IP_RATE_LIMIT_PER_SECOND,
   {
@@ -555,7 +565,7 @@ export interface Config {
   logLevel: LogLevel;
   /** How long an API key lookup, found or not, is reused; 0 turns the cache off. */
   apiKeyCacheTtlSeconds: number;
-  /** The Redis that holds the rate limit buckets. */
+  /** The Redis that holds the rate limit buckets and the circuit breakers. */
   redis: RedisConnection;
   /** Whether a request is refused with a 503, rather than let through, while the rate limiter is unavailable. */
   rateLimitFailClosed: boolean;
@@ -593,6 +603,8 @@ export interface Config {
    * before it releases their outbox rows and closes its pool.
    */
   workerShutdownDeadlineMs: number;
+  /** When the circuit breaker of a provider opens and how long it stays open; the same for every provider. */
+  circuitBreaker: CircuitBreakerSettings;
   /** The simulated providers, in `PROVIDERS` order. */
   providers: readonly ProviderSettings[];
   /** The providers of each channel in the order they are tried, one plan per channel. */
@@ -663,6 +675,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     },
     workerConcurrency: parsed.data.WORKER_CONCURRENCY,
     workerShutdownDeadlineMs: parsed.data.WORKER_SHUTDOWN_DEADLINE_MS,
+    circuitBreaker: {
+      failureThreshold: parsed.data.CIRCUIT_BREAKER_FAILURE_THRESHOLD,
+      windowMs: parsed.data.CIRCUIT_BREAKER_WINDOW_MS,
+      cooldownMs: parsed.data.CIRCUIT_BREAKER_COOLDOWN_MS,
+    },
     providers,
     routePlans,
   };

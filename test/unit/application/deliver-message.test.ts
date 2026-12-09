@@ -4,6 +4,7 @@ import type { ClaimedDelivery, ProviderResponse } from '../../../src/application
 import type { MessageDraft } from '../../../src/domain/message.js';
 import { createRoutePlan } from '../../../src/domain/routing.js';
 import { FakeClock } from '../../support/fakes.js';
+import { InMemoryBreakerStore } from '../../support/in-memory-breaker-store.js';
 import { InMemoryDeliveryUnitOfWork } from '../../support/in-memory-delivery.js';
 import { ACCEPTED_AT, newMessage } from '../../support/messages.js';
 import { ScriptedProvider } from '../../support/scripted-provider.js';
@@ -73,6 +74,14 @@ function setup(scenario: Scenario = {}) {
       ],
     ]),
     clock,
+    // Breakers that never open: the routing and failover rules alone, which
+    // deliver-message-breakers.test.ts adds the breakers to.
+    breakers: new InMemoryBreakerStore({
+      failureThreshold: Number.MAX_SAFE_INTEGER,
+      windowMs: 1000,
+      cooldownMs: 1000,
+    }),
+    onBreakersUnavailable: () => undefined,
     retryPolicy: {
       baseDelayMs: 1000,
       maxDelayMs: 60_000,

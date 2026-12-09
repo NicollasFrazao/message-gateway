@@ -1,6 +1,7 @@
 // Composition root of the worker process. It drains the outbox: claims due
 // rows under leases and delivers each message through the simulated providers
-// of the configuration. It also checks the database at startup and on an
+// of the configuration, routed past the providers whose circuit breaker,
+// shared with every worker in Redis, is open. It also checks the database at startup and on an
 // interval, and runs maintenance (partitions ahead, retention, idempotency key
 // expiry) at startup and every hour, one instance at a time across the fleet.
 // On SIGINT or SIGTERM it stops claiming, waits for the deliveries in flight
@@ -14,6 +15,8 @@ import { PostgresDatabaseMaintenance } from './infrastructure/postgres-database-
 import { PostgresDeliveryUnitOfWork } from './infrastructure/postgres-delivery-unit-of-work.js';
 import { PostgresMessageQueue } from './infrastructure/postgres-message-queue.js';
 import { SimulatedProvider } from './infrastructure/providers/simulated-provider.js';
+import { createRedis } from './infrastructure/redis.js';
+import { RedisBreakerStore } from './infrastructure/redis-breaker-store.js';
 import { systemClock } from './infrastructure/system-clock.js';
 import { systemTimer } from './infrastructure/system-timer.js';
 
@@ -42,6 +45,8 @@ const pool = createPool(
 );
 
 const maintenance = new PostgresDatabaseMaintenance(pool);
+
+const redis = createRedis(config.redis);
 
 // The simulated providers, by name, which the route plans refer to.
 const providers = new Map(config.providers.map((settings) => [
@@ -85,6 +90,17 @@ const delivery = {
     plan,
   ])),
   clock: systemClock,
+  breakers: new RedisBreakerStore(
+    redis,
+    config.circuitBreaker,
+  ),
+  // ADR 0013: while Redis does not answer, every breaker counts as closed.
+  onBreakersUnavailable: (error: Error) => {
+    console.warn(
+      'worker circuit breakers unavailable, treating every provider as closed',
+      error,
+    );
+  },
   retryPolicy: config.retryPolicy,
   messageTtlSeconds: config.messageTtlSeconds,
   random: Math.random,
@@ -196,6 +212,7 @@ async function shutdown(): Promise<void> {
   await drain;
   await maintenanceRun;
   await pool.end();
+  await redis.quit();
   console.info('worker stopped');
 }
 

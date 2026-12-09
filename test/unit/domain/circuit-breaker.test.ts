@@ -133,4 +133,35 @@ describe('CircuitBreaker', () => {
 
     expect(breaker.stateAt(at(0))).toBe('closed');
   });
+
+  it('says when the cooldown ends, and nothing while closed', () => {
+    expect(CircuitBreaker.closed(settings).cooldownEndsAt()).toBeNull();
+    expect(openedBreaker().cooldownEndsAt()).toEqual(at(32_000));
+  });
+
+  it('rebuilds a breaker from the memory a store kept', () => {
+    const open = CircuitBreaker.restore(
+      settings,
+      {
+        kind: 'open',
+        openedAt: at(2_000).getTime(),
+      },
+    );
+
+    const closed = CircuitBreaker.restore(
+      settings,
+      {
+        kind: 'closed',
+        failuresAt: [
+          at(0).getTime(),
+          at(1_000).getTime(),
+        ],
+      },
+    );
+
+    expect(open.stateAt(at(31_999))).toBe('open');
+    expect(open.stateAt(at(32_000))).toBe('half_open');
+    expect(closed.stateAt(at(1_000))).toBe('closed');
+    expect(closed.recordFailure(at(2_000)).stateAt(at(2_000))).toBe('open');
+  });
 });

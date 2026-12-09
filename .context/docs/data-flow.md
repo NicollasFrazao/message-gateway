@@ -174,13 +174,19 @@ deliverMessage(claim)
       rejected                   -> COMMIT; ack, no provider call            (a redelivery)
       queued, deadline passed    -> fail(expired); save; COMMIT; ack
                                     deadline = MESSAGE_TTL_SECONDS after scheduled_at ?? created_at
-      queued                     -> nextProvider(route plan, last provider, no breakers yet)
+      queued                     -> BreakerStore.read(route plan)       (Redis MGET; none when down)
+                                    nextProvider(route plan, last provider, breakers)
+                                    every breaker open -> COMMIT; retry_later at the earliest
+                                    cooldown end, no attempt counted
                                     startAttempt -> sending, attempts + 1, last_provider
                                     UPDATE messages; INSERT message_events (seq after the last)
                                     COMMIT
       sending                    -> COMMIT; the same attempt again                (a crash after
                                     transaction 1, or a rate-limited call)
   provider.send({ idempotencyKey: messageId:attempt, ... })   no transaction open
+  BreakerStore.record(provider, outcome, now)   (Redis Lua script; skipped when down)
+                                    failure: transient_error, timeout, send throws
+                                    success: accepted, permanent_error; nothing: rate_limited
   transaction 2   BEGIN READ COMMITTED
     SELECT ... FOR UPDATE -> Message.restore
       no longer this attempt     -> COMMIT; ack when done, release when queued  (another worker
@@ -216,7 +222,7 @@ Where it can fail, and what follows:
 
 The target design, recorded here so each phase fits into it; the details land with the phases
 (umbrella issue #1). The submission half, the rate limits, the backpressure and the drain with its
-retries and expiry exist (above); the circuit breakers, the failover they drive and the status
+retries and expiry, and the circuit breakers with the failover they drive, exist (above); the status
 webhooks do not yet.
 
 ```
