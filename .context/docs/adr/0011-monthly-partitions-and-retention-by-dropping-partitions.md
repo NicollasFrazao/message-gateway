@@ -123,7 +123,8 @@ schedule        the worker, hourly, one instance at a time (pg_try_advisory_xact
   `messages` partition cannot be dropped while attached, since the foreign keys of `message_events`
   and `outbox` depend on it; the `DETACH` checks that no row of either still references it, so a
   month with `outbox` rows left is kept until the drain has removed them, which is the order that is
-  wanted anyway. Until the drain lands (TD-05), every month with a queued message is kept.
+  wanted anyway. Since #66 the worker drains the outbox, so a month is dropped once its messages
+  are sent or given up and their rows acknowledged.
 - Opt-outs are never touched by retention, whatever their age: they are not partitioned.
 - A duplicate key is reported by the index of the partition (`messages_2026_12_pkey`), not by the
   parent's `messages_pkey`; code and tests that read the constraint name of a key violation must
@@ -141,7 +142,7 @@ schedule        the worker, hourly, one instance at a time (pg_try_advisory_xact
 
 ## How it is proven
 
-Each criterion of #10 that does not depend on the worker drain or on webhooks has a named test:
+Each criterion of #10 that does not depend on webhooks has a named test:
 
 | Criterion | Test |
 | --- | --- |
@@ -149,11 +150,12 @@ Each criterion of #10 that does not depend on the worker drain or on webhooks ha
 | The conversion migration runs on a seeded database without losing a row | `test/integration/schema-partitions.test.ts`, "007_partition_messages_by_month.sql › keeps every row of messages, message_events and outbox, in the partition of its month" (count and checksum per table) |
 | Months past retention are dropped whole, events first, without a `DELETE`; recent months, months ahead, default partitions and opt-outs stay | `test/integration/maintenance-retention.test.ts`, "retention by dropping monthly partitions" |
 | A month with undelivered work is never dropped | the same file, "skips and reports a month with a pending outbox row, and drops the others" |
+| A month is dropped once the drain has removed its outbox rows | the same file, "drops a month once the drain has delivered its messages and removed their outbox rows" (the drain is `PostgresMessageQueue` with `deliverMessage`, as `src/worker.ts` runs it) |
 | Idempotency keys expire after 24 hours, in batches | the same file, "idempotency key expiry" |
 | One maintenance run at a time | the same file, "one maintenance run at a time" |
 | The months ahead are created, and a missed month degrades to the default partition | `test/integration/schema-partitions.test.ts`, "npm run maintenance" and "stores a row whose month has no partition in the default partition" |
 | The hot queries stay on index scans with 100,000 seeded messages | `test/integration/hot-query-plans.test.ts`, "the hot queries, with 100,000 seeded messages" and "the indexes of the tables the hot queries read" |
 | The pools fit the connection budget, and nothing on the pooled path keeps session state | `test/unit/config.test.ts` (pool sizes), `test/unit/infrastructure/session-state.test.ts`, and `test/integration/pgbouncer.test.ts` where `PGBOUNCER_URL` is set (TD-14) |
 
-The criteria that depend on the worker drain or on webhooks wait for the last two sub-issues of #10;
-they are listed in [tech-debt.md](../tech-debt.md), TD-15 and TD-16.
+The criteria that depend on webhooks wait for the last sub-issue of #10; they are listed in
+[tech-debt.md](../tech-debt.md), TD-16. Those of the worker drain (TD-15) were closed by #66.

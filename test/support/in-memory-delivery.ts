@@ -1,0 +1,134 @@
+import type { DeliveryScope, DeliveryUnitOfWork, MessageKey } from '../../src/application/ports.js';
+import { Message, type MessageEvent, type MessageSnapshot } from '../../src/domain/message.js';
+
+/** A message as the in-memory store keeps it: what `restore` needs, and every event, oldest first. */
+export interface DeliveryRecord {
+  readonly snapshot: MessageSnapshot;
+  readonly events: readonly MessageEvent[];
+}
+
+/** The key of a message, as the table's primary key makes it: id and creation time. */
+function keyOf(key: MessageKey): string {
+  return `${key.messageId}@${key.messageCreatedAt.toISOString()}`;
+}
+
+/** The snapshot of `message`, as the store would give it back. */
+function snapshotOf(message: Message): MessageSnapshot {
+  return {
+    id: message.id,
+    accountId: message.accountId,
+    channel: message.channel,
+    recipient: message.recipient.value,
+    content: message.content,
+    scheduledAt: message.scheduledAt,
+    metadata: message.metadata,
+    acceptedAt: message.acceptedAt,
+    status: message.status,
+    attempts: message.attempts,
+    lastProvider: message.lastProvider,
+  };
+}
+
+/**
+ * Messages in a `Map`, changed only by runs that resolve: a run's saves are staged and applied when
+ * it resolves, and dropped when it throws. Runs take turns, as the row lock makes deliveries of one
+ * message take turns in PostgreSQL.
+ */
+export class InMemoryDeliveryUnitOfWork implements DeliveryUnitOfWork {
+  /** Every stored message, by id and creation time. */
+  readonly records = new Map<string, DeliveryRecord>();
+
+  /** How many runs committed. */
+  commits = 0;
+
+  #turn: Promise<unknown> = Promise.resolve();
+
+  /** Stores a new message, with every event it recorded. */
+  add(message: Message): void {
+    this.records.set(
+      keyOf({
+        messageId: message.id,
+        messageCreatedAt: message.acceptedAt,
+      }),
+      {
+        snapshot: snapshotOf(message),
+        events: message.events,
+      },
+    );
+  }
+
+  /** The stored message with this id, whatever its creation time. */
+  find(messageId: string): DeliveryRecord | undefined {
+    return [...this.records.values()].find((record) => record.snapshot.id === messageId);
+  }
+
+  /** {@inheritDoc DeliveryUnitOfWork.run} */
+  run<Result>(work: (scope: DeliveryScope) => Promise<Result>): Promise<Result> {
+    const result = this.#turn.then(async () => this.#runNow(work));
+
+    this.#turn = result.catch(() => undefined);
+
+    return result;
+  }
+
+  async #runNow<Result>(work: (scope: DeliveryScope) => Promise<Result>): Promise<Result> {
+    const staged = new Map<string, DeliveryRecord>();
+    const saved = new WeakMap<Message, number>();
+
+    const read = (key: string): DeliveryRecord | undefined => staged.get(key) ?? this.records.get(key);
+
+    const scope: DeliveryScope = {
+      load: (key) => {
+        const record = read(keyOf(key));
+
+        return Promise.resolve(record === undefined ? null : Message.restore(record.snapshot));
+      },
+      save: (message) => {
+        const key = keyOf({
+          messageId: message.id,
+          messageCreatedAt: message.acceptedAt,
+        });
+
+        const record = read(key);
+
+        if (record === undefined) {
+          return Promise.reject(new Error(`no message ${message.id}`));
+        }
+
+        staged.set(
+          key,
+          {
+            snapshot: snapshotOf(message),
+            events: [
+              ...record.events,
+              ...message.events.slice(saved.get(message) ?? 0),
+            ],
+          },
+        );
+
+        saved.set(
+          message,
+          message.events.length,
+        );
+
+        return Promise.resolve();
+      },
+    };
+
+    const result = await work(scope);
+
+    for (const [
+      key,
+      record,
+    ] of staged) {
+      this.records.set(
+        key,
+        record,
+      );
+    }
+
+    this.commits += 1;
+
+    return result;
+  }
+}

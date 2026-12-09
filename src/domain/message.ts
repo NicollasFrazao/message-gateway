@@ -16,9 +16,13 @@ import {
   DeviceToken,
   EmailAddress,
   PhoneNumber,
+  parseRecipient,
   type Recipient,
 } from './recipient.js';
 import { parseStringMap } from './string-map.js';
+
+/** The content of a message, of whichever channel. */
+type MessageContent = EmailContent | SmsContent | PushContent;
 
 /** How large the metadata of a message may be. */
 export const METADATA_LIMITS = {
@@ -115,9 +119,37 @@ interface MessageProperties {
   accountId: string;
   channel: Channel;
   recipient: Recipient;
-  content: EmailContent | SmsContent | PushContent;
+  content: MessageContent;
   scheduledAt: Date | null;
   metadata: Readonly<Record<string, string>>;
+}
+
+/**
+ * A stored message, as {@link Message.restore} rebuilds it: its validated parts and where it is in its
+ * delivery, without its events.
+ */
+export interface MessageSnapshot {
+  readonly id: string;
+  readonly accountId: string;
+  readonly channel: Channel;
+  /** The normalised recipient, as stored. */
+  readonly recipient: string;
+  readonly content: MessageContent;
+  readonly scheduledAt: Date | null;
+  readonly metadata: Readonly<Record<string, string>>;
+  /** When the message was accepted, which is part of its key. */
+  readonly acceptedAt: Date;
+  readonly status: MessageStatus;
+  readonly attempts: number;
+  /** The provider of the latest attempt, or `null` before the first one. */
+  readonly lastProvider: string | null;
+}
+
+/** Where a message is in its delivery: what changes after it is created. */
+interface DeliveryState {
+  status: MessageStatus;
+  attempts: number;
+  provider: string | null;
 }
 
 /**
@@ -170,9 +202,9 @@ function parseDelivery(draft: MessageDraft): Pick<MessageProperties, 'recipient'
  * One piece of content for one recipient on one channel, and where it is in its delivery.
  *
  * @remarks
- * Created only through {@link Message.create}, which validates every field. The status changes only
- * through the transition methods, each of which refuses a move the state machine does not allow
- * and records a {@link MessageEvent}.
+ * Created through {@link Message.create}, which validates every field, or rebuilt from the store
+ * through {@link Message.restore}. The status changes only through the transition methods, each of
+ * which refuses a move the state machine does not allow and records a {@link MessageEvent}.
  */
 export class Message {
   readonly id: string;
@@ -183,7 +215,7 @@ export class Message {
 
   readonly recipient: Recipient;
 
-  readonly content: EmailContent | SmsContent | PushContent;
+  readonly content: MessageContent;
 
   /** When the message should be sent, or `null` for as soon as possible. */
   readonly scheduledAt: Date | null;
@@ -201,9 +233,12 @@ export class Message {
 
   readonly #events: MessageEvent[] = [];
 
+  // A restored message starts from its stored state and records nothing
+  // until it moves: its earlier events are in the store already.
   private constructor(
     properties: MessageProperties,
     acceptedAt: Date,
+    restored?: DeliveryState,
   ) {
     this.id = properties.id;
     this.accountId = properties.accountId;
@@ -214,10 +249,18 @@ export class Message {
     this.metadata = properties.metadata;
     this.acceptedAt = acceptedAt;
 
-    this.#record(
-      acceptedAt,
-      null,
-    );
+    if (restored === undefined) {
+      this.#record(
+        acceptedAt,
+        null,
+      );
+
+      return;
+    }
+
+    this.#status = restored.status;
+    this.#attempts = restored.attempts;
+    this.#provider = restored.provider;
   }
 
   /**
@@ -261,6 +304,48 @@ export class Message {
     );
   }
 
+  /**
+   * Rebuilds a stored message with its status, attempts and last provider, so its transitions keep
+   * guarding the state machine.
+   *
+   * @remarks
+   * The content is trusted as stored, since it was validated when the message was created; the
+   * recipient is parsed again for its channel, which leaves a normalised one unchanged. A restored
+   * message has no events until it moves: {@link Message.events} then holds only the new ones.
+   *
+   * @throws {@link InvalidMessageError} When the attempts are not a whole number of 0 or more.
+   * @throws {@link InvalidRecipientError} When the recipient does not parse for the channel.
+   */
+  static restore(snapshot: MessageSnapshot): Message {
+    if (
+      !Number.isInteger(snapshot.attempts)
+      || snapshot.attempts < 0
+    ) {
+      throw new InvalidMessageError('attempts is a whole number of 0 or more');
+    }
+
+    return new Message(
+      {
+        id: snapshot.id,
+        accountId: snapshot.accountId,
+        channel: snapshot.channel,
+        recipient: parseRecipient(
+          snapshot.channel,
+          snapshot.recipient,
+        ),
+        content: snapshot.content,
+        scheduledAt: snapshot.scheduledAt,
+        metadata: snapshot.metadata,
+      },
+      snapshot.acceptedAt,
+      {
+        status: snapshot.status,
+        attempts: snapshot.attempts,
+        provider: snapshot.lastProvider,
+      },
+    );
+  }
+
   /** The current status. */
   get status(): MessageStatus {
     return this.#status;
@@ -276,7 +361,10 @@ export class Message {
     return this.#provider;
   }
 
-  /** Every status change, oldest first, starting with `accepted`. */
+  /**
+   * Every status change this instance recorded, oldest first: from `accepted` for a created message,
+   * from the first move after the restore for a restored one.
+   */
   get events(): readonly MessageEvent[] {
     return [...this.#events];
   }

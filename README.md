@@ -9,8 +9,8 @@ Work in progress; the plan is in the [issues](https://github.com/NicollasFrazao/
 Today the service has its foundation and the HTTP baseline: accounts with API keys, Bearer
 authentication, problem details, request ids, snake_case JSON, strict validation, an OpenAPI 3.1
 document, liveness and readiness checks, opt-outs, and idempotent message submission that stores
-each message with its outbox record in one transaction. The worker process does not drain the
-outbox yet.
+each message with its outbox record in one transaction. The worker drains the outbox through
+simulated providers, with retries, expiry and a graceful shutdown.
 
 ## Run it
 
@@ -48,6 +48,10 @@ process with the variable's name.
 | `MIGRATION_DATABASE_URL` | `DATABASE_URL` when set, else `postgres://gateway:gateway@localhost:5432/gateway` | a `postgres://` or `postgresql://` URL: where `npm run migrate` connects; PostgreSQL directly, never PgBouncer in transaction mode |
 | `API_DATABASE_POOL_SIZE` | `10` | an integer ≥ 1: the most connections one API replica opens |
 | `WORKER_DATABASE_POOL_SIZE` | `3` | an integer ≥ 2: the most connections one worker opens |
+| `WORKER_CONCURRENCY` | `16` | an integer ≥ 1: the deliveries one worker handles at once |
+| `WORKER_SHUTDOWN_DEADLINE_MS` | `10000` | an integer ≥ 0: how long a stopping worker waits for deliveries in flight before releasing them |
+| `MESSAGE_TTL_SECONDS` | `86400` | an integer ≥ 1: how long after it is due a message may still be sent, then it fails as `expired` |
+| `RETRY_BASE_DELAY_MS`, `RETRY_MAX_DELAY_MS`, `RETRY_MAX_ATTEMPTS` | `1000`, `300000`, `5` | integers ≥ 1, the cap at least the base: the backoff and the most attempts a message gets |
 | `PORT` | `3000` | an integer from 1 to 65535 |
 | `LOG_LEVEL` | `info` | `trace`, `debug`, `info`, `warn`, `error`, `fatal`, `silent` |
 | `API_KEY_CACHE_TTL_SECONDS` | `30` | an integer ≥ 0: how long an API key lookup is cached (`0` turns it off), and so how long a revoked key keeps working |

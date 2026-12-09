@@ -38,6 +38,8 @@ Use these words in code, tests, logs and docs, with these meanings.
 | **attempt** | One call to a provider for one message, numbered from 1, with its result: `accepted`, `retryable` (a transient error or a timeout) or `permanent`. |
 | **route plan** | The providers of one channel, in the order they are tried. |
 | **retry** | A new attempt after a retryable result, scheduled with backoff, while attempts remain and before the message's deadline (`expiresAt`). |
+| **deadline** | When a message stops being worth sending: `MESSAGE_TTL_SECONDS` after it is due (`scheduled_at`, else `created_at`); past it, the message fails as `expired`. |
+| **redelivery** | A claimed record whose message was already handled, because a worker crashed before its ack or lost its lease; `deliverMessage` acknowledges it without calling a provider, or resumes the attempt left `sending` with the same idempotency key (`messageId:attempt`). |
 | **backoff** | The growing delay between retries: exponential, with full jitter (drawn between 0 and the cap). |
 | **failover** | Sending through another provider of the route plan when the one just tried failed or its breaker is open. |
 | **circuit breaker** (breaker) | Per-provider guard: `closed` until `failureThreshold` failures within `windowMs`, then `open` (no calls) for `cooldownMs`, then `half_open` (one probe decides: success closes it, failure opens it again). |

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { CHANNELS, type Channel } from './domain/channel.js';
 import { InvalidRoutePlanError } from './domain/errors.js';
+import type { RetryPolicy } from './domain/retry-policy.js';
 import { createRoutePlan, type RoutePlan } from './domain/routing.js';
 import type { LatencyDistribution } from './infrastructure/providers/simulated-provider.js';
 
@@ -29,6 +30,18 @@ const DEFAULT_IP_RATE_LIMIT_BURST = 40;
 const DEFAULT_MAX_QUEUE_LAG_SECONDS = 60;
 /** How many months of messages are kept, the current month included. */
 const DEFAULT_MESSAGE_RETENTION_MONTHS = 6;
+/** How long after it is due a message may still be sent: a day. */
+const DEFAULT_MESSAGE_TTL_SECONDS = 86_400;
+/** The cap on the delay before the first retry, in milliseconds. */
+const DEFAULT_RETRY_BASE_DELAY_MS = 1000;
+/** The cap on any retry delay, in milliseconds: five minutes. */
+const DEFAULT_RETRY_MAX_DELAY_MS = 300_000;
+/** The most attempts a message gets, the first one included. */
+const DEFAULT_RETRY_MAX_ATTEMPTS = 5;
+/** The deliveries one worker handles at once. */
+const DEFAULT_WORKER_CONCURRENCY = 16;
+/** How long a stopping worker waits for the deliveries in flight before it releases their rows. */
+const DEFAULT_WORKER_SHUTDOWN_DEADLINE_MS = 10_000;
 
 /** The simulated providers when `PROVIDERS` is unset, two per channel, with the channel each one delivers. */
 const DEFAULT_PROVIDERS: Readonly<Record<string, Channel>> = {
@@ -472,11 +485,26 @@ const schema = z.object({
   TRUST_PROXY: flag,
   MAX_QUEUE_LAG_SECONDS: positiveInteger(DEFAULT_MAX_QUEUE_LAG_SECONDS),
   MESSAGE_RETENTION_MONTHS: positiveInteger(DEFAULT_MESSAGE_RETENTION_MONTHS),
+  MESSAGE_TTL_SECONDS: positiveInteger(DEFAULT_MESSAGE_TTL_SECONDS),
+  RETRY_BASE_DELAY_MS: positiveInteger(DEFAULT_RETRY_BASE_DELAY_MS),
+  RETRY_MAX_DELAY_MS: positiveInteger(DEFAULT_RETRY_MAX_DELAY_MS),
+  RETRY_MAX_ATTEMPTS: positiveInteger(DEFAULT_RETRY_MAX_ATTEMPTS),
+  WORKER_CONCURRENCY: positiveInteger(DEFAULT_WORKER_CONCURRENCY),
+  WORKER_SHUTDOWN_DEADLINE_MS: integerAtLeast(
+    0,
+    DEFAULT_WORKER_SHUTDOWN_DEADLINE_MS,
+  ),
 }).refine(
   (env) => env.IP_RATE_LIMIT_BURST >= env.IP_RATE_LIMIT_PER_SECOND,
   {
     error: 'is at least IP_RATE_LIMIT_PER_SECOND',
     path: ['IP_RATE_LIMIT_BURST'],
+  },
+).refine(
+  (env) => env.RETRY_MAX_DELAY_MS >= env.RETRY_BASE_DELAY_MS,
+  {
+    error: 'is at least RETRY_BASE_DELAY_MS',
+    path: ['RETRY_MAX_DELAY_MS'],
   },
 );
 
@@ -551,6 +579,20 @@ export interface Config {
    * partitions are dropped by maintenance.
    */
   messageRetentionMonths: number;
+  /**
+   * How long, in seconds, after it is due (its schedule, or its acceptance) a message may still be
+   * sent; after that it fails as `expired`.
+   */
+  messageTtlSeconds: number;
+  /** How often and how far apart a failed attempt is retried. */
+  retryPolicy: RetryPolicy;
+  /** The deliveries one worker handles at once. */
+  workerConcurrency: number;
+  /**
+   * How long, in milliseconds, a worker that received SIGTERM waits for the deliveries in flight
+   * before it releases their outbox rows and closes its pool.
+   */
+  workerShutdownDeadlineMs: number;
   /** The simulated providers, in `PROVIDERS` order. */
   providers: readonly ProviderSettings[];
   /** The providers of each channel in the order they are tried, one plan per channel. */
@@ -613,6 +655,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     trustProxy: parsed.data.TRUST_PROXY,
     maxQueueLagSeconds: parsed.data.MAX_QUEUE_LAG_SECONDS,
     messageRetentionMonths: parsed.data.MESSAGE_RETENTION_MONTHS,
+    messageTtlSeconds: parsed.data.MESSAGE_TTL_SECONDS,
+    retryPolicy: {
+      baseDelayMs: parsed.data.RETRY_BASE_DELAY_MS,
+      maxDelayMs: parsed.data.RETRY_MAX_DELAY_MS,
+      maxAttempts: parsed.data.RETRY_MAX_ATTEMPTS,
+    },
+    workerConcurrency: parsed.data.WORKER_CONCURRENCY,
+    workerShutdownDeadlineMs: parsed.data.WORKER_SHUTDOWN_DEADLINE_MS,
     providers,
     routePlans,
   };
