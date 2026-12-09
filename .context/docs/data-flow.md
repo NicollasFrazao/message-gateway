@@ -179,11 +179,14 @@ src/migrate.ts -> loadConfig() -> createPool(DATABASE_URL, 1) -> migrate(pool)
 ## Today: the worker drains the outbox
 
 ```
-src/worker.ts -> PostgresMessageQueue.consume(deliverMessage, WORKER_MAX_IN_FLIGHT, signal,
-                 WORKER_SHUTDOWN_DEADLINE_MS)
+src/worker.ts -> PostgresMessageQueue.consume(deliverEach(deliverMessage), WORKER_MAX_IN_FLIGHT,
+                 signal, WORKER_SHUTDOWN_DEADLINE_MS)
 claim   UPDATE outbox SET locked_until = now + 60 s, claim_token = new uuid
           FROM (SELECT due rows, lease absent or over, ORDER BY available_at FOR UPDATE SKIP LOCKED)
-deliverMessage(claim)
+          up to the free slots: the claimed batch, handed to the handler in one call
+deliverEach(batch)                  deliverMessage for every delivery of the batch at once; one that
+                                    throws is logged and gets retry_later in 5 s, alone
+deliverMessage(claim)               per delivery, each with its own transactions
   transaction 1   BEGIN READ COMMITTED                 (PostgresDeliveryUnitOfWork, one pool client)
     SELECT ... FROM messages WHERE id AND created_at FOR UPDATE -> Message.restore
       no row                     -> COMMIT; ack
@@ -222,10 +225,16 @@ deliverMessage(claim)
         permanent_error          -> fail(permanent_error); save; COMMIT; ack
         last attempt failed      -> fail(attempts_exhausted); save; COMMIT; ack
         retry past the deadline  -> fail(expired); save; COMMIT; ack
-verdict  ack: DELETE outbox; retry_later: available_at = at, attempts + 1;
-         release: clear the claim, and available_at = at when it has one
-         each fenced by claim_token: no row matched -> lost_lease, logged, nothing changed
-SIGTERM  stop claiming; wait up to WORKER_SHUTDOWN_DEADLINE_MS; release the rows still in flight;
+verdicts settled for the whole batch, in at most two statements, each fenced by claim_token:
+         DELETE FROM outbox USING unnest(keys, tokens) ... RETURNING          the acks
+         UPDATE outbox ... FROM unnest(keys, tokens, times, added attempts) ... RETURNING
+           retry_later: available_at = at, attempts + 1;
+           release: clear the claim, and available_at = at when it has one
+         a row not returned -> lost_lease for that row, logged, nothing changed; the rest apply
+         the handler throws, or gives the wrong number of verdicts -> every row of the batch
+         retried in 5 s, one handler_failed per row
+SIGTERM  stop claiming; wait up to WORKER_SHUTDOWN_DEADLINE_MS; release every row of the batches
+         still in flight, ignoring their late verdicts;
          wait for a maintenance run in flight; close the pool
 ```
 
@@ -233,13 +242,13 @@ Where it can fail, and what follows:
 
 | Failure point | What is committed | What happens next |
 | --- | --- | --- |
-| Crash or error before transaction 1 commits | nothing | the lease ends (or the handler's error retries the row in 5 s) and the message is `queued` again for the next claim |
+| Crash or error before transaction 1 commits | nothing | the lease ends (or the delivery's error retries its row alone in 5 s) and the message is `queued` again for the next claim |
 | Crash after transaction 1, before or during the call | `sending`, attempt *n* | the next claim makes attempt *n* again with the same key; a provider that took it answers its first result without sending again |
 | The provider is unreachable (`send` throws) | `sending`, attempt *n* | the row is due again in 5 s, and attempt *n* is made again with the same key |
 | Crash after transaction 2, before the verdict | the outcome (`sent`, `queued`, `failed`) | the next claim finds `sent` or `failed` and acknowledges without calling a provider, or `queued` and starts attempt *n + 1* |
 | The verdict arrives after the lease ended | the outcome | the verdict matches no row (`lost_lease`); whichever worker holds the row now decides from the committed status |
 | The database is unreachable while claiming or writing a verdict | as above | `store_failed` is logged; the lease ending makes the row due again |
-| SIGTERM with deliveries in flight | as above, per delivery | after `WORKER_SHUTDOWN_DEADLINE_MS` their rows are released, and the next worker resumes them from the committed status |
+| SIGTERM with deliveries in flight | as above, per delivery | after `WORKER_SHUTDOWN_DEADLINE_MS` every row of a batch still running is released, and the next worker resumes them from the committed status |
 
 ## The message path the phases build
 
@@ -256,15 +265,17 @@ POST (submit a message, Idempotency-Key)
   -> 201 with the message and its Location
 worker (any number of replicas)
   -> claim due outbox records under a lease (UPDATE ... FROM (SELECT ... FOR UPDATE SKIP LOCKED)),
-     each with a fresh claim token; a crashed worker's records come back when the lease ends
+     each with a fresh claim token, handed to the handler as one claimed batch; a crashed worker's
+     records come back when the lease ends
   -> pick a provider whose circuit breaker is closed; take a slot of its bulkhead, or release the
      record to wait in the queue when the provider is at its limit; call it
        success          -> message sent, status webhook queued
        transient error  -> retry later with backoff; repeated failures open the breaker -> failover
        permanent error  -> message failed, status webhook queued
   -> ack (delete the record), retry_later (due again at a time, one more attempt) or release
-     (due again at once, or at a time, no attempt counted), each fenced by the claim token: a verdict after a lost lease changes nothing
-  -> on shutdown: claim nothing more, wait for the handlers until a deadline, release the rest
+     (due again at once, or at a time, no attempt counted), settled for the whole batch at once, each
+     fenced by the claim token: a verdict after a lost lease changes nothing
+  -> on shutdown: claim nothing more, wait for the claimed batches until a deadline, release the rest
   -> deliver status webhooks, signed, with their own retries
 ```
 

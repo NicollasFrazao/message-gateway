@@ -61,10 +61,6 @@ const INSERT_MESSAGE = `
   INSERT INTO messages (id, account_id, channel, recipient, content, metadata, status, attempts, last_provider, scheduled_at, created_at)
   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`;
 
-const INSERT_EVENT = `
-  INSERT INTO message_events (message_id, message_created_at, seq, type, at, attempt, provider, reason)
-  VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`;
-
 /**
  * Many messages of one batch in one statement: each column is an array, and `unnest` turns the arrays
  * into rows. The batch id is the same for every row.
@@ -75,7 +71,7 @@ const INSERT_MESSAGES = `
     FROM unnest($1::text[], $2::text[], $4::text[], $5::text[], $6::jsonb[], $7::jsonb[], $8::text[], $9::integer[], $10::text[], $11::timestamptz[], $12::timestamptz[])
       AS m(id, account_id, channel, recipient, content, metadata, status, attempts, last_provider, scheduled_at, created_at)`;
 
-/** The events of many messages in one statement, as for {@link INSERT_MESSAGES}. */
+/** The events of one message or many in one statement, as for {@link INSERT_MESSAGES}. */
 const INSERT_EVENTS = `
   INSERT INTO message_events (message_id, message_created_at, seq, type, at, attempt, provider, reason)
   SELECT *
@@ -180,8 +176,8 @@ export class PostgresMessageRepository implements MessageRepository {
    * {@inheritDoc MessageRepository.insert}
    *
    * @remarks
-   * The message and its events are separate statements; on a pool they are not atomic, so the
-   * submission always calls this through its unit of work.
+   * Two statements, one per table, whatever the number of events. On a pool they are not atomic, so
+   * the submission always calls this through its unit of work.
    */
   async insert(message: Message): Promise<void> {
     await this.#pool.query(
@@ -201,24 +197,7 @@ export class PostgresMessageRepository implements MessageRepository {
       ],
     );
 
-    for (const [
-      index,
-      event,
-    ] of message.events.entries()) {
-      await this.#pool.query(
-        INSERT_EVENT,
-        [
-          message.id,
-          message.acceptedAt,
-          index + 1,
-          event.type,
-          event.at,
-          event.attempt,
-          event.provider,
-          event.reason,
-        ],
-      );
-    }
+    await this.#insertEvents([message]);
   }
 
   /**
@@ -254,6 +233,11 @@ export class PostgresMessageRepository implements MessageRepository {
       ],
     );
 
+    await this.#insertEvents(messages);
+  }
+
+  // The events of every message of `messages`, numbered from 1 within each, in one statement.
+  async #insertEvents(messages: readonly Message[]): Promise<void> {
     const events = messages.flatMap((message) => message.events.map((
       event,
       index,

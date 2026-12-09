@@ -1,5 +1,6 @@
 import type pg from 'pg';
 import { Bulkheads } from '../../src/application/bulkheads.js';
+import { deliverEach } from '../../src/application/deliver-batch.js';
 import { deliverMessage, type DeliveryDependencies } from '../../src/application/deliver-message.js';
 import type { BreakerStore, ConsumeSummary, DeliveryHandler, Provider, QueueIncident } from '../../src/application/ports.js';
 import { CHANNELS } from '../../src/domain/channel.js';
@@ -94,8 +95,9 @@ export function deliveryDependencies(setup: DrainSetup): DeliveryDependencies {
 }
 
 /**
- * Starts a worker's drain on `setup`: a new queue consumer that hands each claim to `deliverMessage`,
- * or to `handler` when given, until its controller aborts.
+ * Starts a worker's drain on `setup`: a new queue consumer that hands each delivery of a claimed batch
+ * to `deliverMessage`, or to `handler` when given, through `deliverEach` as `src/worker.ts` does,
+ * until its controller aborts. A delivery that throws is reported among the incidents as `handler_failed`.
  */
 export function startDrain(
   setup: DrainSetup,
@@ -126,15 +128,31 @@ export function startDrain(
     incidents,
     inFlight: () => inFlight,
     summary: queue.consume(
-      async (delivery) => {
-        inFlight += 1;
+      deliverEach(
+        async (delivery) => {
+          inFlight += 1;
 
-        try {
-          return await deliver(delivery);
-        } finally {
-          inFlight -= 1;
-        }
-      },
+          try {
+            return await deliver(delivery);
+          } finally {
+            inFlight -= 1;
+          }
+        },
+        {
+          clock: setup.clock,
+          failureRetryDelayMs: QUEUE_TIMING.failureRetryDelayMs,
+          onDeliveryFailed: (
+            delivery,
+            error,
+          ) => {
+            incidents.push({
+              kind: 'handler_failed',
+              delivery,
+              error,
+            });
+          },
+        },
+      ),
       {
         concurrency,
         signal: controller.signal,
