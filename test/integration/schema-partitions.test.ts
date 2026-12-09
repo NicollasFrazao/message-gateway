@@ -126,7 +126,11 @@ async function insertOutbox(
   );
 }
 
-/** The row count and a checksum of every row of `table`, in primary key order, whatever the column order. */
+/**
+ * The row count and a checksum of every row of `table`, in primary key order, whatever the column
+ * order. Null columns are left out, so a column a later migration adds, null on every old row (such
+ * as `outbox.locked_until` in 010), leaves the checksum as it was.
+ */
 async function contentsOf(
   db: pg.Pool,
   table: string,
@@ -139,7 +143,7 @@ async function contentsOf(
     rows: number;
     checksum: string;
   }>(`SELECT count(*)::int AS rows,
-             md5(coalesce(string_agg(to_jsonb(row_data)::text, ',' ORDER BY ${primaryKey}), '')) AS checksum
+             md5(coalesce(string_agg(jsonb_strip_nulls(to_jsonb(row_data))::text, ',' ORDER BY ${primaryKey}), '')) AS checksum
         FROM ${table} row_data`);
 
   return row ?? {
@@ -259,6 +263,7 @@ describe('007_partition_messages_by_month.sql', () => {
           '007_partition_messages_by_month.sql',
           '008_opt_outs_primary_key.sql',
           '009_hot_query_indexes.sql',
+          '010_outbox_claims.sql',
         ]);
 
         const after = await Promise.all(tables.map(([
@@ -418,6 +423,7 @@ describe('007_partition_messages_by_month.sql', () => {
       'messages_recipient_check',
       'messages_status_check',
       'outbox_attempts_check',
+      'outbox_claim_complete',
       'outbox_message_id_message_created_at_fkey',
       'outbox_partition_key_check',
       'outbox_pkey',

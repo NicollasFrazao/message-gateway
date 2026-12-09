@@ -173,16 +173,23 @@ POST (submit a message, Idempotency-Key)
   -> one transaction: claim the idempotency key, INSERT the message, INSERT its outbox record
   -> 201 with the message and its Location
 worker (any number of replicas)
-  -> claim due outbox records (SELECT ... FOR UPDATE SKIP LOCKED)
+  -> claim due outbox records under a lease (UPDATE ... FROM (SELECT ... FOR UPDATE SKIP LOCKED)),
+     each with a fresh claim token; a crashed worker's records come back when the lease ends
   -> pick a provider whose circuit breaker is closed; call it
        success          -> message sent, status webhook queued
        transient error  -> retry later with backoff; repeated failures open the breaker -> failover
        permanent error  -> message failed, status webhook queued
+  -> ack (delete the record), retry_later (due again at a time, one more attempt) or release
+     (due again at once), each fenced by the claim token: a verdict after a lost lease changes nothing
+  -> on shutdown: claim nothing more, wait for the handlers until a deadline, release the rest
   -> deliver status webhooks, signed, with their own retries
 ```
 
 PostgreSQL carries both the state and the queue ([ADR 0002](adr/0002-transactional-outbox-in-postgresql.md));
 the providers are simulated adapters behind one port ([ADR 0003](adr/0003-simulated-providers.md)).
+Delivery is at least once, so processing a record must be idempotent
+([ADR 0007](adr/0007-at-least-once-delivery-with-idempotent-processing.md)). The claiming half exists
+as `PostgresMessageQueue` (architecture.md, "Outbox claims"), not yet wired into the worker.
 
 ## External integrations
 

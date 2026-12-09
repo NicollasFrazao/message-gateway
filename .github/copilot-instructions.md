@@ -40,7 +40,7 @@ Two more readings, each with the moment it applies:
 | [Security](/.context/docs/security.md) | Threat model, what is out of scope, how to report a vulnerability |
 | [Tooling](/.context/docs/tooling.md) | Every npm script, hook and CI job, and what each one catches |
 | [Technical debt](/.context/docs/tech-debt.md) | Known gaps, with the reason they are still open |
-| [Decision records](/.context/docs/adr/README.md) | Why decision records, why a PostgreSQL outbox, why simulated providers, why recorded delivery events, why idempotency is stored with the response, why rate limits live in Redis and fail open, why messages are partitioned by month |
+| [Decision records](/.context/docs/adr/README.md) | Why decision records, why a PostgreSQL outbox, why simulated providers, why recorded delivery events, why idempotency is stored with the response, why rate limits live in Redis and fail open, why delivery is at least once under leases, why messages are partitioned by month |
 
 ## Agents and skills
 
@@ -58,11 +58,11 @@ Playbooks tailored to this repository, for agents that support them:
 - `src/create-account.ts` — entry point of `npm run account:create -- --name <name>`
 - `src/maintenance.ts` — entry point of `npm run maintenance`: the monthly partitions of the current month and the three after it, retention by dropping older months, idempotency key expiry
 - `src/http/` — Fastify app, the API conventions (problem details, request id, case mapping, zod validation, auth, rate limits, backpressure, OpenAPI) and the routes
-- `src/infrastructure/` — `pg` pool, database probe, migration runner, PostgreSQL repositories, the Redis client and probe, the Redis token bucket (the only home of `ioredis`), the in-process metrics counters, the outbox lag (`PostgresQueueStats`), the database maintenance (`PostgresDatabaseMaintenance`), `node:crypto` adapters
+- `src/infrastructure/` — `pg` pool, database probe, migration runner, PostgreSQL repositories, the Redis client and probe, the Redis token bucket (the only home of `ioredis`), the in-process metrics counters, the outbox lag (`PostgresQueueStats`), the outbox drain under leases (`PostgresMessageQueue`, over the loop in `lease-consumer.ts`), the database maintenance (`PostgresDatabaseMaintenance`), `node:crypto` adapters
 - `src/domain/` — the message model, accounts and the delivery rules
-- `src/application/` — the ports (repositories, the outbox, the submission unit of work, the rate limiter, metrics, queue stats, database maintenance) and the use cases (accounts, authentication, opt-outs, message submission, maintenance)
+- `src/application/` — the ports (repositories, the outbox, the submission unit of work, the rate limiter, metrics, queue stats, the message queue and its timer, database maintenance) and the use cases (accounts, authentication, opt-outs, message submission, maintenance)
 - `pgbouncer/` — the PgBouncer configuration of the docker compose: transaction mode, the pool sizes of the connection budget
-- `migrations/` — `NNN_description.sql`, applied in name order and recorded in `schema_migrations`; `messages` and `message_events` are partitioned by month since `007`
+- `migrations/` — `NNN_description.sql`, applied in name order and recorded in `schema_migrations`; `messages` and `message_events` are partitioned by month since `007`; `outbox` carries the drain's lease and claim token since `010`
 - `test/unit/`, `test/integration/` — Vitest; integration runs against a real PostgreSQL and Redis; `test/contract/` holds the suites both run against each repository
 - `eslint-rules/` — local readability rules, with RuleTester tests
 - `scripts/` — `check-context-surfaces.mjs` (export and check of the agent surfaces and template gaps), `openapi-dump.ts` (the document `lint:openapi` lints)

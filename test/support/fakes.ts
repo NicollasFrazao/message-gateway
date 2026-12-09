@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { Clock, IdGenerator, KeyGenerator } from '../../src/application/ports.js';
+import type { Clock, IdGenerator, KeyGenerator, Timer } from '../../src/application/ports.js';
 
 /** A clock that stands still until a test moves it. */
 export class FakeClock implements Clock {
@@ -52,3 +52,106 @@ export function predictableKeys(): KeyGenerator {
 
 /** A well-formed API key that no repository holds. */
 export const UNKNOWN_API_KEY = `mgw_${'Z'.repeat(43)}`;
+
+/** A pending {@link ManualTimer.wait}. */
+interface PendingWait {
+  readonly ms: number;
+  readonly resolve: () => void;
+}
+
+/**
+ * A timer whose waits end only when a test fires them, or when their signal aborts; nothing sleeps.
+ */
+export class ManualTimer implements Timer {
+  readonly #pending = new Set<PendingWait>();
+
+  readonly #watchers = new Set<() => void>();
+
+  /** Registers a wait that {@link ManualTimer.fire} ends, or its signal does. */
+  wait(
+    ms: number,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    return new Promise((resolve) => {
+      if (signal?.aborted === true) {
+        resolve();
+
+        return;
+      }
+
+      const pending: PendingWait = {
+        ms,
+        resolve: () => {
+          this.#pending.delete(pending);
+          resolve();
+        },
+      };
+
+      this.#pending.add(pending);
+
+      signal?.addEventListener(
+        'abort',
+        pending.resolve,
+        { once: true },
+      );
+
+      for (const watcher of this.#watchers) {
+        watcher();
+      }
+    });
+  }
+
+  /** The durations of the waits not ended yet. */
+  get pending(): number[] {
+    return [...this.#pending].map((wait) => wait.ms);
+  }
+
+  /** Ends every pending wait. */
+  fire(): void {
+    for (const wait of [...this.#pending]) {
+      wait.resolve();
+    }
+  }
+
+  /** Resolves once some pending wait lasts `ms`, such as an idle poll or a shutdown deadline. */
+  async waitingFor(ms: number): Promise<void> {
+    await new Promise<void>((resolve) => {
+      const check = (): void => {
+        if (this.pending.includes(ms)) {
+          this.#watchers.delete(check);
+          resolve();
+        }
+      };
+
+      this.#watchers.add(check);
+      check();
+    });
+  }
+}
+
+/** Resolves after everything already queued to run has run, promise callbacks and I/O callbacks alike. */
+export async function nextTurn(): Promise<void> {
+  await new Promise((resolve) => {
+    setImmediate(resolve);
+  });
+}
+
+/** A promise and the functions that settle it, for a test to decide when a handler returns. */
+export interface Deferred<Value> {
+  readonly promise: Promise<Value>;
+  readonly resolve: (value: Value) => void;
+}
+
+/** Creates a {@link Deferred} not settled yet. */
+export function deferred<Value>(): Deferred<Value> {
+  let resolve: (value: Value) => void = () => undefined;
+
+  const promise = new Promise<Value>((settle) => {
+    resolve = settle;
+  });
+
+  return {
+    promise,
+    resolve,
+  };
+}

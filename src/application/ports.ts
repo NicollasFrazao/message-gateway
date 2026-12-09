@@ -520,6 +520,129 @@ export interface QueueStats {
   snapshot(): Promise<QueueSnapshot>;
 }
 
+/** Waits that a test can drive by hand, so the code that polls or waits for a deadline never sleeps in a test. */
+export interface Timer {
+  /**
+   * Resolves once `ms` milliseconds have passed, or at once when `signal` aborts, whichever comes
+   * first. It never rejects.
+   */
+  wait(
+    ms: number,
+    signal?: AbortSignal,
+  ): Promise<void>;
+}
+
+/** The delivery work of one outbox row, held by the consumer that claimed it until its lease expires. */
+export interface ClaimedDelivery {
+  readonly messageId: string;
+  /** The creation time of the message, which is part of its key. */
+  readonly messageCreatedAt: Date;
+  /** The account id, as the outbox stores it. */
+  readonly partitionKey: string;
+  /** The deliveries counted before this one: each `retry_later` adds one, `release` does not. */
+  readonly attempts: number;
+  /** When the lease ends and another consumer may claim the row, on the queue's clock. */
+  readonly leaseExpiresAt: Date;
+}
+
+/**
+ * What a handler decided about a delivery it was given.
+ *
+ * @remarks
+ * `ack` removes the row: the work is done, whatever its outcome. `retry_later` makes the row due at
+ * `at` and counts a delivery. `release` makes it due at once without counting one, for work the
+ * handler did not start.
+ */
+export type DeliveryVerdict =
+  | { readonly kind: 'ack' }
+  | {
+    readonly kind: 'retry_later';
+    readonly at: Date;
+  }
+  | { readonly kind: 'release' };
+
+/** Handles one claimed delivery and says what becomes of its row. */
+export type DeliveryHandler = (delivery: ClaimedDelivery) => Promise<DeliveryVerdict>;
+
+/**
+ * Something that went wrong while consuming, which the loop survived.
+ *
+ * @remarks
+ * `lost_lease`: the row's claim was no longer this consumer's when its verdict arrived (the lease
+ * expired and another consumer claimed it, or the row is gone), so the verdict changed nothing. `handler_failed`: the handler threw, and the row was retried as `retry_later` would.
+ * `store_failed`: claiming or applying a verdict failed; the lease expiring makes the row due again.
+ */
+export type QueueIncident =
+  | {
+    readonly kind: 'lost_lease';
+    readonly delivery: ClaimedDelivery;
+  }
+  | {
+    readonly kind: 'handler_failed';
+    readonly delivery: ClaimedDelivery;
+    readonly error: unknown;
+  }
+  | {
+    readonly kind: 'store_failed';
+    readonly error: unknown;
+  };
+
+/** How {@link MessageQueue.consume} runs. */
+export interface ConsumeOptions {
+  /** The most handlers running at once, a positive integer. */
+  readonly concurrency: number;
+  /** Stops the loop: nothing is claimed after it aborts. */
+  readonly signal: AbortSignal;
+  /** How long, after `signal` aborts, the handlers still running may take before their rows are released. */
+  readonly shutdownDeadlineMs: number;
+  /** Told about each {@link QueueIncident}, such as to log it; it must not throw. */
+  readonly onIncident?: (incident: QueueIncident) => void;
+}
+
+/** What one {@link MessageQueue.consume} did, counted when it returns. */
+export interface ConsumeSummary {
+  readonly acked: number;
+  readonly retried: number;
+  readonly released: number;
+  /** The verdicts that arrived after the claim was lost, and changed nothing. */
+  readonly lostLeases: number;
+}
+
+/**
+ * The outbox as the worker drains it: claims due rows under a lease and applies each handler's verdict.
+ *
+ * @remarks
+ * Delivery is at least once (ADR 0007): a row whose lease expires before its verdict arrives is
+ * claimed again, so a handler may see the same message twice and must be idempotent. Every verdict is
+ * fenced by the claim it answers: one that arrives after the claim was lost changes nothing.
+ */
+export interface MessageQueue {
+  /**
+   * Claims due rows and hands each one to `handler`, until `options.signal` aborts.
+   *
+   * @remarks
+   * On abort, it stops claiming, waits up to `shutdownDeadlineMs` for the handlers still running,
+   * then releases the rows of those that have not finished; their late verdicts are ignored. A
+   * handler that throws has its row retried, and the loop keeps running.
+   *
+   * @param handler - What to do with each claimed delivery.
+   * @param options - The concurrency, the stop signal and the shutdown deadline.
+   *
+   * @returns What was done, once the loop has stopped and the unfinished rows are released.
+   */
+  consume(
+    handler: DeliveryHandler,
+    options: ConsumeOptions,
+  ): Promise<ConsumeSummary>;
+
+  /**
+   * Returns how far behind the queue is, as {@link QueueStats.snapshot} does.
+   *
+   * @throws Whatever the store throws when it cannot be read.
+   */
+  stats(): Promise<QueueSnapshot>;
+}
+
 /**
  * What ensuring one month's partition of one table did.
  *

@@ -12,4 +12,5 @@ New records take the next number and today's date.
 | [0004](0004-delivery-state-machine-with-recorded-events.md) | Delivery state machine with recorded events | Accepted |
 | [0005](0005-idempotency-stored-with-the-response.md) | Idempotency stored with the response, in the submission transaction | Accepted |
 | [0006](0006-distributed-rate-limits-in-redis-failing-open.md) | Distributed rate limits in Redis, failing open | Accepted |
+| [0007](0007-at-least-once-delivery-with-idempotent-processing.md) | At-least-once delivery with idempotent processing: the outbox claimed under leases fenced by a claim token | Accepted |
 | [0011](0011-monthly-partitions-and-retention-by-dropping-partitions.md) | Monthly partitions of `messages` and `message_events`, and retention by dropping partitions | Accepted |
