@@ -49,6 +49,7 @@ Checked by `npm run check:architecture` (dependency-cruiser, `.dependency-cruise
 | `config-only-in-composition-roots` | The environment is read in one place, once, at startup. The roots are `src/api.ts`, `src/worker.ts`, `src/migrate.ts`, `src/create-account.ts` and `src/maintenance.ts`. |
 | `no-circular` | A cycle makes module load order matter. Type-only imports count too. |
 | `redis-only-in-infrastructure` | `ioredis` is an adapter detail: the rest of `src/` reaches Redis through the `RateLimiter` port and the `redis` probe. |
+| `pg-only-in-infrastructure` | `pg` is an adapter detail: the rest of `src/` reaches PostgreSQL through the application's ports and the database probe ([ADR 0012](adr/0012-postgresql-through-pg-and-plain-sql-without-an-orm.md)). |
 | `no-orphans`, `not-to-unresolvable`, `no-dev-dependencies-in-src`, `src-does-not-import-tests` | Dead modules, broken imports, production code that needs a devDependency, and tests leaking into the build. |
 
 ## What exists today

@@ -16,7 +16,7 @@ scaffoldVersion: "2.0.0"
 | --- | --- | --- |
 | `lint` | `eslint . --max-warnings 0` | type-aware errors, sonarjs bugs and smells, unused code, complexity, missing or uninformative TSDoc, a `TODO` without its issue, layout |
 | `typecheck` | `tsc --noEmit` | type errors, strict mode, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes` |
-| `check:architecture` | `depcruise src test` | layer violations (including `ioredis` outside `src/infrastructure/`), cycles, orphans, unresolvable imports |
+| `check:architecture` | `depcruise src test` | layer violations (including `ioredis` or `pg` outside `src/infrastructure/`), cycles, orphans, unresolvable imports |
 | `check:unused` | `knip` | unused files, exports, types and dependencies |
 | `lint:openapi` | `tsx scripts/openapi-dump.ts tmp/openapi.json`, then `redocly lint` (recommended rules, `redocly.yaml`, telemetry off) | an OpenAPI document that is not valid 3.1, or breaks Redocly's recommended rules |
 | `test` / `test:coverage` | Vitest, all projects (with the 80% gate) | behaviour |
