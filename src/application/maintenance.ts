@@ -125,7 +125,8 @@ export function oldestRetainedMonth(
     !Number.isInteger(retentionMonths)
     || retentionMonths < 1
   ) {
-    throw new RangeError(`retentionMonths must be a positive integer, got ${String(retentionMonths)}`);
+    // The value is left out of the message: it comes from the environment, and the worker logs this error.
+    throw new RangeError('retentionMonths must be a positive integer');
   }
 
   return monthAt(
