@@ -31,6 +31,11 @@ describe('loadConfig', () => {
       },
       workerConcurrency: 16,
       workerShutdownDeadlineMs: 10_000,
+      circuitBreaker: {
+        failureThreshold: 5,
+        windowMs: 30_000,
+        cooldownMs: 30_000,
+      },
       providers: DEFAULTS.providers,
       routePlans: DEFAULTS.routePlans,
     });
@@ -58,6 +63,9 @@ describe('loadConfig', () => {
       RETRY_MAX_ATTEMPTS: '3',
       WORKER_CONCURRENCY: '4',
       WORKER_SHUTDOWN_DEADLINE_MS: '0',
+      CIRCUIT_BREAKER_FAILURE_THRESHOLD: '3',
+      CIRCUIT_BREAKER_WINDOW_MS: '10000',
+      CIRCUIT_BREAKER_COOLDOWN_MS: '60000',
     })).toEqual({
       databaseUrl: 'postgresql://app:secret@db:5433/messages',
       migrationDatabaseUrl: 'postgresql://owner:secret@db-direct:5432/messages',
@@ -83,6 +91,11 @@ describe('loadConfig', () => {
       },
       workerConcurrency: 4,
       workerShutdownDeadlineMs: 0,
+      circuitBreaker: {
+        failureThreshold: 3,
+        windowMs: 10_000,
+        cooldownMs: 60_000,
+      },
       providers: DEFAULTS.providers,
       routePlans: DEFAULTS.routePlans,
     });
@@ -110,6 +123,9 @@ describe('loadConfig', () => {
       RETRY_MAX_ATTEMPTS: '',
       WORKER_CONCURRENCY: '',
       WORKER_SHUTDOWN_DEADLINE_MS: '',
+      CIRCUIT_BREAKER_FAILURE_THRESHOLD: '',
+      CIRCUIT_BREAKER_WINDOW_MS: '',
+      CIRCUIT_BREAKER_COOLDOWN_MS: '',
       PROVIDERS: '',
       PROVIDER_EMAIL_PRIMARY_LATENCY: '',
       PROVIDER_EMAIL_PRIMARY_SEED: '',
@@ -141,6 +157,9 @@ describe('loadConfig', () => {
     'RETRY_BASE_DELAY_MS',
     'RETRY_MAX_ATTEMPTS',
     'WORKER_CONCURRENCY',
+    'CIRCUIT_BREAKER_FAILURE_THRESHOLD',
+    'CIRCUIT_BREAKER_WINDOW_MS',
+    'CIRCUIT_BREAKER_COOLDOWN_MS',
   ])('refuses %s when it is not a positive integer', (name) => {
     expect(() => loadConfig({ [name]: '0' })).toThrow(new RegExp(`${name}: `));
     expect(() => loadConfig({ [name]: '1.5' })).toThrow(new RegExp(`${name}: `));

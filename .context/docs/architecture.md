@@ -59,7 +59,7 @@ Checked by `npm run check:architecture` (dependency-cruiser, `.dependency-cruise
 | `src/domain/` | The rules of delivery and the account, as pure code (below) |
 | `src/application/` | The ports and the account use cases (below) |
 | `src/worker/` | Nothing yet: the drain's loop is `lease-consumer.ts` in `src/infrastructure/`, and `src/worker.ts` wires it to `deliverMessage` |
-| `src/infrastructure/` | The `pg` pool, the database probe, the migration runner, the PostgreSQL repositories, the Redis client and probe (`redis.ts`), the token bucket (`redis-rate-limiter.ts`), the in-process counters (`in-process-metrics.ts`, exposed nowhere yet: TD-11), the database maintenance (`postgres-database-maintenance.ts`), the `node:crypto` adapters (`crypto-key-generator.ts`) and the system clock |
+| `src/infrastructure/` | The `pg` pool, the database probe, the migration runner, the PostgreSQL repositories, the Redis client and probe (`redis.ts`), the token bucket (`redis-rate-limiter.ts`), the circuit breakers (`redis-breaker-store.ts`), the `EVALSHA` runner both share (`redis-script.ts`), the in-process counters (`in-process-metrics.ts`, exposed nowhere yet: TD-11), the database maintenance (`postgres-database-maintenance.ts`), the `node:crypto` adapters (`crypto-key-generator.ts`) and the system clock |
 | `src/http/` | The Fastify app, the API conventions and the routes (below) |
 
 ### The domain
@@ -75,7 +75,7 @@ parameter), no package. Every refusal is a `DomainError` subclass with a stable 
 | `string-map.ts` | The flat, size-limited string map behind message metadata and push data |
 | `message.ts` | `Message`, its factory, `Message.restore(snapshot)`, which rebuilds a stored message with its status, attempts and last provider (and no events until it moves), and the delivery state machine, which records a `MessageEvent` per transition ([ADR 0004](adr/0004-delivery-state-machine-with-recorded-events.md)) |
 | `routing.ts` | `RoutePlan` per channel and `nextProvider`, which skips open breakers and the provider just tried |
-| `circuit-breaker.ts` | `CircuitBreaker`, an immutable value: closed, open, half-open |
+| `circuit-breaker.ts` | `CircuitBreaker`, an immutable value: closed, open, half-open; `restore(settings, memory)` rebuilds one from the `BreakerMemory` a store kept, and `cooldownEndsAt()` says when an open one lets a probe through |
 | `retry-policy.ts` | Result classification, exponential backoff with full jitter, attempts and the `expiresAt` deadline |
 | `fingerprint.ts` | `messageFingerprint`, the idempotency fingerprint of a normalised message; `batchFingerprint`, that of a batch's items as submitted |
 | `message-batch.ts` | `MessageBatch` (1 to 1000 items, `BATCH_MAX_ITEMS`), the four outcomes of an item (`BatchItemResult`) and the counts derived from them, so they always add up to the item count |
@@ -99,7 +99,7 @@ through ports.
 | `opt-outs.ts` | The opt-out use cases: create (idempotent), get, list, delete |
 | `messages.ts` | `submitMessage` (idempotent submission in one transaction, [ADR 0005](adr/0005-idempotency-stored-with-the-response.md)), `getMessage`, `listMessageEvents` and `listMessages` (each reads `limit + 1` rows), bound in `messageUseCases` |
 | `maintenance.ts` | `runMaintenance`, under `runExclusively` (`busy` when another instance holds it): the partitions of the current UTC month and the three after it, with the `blocked` ones apart; the partitions before the `retentionMonths` most recent months dropped, with the `kept` ones apart; the idempotency keys older than 24 hours expired. `monthsFrom(now, count)` and `oldestRetainedMonth(now, retentionMonths)`, pure `YYYY-MM` arithmetic; `maintenanceWarnings(outcome)`, the lines to log at `warn` |
-| `deliver-message.ts` | `deliverMessage(dependencies, delivery)`, the drain's handler: redelivery of a `sent` or final message is an `ack` with no provider call; a `queued` one starts an attempt (`nextProvider`, no breakers yet) committed as `sending` before the call; a `sending` one, left so by a crash, makes the same attempt again with the same idempotency key `messageId:attempt`; the result goes through `decideAfterAttempt` (`sent` → `ack`, retry → `queued` and `retry_later` at the backoff, give-up → `failed` with `permanent_error`, `attempts_exhausted` or `expired`); expiry is `MESSAGE_TTL_SECONDS` after `scheduled_at ?? created_at` |
+| `deliver-message.ts` | `deliverMessage(dependencies, delivery)`, the drain's handler: redelivery of a `sent` or final message is an `ack` with no provider call; a `queued` one reads the breakers of its route plan (`BreakerStore.read`) and starts an attempt (`nextProvider`) committed as `sending` before the call; a `sending` one, left so by a crash, makes the same attempt again with the same idempotency key `messageId:attempt`; the result goes through `decideAfterAttempt` (`sent` → `ack`, retry → `queued` and `retry_later` at the backoff, give-up → `failed` with `permanent_error`, `attempts_exhausted` or `expired`); expiry is `MESSAGE_TTL_SECONDS` after `scheduled_at ?? created_at`. Each call's outcome is recorded on its provider's breaker (see [Circuit breakers](#circuit-breakers)); when every breaker is open, no attempt is started and the verdict is `retry_later` at the earliest cooldown end |
 | `message-batches.ts` | `submitBatch` (each item validated and its key checked as a single submission's; one multi-row write per table in one transaction) and `getBatch`, bound in `messageBatchUseCases` |
 
 ### The HTTP layer
@@ -150,14 +150,16 @@ The conventions every route inherits are in [api-conventions.md](api-conventions
   on `DATABASE_URL`), builds the simulated providers, checks the database, and drains the outbox:
   `PostgresMessageQueue.consume` (lease 60 s, idle poll 500 ms, 5 s before a thrown delivery is due
   again, `WORKER_CONCURRENCY` at once) hands each claim to `deliverMessage`, wired with the
-  `PostgresDeliveryUnitOfWork`, the providers, the route plans, the system clock, the retry policy
-  (`RETRY_*`) and `MESSAGE_TTL_SECONDS`. Incidents are logged (`lost_lease` at `warn`, the others at
+  `PostgresDeliveryUnitOfWork`, the providers, the route plans, the `RedisBreakerStore` on its own
+  Redis client (`CIRCUIT_BREAKER_*`), the system clock, the retry policy (`RETRY_*`) and
+  `MESSAGE_TTL_SECONDS`; a breaker store that does not answer is logged at `warn`. Incidents are logged (`lost_lease` at `warn`, the others at
   `error`). It also runs `runMaintenance` at startup and every hour (a tick is skipped while a run is
   in flight, and only one instance of the fleet runs at a time) and logs each `maintenanceWarnings`
   line at `warn`. On `SIGINT` / `SIGTERM` it aborts the drain, which stops claiming, waits up to
   `WORKER_SHUTDOWN_DEADLINE_MS` for the deliveries in flight and releases the rows of those that
-  have not finished; then it waits for a maintenance run in flight, and only then closes the pool.
-- Both close the pool on `SIGINT` and `SIGTERM`; the API also quits its Redis client.
+  have not finished; then it waits for a maintenance run in flight, and only then closes the pool
+  and quits its Redis client.
+- Both close the pool and quit their Redis client on `SIGINT` and `SIGTERM`.
 - `src/migrate.ts` opens one connection on `MIGRATION_DATABASE_URL`, and `src/create-account.ts` one
   on `DATABASE_URL`. `createPool` has no default size: every root states its own, so the connection
   budget below is the sum of what the roots say.
@@ -249,6 +251,32 @@ three hooks:
 - The account's rate limit travels with the key lookup (`findActiveByHash` joins `accounts`) and is
   cached with it, so a changed limit applies once the cached entry expires.
 
+## Circuit breakers
+
+```ts
+interface BreakerStore {
+  read(plan: RoutePlan): Promise<ReadonlyMap<string, CircuitBreaker>>;   // closed when never recorded
+  record(provider: string, outcome: 'success' | 'failure', now: Date): Promise<void>;
+}
+// both throw BreakerStoreUnavailableError when the store does not answer
+```
+
+- One breaker per provider, with the same `CircuitBreakerSettings` for all, from
+  `CIRCUIT_BREAKER_FAILURE_THRESHOLD`, `CIRCUIT_BREAKER_WINDOW_MS` and `CIRCUIT_BREAKER_COOLDOWN_MS`.
+  The time is the worker's clock, passed in; the state is the domain's `CircuitBreaker.stateAt`.
+- `RedisBreakerStore` (`src/infrastructure/redis-breaker-store.ts`) keeps the domain's
+  `BreakerMemory` as JSON in `circuit_breaker:<provider>`, never expiring. `read` is one `MGET` of the
+  plan's keys; `record` is one Lua script, by `EVALSHA` and, on `NOSCRIPT`, `EVAL`, that applies the
+  domain's `recordSuccess` / `recordFailure` atomically. A Redis failure, or a stored value that does
+  not parse, is a `BreakerStoreUnavailableError`.
+- `deliverMessage` reads the breakers before `nextProvider`, and records `failure` for a
+  `transient_error`, a `timeout` or a `send` that throws, `success` for `accepted` and
+  `permanent_error`, and nothing for `rate_limited`. On a `BreakerStoreUnavailableError` it calls
+  `onBreakersUnavailable` and goes on as if every breaker were closed.
+- `InMemoryBreakerStore` (`test/support/in-memory-breaker-store.ts`) keeps domain breakers in a map;
+  both run `test/contract/breaker-store.contract.ts`.
+- Why Redis, the worker's clock and failing open: [ADR 0013](adr/0013-circuit-breakers-shared-in-redis-failing-open.md).
+
 ## Backpressure
 
 ```ts
@@ -306,6 +334,9 @@ schema. Every invalid variable is reported at once and stops the process at star
 | `RETRY_MAX_ATTEMPTS` | `5` | integer ≥ 1; the most attempts a message gets, the first one included; then it fails as `attempts_exhausted` |
 | `WORKER_CONCURRENCY` | `16` | integer ≥ 1; the deliveries one worker handles at once |
 | `WORKER_SHUTDOWN_DEADLINE_MS` | `10000` | integer ≥ 0; how long a stopping worker waits for the deliveries in flight before it releases their outbox rows and closes its pool |
+| `CIRCUIT_BREAKER_FAILURE_THRESHOLD` | `5` | integer ≥ 1; how many failed calls within the window open a provider's breaker |
+| `CIRCUIT_BREAKER_WINDOW_MS` | `30000` | integer ≥ 1; how far back the failures that open a breaker are counted |
+| `CIRCUIT_BREAKER_COOLDOWN_MS` | `30000` | integer ≥ 1; how long an open breaker refuses calls before it lets one probe through |
 | `ROUTE_EMAIL`, `ROUTE_SMS`, `ROUTE_PUSH` | the channel's providers, in `PROVIDERS` order | the route plan of the channel; a provider that is not configured, or of another channel, stops the process at startup |
 
 An empty variable counts as unset.

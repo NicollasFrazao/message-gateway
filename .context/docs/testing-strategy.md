@@ -71,7 +71,13 @@ budget) is mapped to the test that proves it in
   through PgBouncer too in `pgbouncer.test.ts`). The queue's cases drive a `FakeClock` and a
   `ManualTimer`, so none sleeps. Its fixture's `advance(ms)` moves the fake clock in memory and sleeps
   on Redis, whose `TIME` is the clock; the rate limiter runs in memory in the unit runner and on Redis
-  in `test/integration/redis-rate-limiter.test.ts`. `test/unit/repositories.in-memory.test.ts` and
+  in `test/integration/redis-rate-limiter.test.ts`. The `BreakerStore` contract
+  (`breaker-store.contract.ts`: closed when never recorded, opens at the threshold and half-opens at
+  the cooldown's end, failures out of the window forgotten, a success while closed keeps the count, a
+  half-open probe closes or reopens it, a late outcome while open changes nothing, one breaker per
+  provider) passes the time in, so it runs on a fake clock in memory
+  (`test/unit/breaker-store.in-memory.test.ts`) and on Redis
+  (`test/integration/redis-breaker-store.test.ts`) alike. `test/unit/repositories.in-memory.test.ts` and
   `test/integration/repositories.postgres.test.ts` run every case with `it.each`, so the in-memory
   fakes the unit tests trust behave like PostgreSQL.
 - `test/integration/http/setup.ts` — `integrationApp(pool, { cacheTtlMs?, clock?, queueStats?, maxQueueLagSeconds?, ... })` builds the app
@@ -142,6 +148,7 @@ cannot drift from the API.
 | `create-account.test.ts` | the stored `key_hash` is the SHA-256 of the key, and the key is nowhere in the table |
 | `http/auth.test.ts` | a created key authenticates; missing, malformed and unknown keys get 401 + `WWW-Authenticate: Bearer`; a revoked key works until the 1 s TTL, then 401 |
 | `http/account.test.ts` | `GET /v1/account` in snake_case; two keys see two accounts; a query parameter cannot name another account |
+| `redis-breaker-store.test.ts` | the breaker store contract on Redis; a worker on another Redis client that never saw the primary's failures routes to the backup (`deliverMessage` over the in-memory unit of work); the key holds the domain's memory as JSON and does not expire; 40 failures recorded at once by two clients are all kept; after `SCRIPT FLUSH`, `record` still works through one `EVAL`; a client on a dead socket path, and a stored value that does not parse, reject with `BreakerStoreUnavailableError` |
 | `redis-rate-limiter.test.ts` | the rate limiter contract on Redis; two limiters on two clients share one bucket; the key is prefixed and expires once the bucket would be full; after `SCRIPT FLUSH`, `consume` still works through one `EVAL`; a client on a dead socket path, and a script error, reject with `RateLimiterUnavailableError` |
 | `http/rate-limit.test.ts` | two apps on one Redis exhaust an account's burst together, then 429 + `Retry-After`; invalid keys from one address get 429 with at most the IP burst of `findActiveByHash` calls; a limiter on a dead socket lets the request through with one `warn` and one count, or 503 + `Retry-After` when failing closed |
 | `http/backpressure.test.ts` | empties the outbox first (every other read of it is per account); a submission below `MAX_QUEUE_LAG_SECONDS` is 201; with its outbox row back-dated past it by raw SQL, `POST /v1/messages` is 503 `queue_lagging` + `Retry-After` and `RateLimit`, while `GET /v1/messages` is 200; back-dated below it, 201 again. The stats run on a `FakeClock` moved past the 1 s cache between steps |

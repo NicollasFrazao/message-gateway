@@ -1,10 +1,12 @@
 import type { Account, RateLimit } from '../domain/account.js';
 import type { Channel } from '../domain/channel.js';
+import type { CircuitBreaker } from '../domain/circuit-breaker.js';
 import type { EmailContent, PushContent, SmsContent } from '../domain/content.js';
 import type { BatchCounts, BatchItemResult, MessageBatch } from '../domain/message-batch.js';
 import type { Message, MessageEvent, MessageStatus } from '../domain/message.js';
 import type { OptOut } from '../domain/opt-out.js';
 import type { ProviderResult } from '../domain/retry-policy.js';
+import type { RoutePlan } from '../domain/routing.js';
 
 /** Where accounts are stored. */
 export interface AccountRepository {
@@ -837,4 +839,41 @@ export interface Provider {
    * @throws Whatever the provider's transport throws when it cannot be reached.
    */
   send(request: ProviderRequest): Promise<ProviderResponse>;
+}
+
+/**
+ * How a call to a provider bears on its breaker: it answered (`success`), or it failed in a way that
+ * says the provider is unwell (`failure`).
+ */
+export type BreakerOutcome = 'success' | 'failure';
+
+/**
+ * The circuit breaker of every provider, shared by every worker that reads and records them.
+ *
+ * @remarks
+ * Every breaker has the same settings, given to the store when it is built. A provider whose breaker
+ * was never recorded is closed. Time is the caller's, passed in, never the store's: the breaker's
+ * arithmetic is the domain's {@link CircuitBreaker}, and a fake clock drives it in the tests.
+ */
+export interface BreakerStore {
+  /**
+   * Reads the breaker of every provider of `plan`.
+   *
+   * @returns One breaker per provider of the plan, closed for a provider never recorded.
+   *
+   * @throws {@link BreakerStoreUnavailableError} When the store behind the breakers cannot answer.
+   */
+  read(plan: RoutePlan): Promise<ReadonlyMap<string, CircuitBreaker>>;
+
+  /**
+   * Records the outcome of a call to `provider` at `now`, read and written back in one atomic step,
+   * so two workers recording at once never lose one of the outcomes.
+   *
+   * @throws {@link BreakerStoreUnavailableError} When the store behind the breakers cannot answer.
+   */
+  record(
+    provider: string,
+    outcome: BreakerOutcome,
+    now: Date,
+  ): Promise<void>;
 }

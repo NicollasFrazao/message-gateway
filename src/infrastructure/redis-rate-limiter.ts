@@ -1,8 +1,8 @@
-import { createHash } from 'node:crypto';
 import type { Redis } from 'ioredis';
 import { RateLimiterUnavailableError } from '../application/errors.js';
 import type { RateLimitDecision, RateLimiter } from '../application/ports.js';
 import type { RateLimit } from '../domain/account.js';
+import { defineScript, runScript } from './redis-script.js';
 
 const MICROSECONDS_PER_SECOND = 1_000_000;
 
@@ -30,7 +30,7 @@ const REPLY_LENGTH = 4;
  * It returns whether the consume was allowed (1 or 0), the whole tokens left, and the microseconds
  * until the bucket is full and until the same cost could pass.
  */
-const TOKEN_BUCKET_SCRIPT = `
+const TOKEN_BUCKET_SCRIPT = defineScript(`
 local burst = tonumber(ARGV[1])
 local rate = tonumber(ARGV[2])
 local cost = tonumber(ARGV[3])
@@ -68,10 +68,7 @@ redis.call('HSET', KEYS[1], 'tokens', tokens, 'ts', now)
 redis.call('PEXPIRE', KEYS[1], math.max(1, math.ceil(full_in / 1000)))
 
 return { allowed, math.floor(tokens), full_in, retry_in }
-`;
-
-// eslint-disable-next-line sonarjs/hashing -- SHA-1 is how EVALSHA names a script, not a security hash.
-const TOKEN_BUCKET_SHA = createHash('sha1').update(TOKEN_BUCKET_SCRIPT).digest('hex');
+`);
 
 /** The four integers the script returns. */
 type ScriptReply = [number, number, number, number];
@@ -134,35 +131,18 @@ export class RedisRateLimiter implements RateLimiter {
     args: readonly number[],
   ): Promise<ScriptReply> {
     try {
-      const reply = await this.#redis.evalsha(
-        TOKEN_BUCKET_SHA,
-        1,
+      const reply = await runScript(
+        this.#redis,
+        TOKEN_BUCKET_SCRIPT,
         key,
-        ...args,
-      ).catch(async (error: unknown) => {
-        if (!isNoScript(error)) {
-          throw error;
-        }
-
-        return this.#redis.eval(
-          TOKEN_BUCKET_SCRIPT,
-          1,
-          key,
-          ...args,
-        );
-      });
+        args,
+      );
 
       return toScriptReply(reply);
     } catch (error) {
       throw new RateLimiterUnavailableError(error);
     }
   }
-}
-
-/** Tells whether Redis refused `EVALSHA` because it does not hold the script. */
-function isNoScript(error: unknown): boolean {
-  return error instanceof Error
-    && error.message.startsWith('NOSCRIPT');
 }
 
 /**

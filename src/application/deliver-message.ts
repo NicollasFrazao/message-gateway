@@ -1,11 +1,14 @@
 import type { Channel } from '../domain/channel.js';
 import type { CircuitBreaker } from '../domain/circuit-breaker.js';
+import { BreakerStoreUnavailableError } from './errors.js';
 import type { Message } from '../domain/message.js';
 import type { ProviderResult, RetryPolicy } from '../domain/retry-policy.js';
-import { decideAfterAttempt, isExpired } from '../domain/retry-policy.js';
+import { classifyResult, decideAfterAttempt, isExpired } from '../domain/retry-policy.js';
 import type { RoutePlan } from '../domain/routing.js';
 import { nextProvider } from '../domain/routing.js';
 import type {
+  BreakerOutcome,
+  BreakerStore,
   ClaimedDelivery,
   Clock,
   DeliveryScope,
@@ -23,8 +26,7 @@ const EXPIRED = 'expired';
 
 const ACK: DeliveryVerdict = { kind: 'ack' };
 
-// Circuit breakers come in a later sub-issue of #5; until then every
-// provider is treated as closed.
+/** The breakers while their store is unavailable: none, so every provider counts as closed (ADR 0013). */
 const NO_BREAKERS: ReadonlyMap<string, CircuitBreaker> = new Map();
 
 /** What {@link deliverMessage} needs. */
@@ -35,6 +37,13 @@ export interface DeliveryDependencies {
   /** The providers of each channel, in the order they are tried. */
   readonly routePlans: ReadonlyMap<Channel, RoutePlan>;
   readonly clock: Clock;
+  /** The circuit breaker of every provider, shared with every other worker. */
+  readonly breakers: BreakerStore;
+  /**
+   * Hears each time the breaker store did not answer and delivery went on as if every breaker were
+   * closed, such as to log it.
+   */
+  readonly onBreakersUnavailable: (error: BreakerStoreUnavailableError) => void;
   /** How often, how far apart and until when a message is retried. */
   readonly retryPolicy: RetryPolicy;
   /** How long after it is due, its schedule or its acceptance, a message may still be sent. */
@@ -92,6 +101,82 @@ function verdict(value: DeliveryVerdict): Preparation {
 }
 
 /**
+ * Reads the breakers of `plan`, or none, so every provider counts as closed, when their store does not
+ * answer.
+ *
+ * @throws Whatever the store throws other than {@link BreakerStoreUnavailableError}.
+ */
+async function readBreakers(
+  dependencies: DeliveryDependencies,
+  plan: RoutePlan,
+): Promise<ReadonlyMap<string, CircuitBreaker>> {
+  try {
+    return await dependencies.breakers.read(plan);
+  } catch (error) {
+    if (!(error instanceof BreakerStoreUnavailableError)) {
+      throw error;
+    }
+
+    dependencies.onBreakersUnavailable(error);
+
+    return NO_BREAKERS;
+  }
+}
+
+/**
+ * Records the outcome of a call on the provider's breaker; an unavailable store is reported and
+ * otherwise ignored, as the outcome of one call is not worth failing a delivery for.
+ *
+ * @throws Whatever the store throws other than {@link BreakerStoreUnavailableError}.
+ */
+async function recordOutcome(
+  dependencies: DeliveryDependencies,
+  provider: string,
+  outcome: BreakerOutcome,
+): Promise<void> {
+  try {
+    await dependencies.breakers.record(
+      provider,
+      outcome,
+      dependencies.clock.now(),
+    );
+  } catch (error) {
+    if (!(error instanceof BreakerStoreUnavailableError)) {
+      throw error;
+    }
+
+    dependencies.onBreakersUnavailable(error);
+  }
+}
+
+/**
+ * Tells how a provider's answer bears on its breaker, or `null` when it does not.
+ *
+ * @remarks
+ * A permanent error is about the message, such as a recipient that does not exist, and the provider
+ * answered it: a success for the breaker. A rate-limited call was not attempted, so it says nothing.
+ */
+function breakerOutcomeOf(response: ProviderResponse): BreakerOutcome | null {
+  if (response.kind === 'rate_limited') {
+    return null;
+  }
+
+  return classifyResult(response) === 'retryable' ? 'failure' : 'success';
+}
+
+/** Returns the earliest time one of `providers`' open breakers lets a probe through, or `null` when none is open. */
+function earliestCooldownEnd(
+  providers: readonly string[],
+  breakers: ReadonlyMap<string, CircuitBreaker>,
+): Date | null {
+  const ends = providers
+    .map((provider) => breakers.get(provider)?.cooldownEndsAt()?.getTime())
+    .filter((end) => end !== undefined);
+
+  return ends.length === 0 ? null : new Date(Math.min(...ends));
+}
+
+/**
  * Starts a new attempt at a queued message, or fails it when its deadline has passed.
  *
  * @throws {@link Error} When the message's channel has no route plan.
@@ -126,17 +211,26 @@ async function startAttempt(
     throw new Error(`no route plan for ${message.channel}`);
   }
 
+  const breakers = await readBreakers(
+    dependencies,
+    plan,
+  );
+
   const choice = nextProvider(
     plan,
     message.lastProvider === null ? [] : [message.lastProvider],
-    NO_BREAKERS,
+    breakers,
     now,
   );
 
   if (choice.kind === 'none') {
+    // No attempt is started, so none is counted against the message.
     return verdict({
       kind: 'retry_later',
-      at: new Date(now.getTime() + dependencies.retryPolicy.baseDelayMs),
+      at: earliestCooldownEnd(
+        choice.openProviders,
+        breakers,
+      ) ?? new Date(now.getTime() + dependencies.retryPolicy.baseDelayMs),
     });
   }
 
@@ -316,6 +410,56 @@ async function settle(
 }
 
 /**
+ * Sends a pending attempt to its provider and records the outcome on the provider's breaker.
+ *
+ * @remarks
+ * A provider that throws, as when it cannot be reached, is a failure for its breaker.
+ *
+ * @throws Whatever the provider throws, after recording the failure.
+ */
+async function send(
+  dependencies: DeliveryDependencies,
+  provider: Provider,
+  pending: PendingAttempt,
+): Promise<ProviderResponse> {
+  const { message } = pending;
+  let response: ProviderResponse;
+
+  try {
+    response = await provider.send({
+      messageId: message.id,
+      idempotencyKey: idempotencyKeyOf(
+        message.id,
+        pending.attempt,
+      ),
+      channel: message.channel,
+      recipient: message.recipient.value,
+      content: message.content,
+    });
+  } catch (error) {
+    await recordOutcome(
+      dependencies,
+      provider.name,
+      'failure',
+    );
+
+    throw error;
+  }
+
+  const outcome = breakerOutcomeOf(response);
+
+  if (outcome !== null) {
+    await recordOutcome(
+      dependencies,
+      provider.name,
+      outcome,
+    );
+  }
+
+  return response;
+}
+
+/**
  * Delivers one claimed message: starts or resumes its attempt, calls the provider, and records the
  * outcome, returning what becomes of its outbox row.
  *
@@ -329,7 +473,12 @@ async function settle(
  * the row due at the backoff's time, and a give-up (`permanent_error`, `attempts_exhausted`,
  * `expired`) fails it and acknowledges.
  *
- * @param dependencies - The unit of work, the providers and their route plans, the clock, the retry policy and the TTL.
+ * A new attempt goes to the first provider of the plan whose circuit breaker allows a call, moving
+ * past the one just tried. Each call's outcome is recorded on its provider's breaker, shared by every
+ * worker. When every breaker is open, no attempt is started and the row is due again when the first
+ * cooldown ends. While the breaker store does not answer, every breaker counts as closed (ADR 0013).
+ *
+ * @param dependencies - The unit of work, the providers, their route plans and breakers, the clock, the retry policy and the TTL.
  * @param delivery - The claimed outbox row.
  *
  * @returns The verdict on the row.
@@ -357,18 +506,11 @@ export async function deliverMessage(
     throw new Error(`provider ${preparation.provider} is not configured`);
   }
 
-  const { message } = preparation;
-
-  const response = await provider.send({
-    messageId: message.id,
-    idempotencyKey: idempotencyKeyOf(
-      message.id,
-      preparation.attempt,
-    ),
-    channel: message.channel,
-    recipient: message.recipient.value,
-    content: message.content,
-  });
+  const response = await send(
+    dependencies,
+    provider,
+    preparation,
+  );
 
   return dependencies.unitOfWork.run(async (scope) => settle(
     dependencies,

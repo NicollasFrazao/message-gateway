@@ -13,8 +13,15 @@ export interface CircuitBreakerSettings {
  */
 export type CircuitState = 'closed' | 'open' | 'half_open';
 
-/** What a breaker remembers: the recent failures while closed, or since when it is open. */
-type BreakerMemory =
+/**
+ * What a breaker remembers: the times of the recent failures while closed, or since when it is open,
+ * in milliseconds since the epoch.
+ *
+ * @remarks
+ * The whole of a breaker's state besides its settings, so a store that keeps it can rebuild the
+ * breaker with {@link CircuitBreaker.restore}.
+ */
+export type BreakerMemory =
   | {
     readonly kind: 'closed';
     readonly failuresAt: readonly number[];
@@ -54,6 +61,46 @@ export class CircuitBreaker {
         failuresAt: [],
       },
     );
+  }
+
+  /**
+   * Rebuilds a breaker from the memory a store kept.
+   *
+   * @remarks
+   * The memory is taken as it is: failures already out of the window are dropped by the next
+   * {@link CircuitBreaker.recordFailure}, and never count towards opening.
+   */
+  static restore(
+    settings: CircuitBreakerSettings,
+    memory: BreakerMemory,
+  ): CircuitBreaker {
+    return new CircuitBreaker(
+      settings,
+      memory.kind === 'open'
+        ? {
+            kind: 'open',
+            openedAt: memory.openedAt,
+          }
+        : {
+            kind: 'closed',
+            failuresAt: [...memory.failuresAt],
+          },
+    );
+  }
+
+  /**
+   * Returns when the cooldown of an open breaker ends and it lets a probe through, or `null` when it
+   * is closed.
+   *
+   * @remarks
+   * A breaker whose cooldown has already ended (half-open) returns a time in the past.
+   */
+  cooldownEndsAt(): Date | null {
+    if (this.#memory.kind !== 'open') {
+      return null;
+    }
+
+    return new Date(this.#memory.openedAt + this.settings.cooldownMs);
   }
 
   /** Returns the state at `now`: an open breaker whose cooldown has passed is `half_open`. */

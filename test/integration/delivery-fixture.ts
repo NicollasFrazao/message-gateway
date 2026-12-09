@@ -1,11 +1,12 @@
 import type pg from 'pg';
 import { deliverMessage, type DeliveryDependencies } from '../../src/application/deliver-message.js';
-import type { ConsumeSummary, DeliveryHandler, QueueIncident } from '../../src/application/ports.js';
+import type { BreakerStore, ConsumeSummary, DeliveryHandler, QueueIncident } from '../../src/application/ports.js';
 import { createRoutePlan } from '../../src/domain/routing.js';
 import { PostgresDeliveryUnitOfWork } from '../../src/infrastructure/postgres-delivery-unit-of-work.js';
 import { PostgresMessageQueue } from '../../src/infrastructure/postgres-message-queue.js';
 import { QUEUE_TIMING } from '../contract/message-queue.contract.js';
 import type { FakeClock, ManualTimer } from '../support/fakes.js';
+import { InMemoryBreakerStore } from '../support/in-memory-breaker-store.js';
 import { nextTurn } from '../support/fakes.js';
 import type { ScriptedProvider } from '../support/scripted-provider.js';
 
@@ -21,7 +22,16 @@ export interface DrainSetup {
   readonly providers: readonly ScriptedProvider[];
   /** The deadline of messages; a day unless the test says otherwise. */
   readonly messageTtlSeconds?: number;
+  /** The providers' breakers; unless the test says otherwise, ones that never open. */
+  readonly breakers?: BreakerStore;
 }
+
+/** Breakers whose threshold no test reaches, so the routing is the plan's and the failover alone. */
+const NEVER_OPENING = {
+  failureThreshold: Number.MAX_SAFE_INTEGER,
+  windowMs: 1000,
+  cooldownMs: 1000,
+};
 
 /** A worker's drain running in the background, as `src/worker.ts` runs it. */
 export interface Drain {
@@ -48,6 +58,8 @@ export function deliveryDependencies(setup: DrainSetup): DeliveryDependencies {
       ],
     ]),
     clock: setup.clock,
+    breakers: setup.breakers ?? new InMemoryBreakerStore(NEVER_OPENING),
+    onBreakersUnavailable: () => undefined,
     retryPolicy: {
       baseDelayMs: 1000,
       maxDelayMs: 60_000,
