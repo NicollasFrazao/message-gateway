@@ -40,7 +40,7 @@ Two more readings, each with the moment it applies:
 | [Security](/.context/docs/security.md) | Threat model, what is out of scope, how to report a vulnerability |
 | [Tooling](/.context/docs/tooling.md) | Every npm script, hook and CI job, and what each one catches |
 | [Technical debt](/.context/docs/tech-debt.md) | Known gaps, with the reason they are still open |
-| [Decision records](/.context/docs/adr/README.md) | Why decision records, why a PostgreSQL outbox, why simulated providers, why recorded delivery events, why idempotency is stored with the response, why rate limits live in Redis and fail open, why delivery is at least once under leases, why messages are partitioned by month |
+| [Decision records](/.context/docs/adr/README.md) | Why decision records, why a PostgreSQL outbox, why simulated providers, why recorded delivery events, why idempotency is stored with the response, why rate limits live in Redis and fail open, why delivery is at least once under leases, why messages are partitioned by month, why PostgreSQL is reached through `pg` and plain SQL without an ORM |
 
 ## Agents and skills
 

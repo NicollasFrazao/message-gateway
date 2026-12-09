@@ -48,6 +48,13 @@ module.exports = {
       to: { path: 'node_modules/ioredis/' },
     },
     {
+      name: 'pg-only-in-infrastructure',
+      severity: 'error',
+      comment: 'SQL is an adapter detail: the rest of src/ reaches PostgreSQL through the application ports and the probe.',
+      from: { path: '^src/', pathNot: '^src/infrastructure/' },
+      to: { path: 'node_modules/(pg|pg-[^/]+)/' },
+    },
+    {
       name: 'src-does-not-import-tests',
       severity: 'error',
       from: { path: '^src/' },
