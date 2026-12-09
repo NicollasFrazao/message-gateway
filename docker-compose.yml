@@ -13,6 +13,20 @@ services:
       timeout: 3s
       retries: 15
 
+  # Transaction mode, as in production: the API and the worker connect here
+  # (DATABASE_URL, port 6432); npm run migrate connects to postgres directly
+  # (MIGRATION_DATABASE_URL, port 5432).
+  pgbouncer:
+    image: edoburu/pgbouncer:v1.24.1-p1
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ./pgbouncer/pgbouncer.ini:/etc/pgbouncer/pgbouncer.ini:ro
+      - ./pgbouncer/userlist.txt:/etc/pgbouncer/userlist.txt:ro
+    ports:
+      - '6432:6432'
+
   redis:
     image: redis:7-alpine
     ports:

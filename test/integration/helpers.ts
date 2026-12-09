@@ -14,6 +14,29 @@ export function testPool(): pg.Pool {
   );
 }
 
+/**
+ * A pool through the PgBouncer in `PGBOUNCER_URL`, on the test database or on `database`; only
+ * meaningful when `inject('pgbouncerUrl')` is not empty.
+ *
+ * @param size - The most connections the pool opens.
+ * @param database - Another database of the same server, such as a scratch one.
+ */
+export function pgbouncerPool(
+  size: number,
+  database?: string,
+): pg.Pool {
+  const url = new URL(inject('pgbouncerUrl'));
+
+  if (database !== undefined) {
+    url.pathname = `/${database}`;
+  }
+
+  return createPool(
+    url.toString(),
+    size,
+  );
+}
+
 /** A new client on the Redis test database the global setup emptied; the caller quits it. */
 export function testRedis(): Redis {
   return createRedis(loadConfig({ REDIS_URL: inject('redisUrl') }).redis);
