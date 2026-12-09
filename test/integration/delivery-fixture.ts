@@ -44,6 +44,8 @@ export interface Drain {
   readonly controller: AbortController;
   readonly incidents: QueueIncident[];
   readonly summary: Promise<ConsumeSummary>;
+  /** The deliveries the drain's handler has started and not yet finished. */
+  readonly inFlight: () => number;
 }
 
 /**
@@ -103,6 +105,12 @@ export function startDrain(
   const controller = new AbortController();
   const incidents: QueueIncident[] = [];
   const dependencies = deliveryDependencies(setup);
+  let inFlight = 0;
+
+  const deliver: DeliveryHandler = handler ?? (async (delivery) => deliverMessage(
+    dependencies,
+    delivery,
+  ));
 
   const queue = new PostgresMessageQueue(
     setup.pool,
@@ -116,11 +124,17 @@ export function startDrain(
   return {
     controller,
     incidents,
+    inFlight: () => inFlight,
     summary: queue.consume(
-      handler ?? (async (delivery) => deliverMessage(
-        dependencies,
-        delivery,
-      )),
+      async (delivery) => {
+        inFlight += 1;
+
+        try {
+          return await deliver(delivery);
+        } finally {
+          inFlight -= 1;
+        }
+      },
       {
         concurrency,
         signal: controller.signal,
@@ -165,15 +179,25 @@ export async function untilDrained(
 }
 
 /**
- * Resolves once the outbox of `pool` is empty, moving the clock `stepMs` forward and firing the timer
- * between checks, so the rows released or retried for later come due and the waits end.
+ * Resolves once the outbox of `pool` is empty, firing the timer between checks so the waits end, and
+ * moving the clock `stepMs` forward whenever none of `drains` has a delivery in flight, so the rows
+ * released or retried for later come due.
+ *
+ * @remarks
+ * The clock stands still while a delivery is in flight: on a slow database, a loop that moved it on
+ * every check could carry it past the lease of a delivery still writing, and the row would be claimed
+ * again under it.
  */
 export async function untilDrainedAsTimePasses(
   setup: Pick<DrainSetup, 'pool' | 'clock' | 'timer'>,
+  drains: readonly Drain[],
   stepMs: number,
 ): Promise<void> {
   while (!await isDrained(setup.pool)) {
-    setup.clock.advance(stepMs);
+    if (drains.every((drain) => drain.inFlight() === 0)) {
+      setup.clock.advance(stepMs);
+    }
+
     setup.timer.fire();
     await nextTurn();
   }
