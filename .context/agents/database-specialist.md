@@ -188,6 +188,18 @@ this transaction, never through the pool.
 - Queue reads claim with `SELECT ... FOR UPDATE SKIP LOCKED` in a short transaction, so workers
   never block one another and never claim the same record twice.
 - The pool (`createPool`) fails a checkout after 5 seconds; long work does not hold a connection.
+- Every pool has an explicit size, stated by its composition root (`API_DATABASE_POOL_SIZE`,
+  `WORKER_DATABASE_POOL_SIZE`, 2 for maintenance, 1 for migrate and `account:create`). A change to a
+  size, or a new process that opens a pool, is checked against the connection budget in
+  [architecture.md](../docs/architecture.md), "Connection budget and PgBouncer": the client pools
+  through PgBouncer must fit `default_pool_size`, and PgBouncer's server pool plus the direct
+  connections must fit `max_connections` minus the reserved ones.
+- The API and the worker reach PostgreSQL through **PgBouncer in transaction mode**, so nothing on
+  `DATABASE_URL` keeps session state: no `SET` (use `SET LOCAL` or `set_config(..., true)` inside a
+  transaction), no session advisory lock (use `pg_try_advisory_xact_lock` / `pg_advisory_xact_lock`),
+  no `LISTEN`, no prepared statement by name. A lock that must span transactions belongs on a direct
+  connection, as the migration runner's `pg_advisory_lock` on `MIGRATION_DATABASE_URL` does.
+  `test/unit/infrastructure/session-state.test.ts` fails on these patterns in `src/infrastructure/`.
 
 ## Verifying a change
 
@@ -196,3 +208,8 @@ fails at global setup. A migration that moves data is tested on a scratch databa
 the file before it, seeded, then migrated the rest of the way, comparing the count and a checksum of
 every table it touches (`schema-partitions.test.ts`). `migrate.test.ts` covers the runner itself: order, idempotence, concurrency,
 rollback of a failing file and the name rule.
+
+A change on the pooled path (a new transaction, a lock, a setting) also runs
+`test/integration/pgbouncer.test.ts` through PgBouncer: `docker compose up -d --wait`, then
+`PGBOUNCER_URL=postgres://gateway:gateway@localhost:6432/gateway npm run test:integration`. Without
+`PGBOUNCER_URL` that file is skipped, and CI does not set it yet (TD-14).

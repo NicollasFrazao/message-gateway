@@ -123,7 +123,8 @@ The conventions every route inherits are in [api-conventions.md](api-conventions
 
 ## Composition roots
 
-- `src/api.ts` reads the configuration, opens the pool and the Redis client (`createRedis`), builds
+- `src/api.ts` reads the configuration, opens the pool (`API_DATABASE_POOL_SIZE` connections on
+  `DATABASE_URL`) and the Redis client (`createRedis`), builds
   the repositories, the `PostgresSubmissionUnitOfWork`, the `Authenticator` (with
   `API_KEY_CACHE_TTL_SECONDS`), the rate limits (`RedisRateLimiter`, `InProcessMetrics`, the IP
   policy and `RATE_LIMIT_FAIL_CLOSED`), the backpressure (`PostgresQueueStats` on the system clock
@@ -143,12 +144,16 @@ The conventions every route inherits are in [api-conventions.md](api-conventions
   holds the lock, writes each `maintenanceWarnings` line on stderr, exits 0 either way, and closes
   the pool. Excluded from coverage, a knip entry point through its script, and one of
   dependency-cruiser's `COMPOSITION_ROOTS`, like `src/create-account.ts`.
-- `src/worker.ts` reads the configuration, opens the pool, checks the database, runs
+- `src/worker.ts` reads the configuration, opens the pool (`WORKER_DATABASE_POOL_SIZE` connections
+  on `DATABASE_URL`), checks the database, runs
   `runMaintenance` at startup and every hour (a tick is skipped while a run is in flight, and only
   one instance of the fleet runs at a time), logs each `maintenanceWarnings` line at `warn`, and
   stays up until `SIGINT` / `SIGTERM`, when it waits for a run in flight before closing the pool. The
   outbox drain is wired here when it lands.
 - Both close the pool on `SIGINT` and `SIGTERM`; the API also quits its Redis client.
+- `src/migrate.ts` opens one connection on `MIGRATION_DATABASE_URL`, and `src/create-account.ts` one
+  on `DATABASE_URL`. `createPool` has no default size: every root states its own, so the connection
+  budget below is the sum of what the roots say.
 
 ## Transactions
 
@@ -265,7 +270,10 @@ schema. Every invalid variable is reported at once and stops the process at star
 
 | Variable | Default | Rule |
 | --- | --- | --- |
-| `DATABASE_URL` | `postgres://gateway:gateway@localhost:5432/gateway` (docker compose) | a `postgres://` or `postgresql://` URL |
+| `DATABASE_URL` | `postgres://gateway:gateway@localhost:6432/gateway` (PgBouncer of the docker compose) | a `postgres://` or `postgresql://` URL; the API, the worker, maintenance and `account:create` connect here |
+| `MIGRATION_DATABASE_URL` | `DATABASE_URL` when that is set, else `postgres://gateway:gateway@localhost:5432/gateway` (PostgreSQL of the docker compose) | a `postgres://` or `postgresql://` URL; `npm run migrate` connects here, and it must reach PostgreSQL directly, never PgBouncer in transaction mode |
+| `API_DATABASE_POOL_SIZE` | `10` | integer ≥ 1; the most connections one API replica opens |
+| `WORKER_DATABASE_POOL_SIZE` | `3` | integer ≥ 2; the most connections one worker opens: maintenance holds one for its lock and works on another |
 | `PORT` | `3000` | integer, 1 to 65535 |
 | `LOG_LEVEL` | `info` | `trace`, `debug`, `info`, `warn`, `error`, `fatal` or `silent` |
 | `API_KEY_CACHE_TTL_SECONDS` | `30` | integer ≥ 0; how long an API key lookup is reused, `0` turns the cache off |
@@ -290,6 +298,61 @@ An empty variable counts as unset.
   never edited; a change is a new file.
 - The pool fails a checkout after 5 seconds, so `GET /health/ready` answers 503 promptly when the
   database is unreachable instead of hanging.
+
+### Connection budget and PgBouncer
+
+The API and the worker reach PostgreSQL through **PgBouncer in transaction mode** (`docker-compose.yml`,
+`pgbouncer/pgbouncer.ini`, port 6432): a client holds a server connection only for the length of a
+transaction, so many replicas share few PostgreSQL backends. `npm run migrate` connects to PostgreSQL
+directly (`MIGRATION_DATABASE_URL`, port 5432).
+
+Each process opens a pool of a fixed size:
+
+| Process | Size | Through |
+| --- | --- | --- |
+| API replica | `API_DATABASE_POOL_SIZE` (10) | PgBouncer |
+| worker | `WORKER_DATABASE_POOL_SIZE` (3), sized to the worker's concurrency: maintenance's lock, its work, the heartbeat (and the outbox drain when it lands) | PgBouncer |
+| `npm run maintenance` | 2: one connection holds the lock in an open transaction, the other works | PgBouncer |
+| `npm run account:create` | 1 | PgBouncer |
+| `npm run migrate` | 1 | PostgreSQL directly |
+
+The sizes must hold two inequalities:
+
+```text
+(API replicas × API_DATABASE_POOL_SIZE) + (workers × WORKER_DATABASE_POOL_SIZE)
+  + maintenance (2) + account:create (1)                 ≤ PgBouncer default_pool_size
+
+PgBouncer default_pool_size + reserve_pool_size + migrate (1)
+  + any other direct session (psql, backups)             ≤ max_connections − superuser_reserved_connections − reserved_connections
+```
+
+The first keeps every client connection served without queuing in PgBouncer; the second keeps
+PgBouncer's server pool within what PostgreSQL accepts. `default_pool_size` is per database and user
+pair, so a second database or role behind the same PgBouncer counts its own pool on the right side
+of the second line.
+
+**Worked example** (the docker compose numbers): 2 API replicas × 10 + 2 workers × 3 + maintenance
+2 + `account:create` 1 = **29 ≤ 40**, the `default_pool_size` in `pgbouncer.ini`. On the server
+side, 40 + `reserve_pool_size` 0 + migrate 1 = **41 ≤ 97**, PostgreSQL's default `max_connections`
+of 100 minus its 3 `superuser_reserved_connections` (PostgreSQL 16's `reserved_connections` is 0 by
+default). Scaling the API to 4 replicas makes the left side 49, over 40: raise `default_pool_size`
+to 50 (server side 51 ≤ 97), or lower `API_DATABASE_POOL_SIZE`.
+
+**No session state on the pooled path.** Under transaction mode the server connection behind a
+client may change between transactions, so code reached through `DATABASE_URL` never relies on the
+session:
+
+- no `SET` outside `SET LOCAL` (or `set_config(..., true)`, as the partition drop's `lock_timeout`);
+- no session advisory locks: the idempotency keys, maintenance and `ensure_monthly_partition` take
+  `pg_try_advisory_xact_lock` / `pg_advisory_xact_lock`, released with their transaction;
+- no `LISTEN`, and no prepared statements by name (no query config with a `name`);
+- `pgbouncer.ini` sets `max_prepared_statements = 0`, so one that appears fails in the tests.
+
+The one exception is the migration runner, whose `pg_advisory_lock` spans many transactions; it is
+why `npm run migrate` connects directly. `test/unit/infrastructure/session-state.test.ts` scans
+`src/infrastructure/` for these patterns, and `test/integration/pgbouncer.test.ts` runs the
+submission path, the idempotency keys and the maintenance lock through PgBouncer when
+`PGBOUNCER_URL` is set.
 
 | Table | Migration | Holds |
 | --- | --- | --- |

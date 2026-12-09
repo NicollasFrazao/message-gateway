@@ -14,7 +14,7 @@ Vitest 5, three projects in `vitest.config.ts`:
 
 | Project | Files | Needs | What it proves |
 | --- | --- | --- | --- |
-| `unit` | `test/unit/**/*.test.ts` | nothing | configuration parsing, every domain rule (`test/unit/domain/`), the use cases on in-memory adapters (`test/unit/application/`), the HTTP conventions and routes over fakes (`test/unit/http/`), and the repository contracts in memory |
+| `unit` | `test/unit/**/*.test.ts` | nothing | configuration parsing, every domain rule (`test/unit/domain/`), the use cases on in-memory adapters (`test/unit/application/`), the HTTP conventions and routes over fakes (`test/unit/http/`), the repository contracts in memory, and a scan of `src/infrastructure/` for session state PgBouncer in transaction mode would lose (`test/unit/infrastructure/session-state.test.ts`) |
 | `tooling` | `eslint-rules/*.test.mjs`, `scripts/*.test.mjs` | nothing | the local ESLint rules (RuleTester) and the context-surface script |
 | `integration` | `test/integration/**/*.test.ts` | PostgreSQL, Redis | the migration runner, the schema constraints, the repository contracts in PostgreSQL, the rate limiter contract in Redis, and the HTTP routes wired as `src/api.ts` wires them |
 
@@ -78,6 +78,11 @@ start the process.
   `newAccount(name, rateLimit?)` takes the account's policy, so a test that sends large batches gives
   its account one they fit in.
 - Files run **one after another** (`fileParallelism: false`): they share one database.
+- `DATABASE_URL` is PostgreSQL directly, as the setup creates and drops databases. When
+  `PGBOUNCER_URL` is set too (`postgres://gateway:gateway@localhost:6432/gateway` with the docker
+  compose), the setup provides it, pointed at the test database, as `pgbouncerUrl`, and
+  `pgbouncerPool(size, database?)` (`helpers.ts`) opens a pool through it; unset, `pgbouncer.test.ts`
+  is skipped. CI does not set it yet (TD-14).
 - `testPool()` opens a pool on the test database; `withScratchDatabase(admin, work)` gives a test a
   brand-new empty database and drops it afterwards, for tests that need a schema of their own (the
   migration runner's). `createScratchDatabase(admin)` does the same for a file that keeps the
@@ -111,6 +116,7 @@ cannot drift from the API.
 | `schema-messages.test.ts` | raw SQL against every CHECK, foreign key and primary key of `messages`, `message_events`, `outbox` and `idempotency_keys` (a key violation on the partitioned tables names the partition's index), the indexes, and the trigger that refuses `UPDATE` and `DELETE` on `message_events` |
 | `schema-message-batches.test.ts` | raw SQL against every CHECK of `message_batches` (1 to 1000 items, counts ≥ 0 adding up, one result per item, a jsonb array), its primary key and index, and the `namespace` and `resource_id` of `idempotency_keys` |
 | `repositories.postgres.test.ts` | the repository contracts against PostgreSQL |
+| `pgbouncer.test.ts` | only with `PGBOUNCER_URL`: the admin console reports `pool_mode = transaction`; the idempotency store and submission unit of work contracts through PgBouncer; 20 concurrent submissions with one key through the app give one message and one outbox row; of two concurrent maintenance runs exactly one takes the lock, and a failing run releases it; `runMaintenance` on a pool of two, as `npm run maintenance` opens, on a scratch database migrated directly |
 | `create-account.test.ts` | the stored `key_hash` is the SHA-256 of the key, and the key is nowhere in the table |
 | `http/auth.test.ts` | a created key authenticates; missing, malformed and unknown keys get 401 + `WWW-Authenticate: Bearer`; a revoked key works until the 1 s TTL, then 401 |
 | `http/account.test.ts` | `GET /v1/account` in snake_case; two keys see two accounts; a query parameter cannot name another account |

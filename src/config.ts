@@ -1,6 +1,18 @@
 import { z } from 'zod';
 
-const DEFAULT_DATABASE_URL = 'postgres://gateway:gateway@localhost:5432/gateway';
+/** PgBouncer of the local docker compose, in transaction mode: the pooled path of the API and the worker. */
+const DEFAULT_DATABASE_URL = 'postgres://gateway:gateway@localhost:6432/gateway';
+/** PostgreSQL of the local docker compose, reached directly, as the migration runner's session lock needs. */
+const DEFAULT_MIGRATION_DATABASE_URL = 'postgres://gateway:gateway@localhost:5432/gateway';
+/** Connections one API replica opens at most. */
+const DEFAULT_API_DATABASE_POOL_SIZE = 10;
+/** Connections one worker opens at most: the maintenance lock, the maintenance work and the heartbeat. */
+const DEFAULT_WORKER_DATABASE_POOL_SIZE = 3;
+/**
+ * The fewest connections a worker may open: maintenance holds one for its lock for the whole run and
+ * works on another, so a single connection would wait for itself.
+ */
+const MIN_WORKER_DATABASE_POOL_SIZE = 2;
 const DEFAULT_PORT = 3000;
 const MAX_PORT = 65_535;
 const DEFAULT_API_KEY_CACHE_TTL_SECONDS = 30;
@@ -36,10 +48,25 @@ const flag = z.preprocess(
   z.stringbool().default(false),
 );
 
-/** Builds a positive integer variable, with its default. */
-const positiveInteger = (fallback: number) => z.preprocess(
+/** Builds an integer variable of at least `min`, with its default. */
+const integerAtLeast = (
+  min: number,
+  fallback: number,
+) => z.preprocess(
   unsetWhenEmpty,
-  z.coerce.number().int().min(1).default(fallback),
+  z.coerce.number().int().min(min).default(fallback),
+);
+
+/** Builds a positive integer variable, with its default. */
+const positiveInteger = (fallback: number) => integerAtLeast(
+  1,
+  fallback,
+);
+
+/** A PostgreSQL URL variable, `undefined` when unset. */
+const postgresUrl = z.preprocess(
+  unsetWhenEmpty,
+  z.url({ protocol: /^postgres(ql)?$/ }).optional(),
 );
 
 /**
@@ -99,9 +126,12 @@ function parseRedisUrl(
 }
 
 const schema = z.object({
-  DATABASE_URL: z.preprocess(
-    unsetWhenEmpty,
-    z.url({ protocol: /^postgres(ql)?$/ }).default(DEFAULT_DATABASE_URL),
+  DATABASE_URL: postgresUrl,
+  MIGRATION_DATABASE_URL: postgresUrl,
+  API_DATABASE_POOL_SIZE: positiveInteger(DEFAULT_API_DATABASE_POOL_SIZE),
+  WORKER_DATABASE_POOL_SIZE: integerAtLeast(
+    MIN_WORKER_DATABASE_POOL_SIZE,
+    DEFAULT_WORKER_DATABASE_POOL_SIZE,
   ),
   PORT: z.preprocess(
     unsetWhenEmpty,
@@ -138,7 +168,21 @@ type LogLevel = typeof LOG_LEVELS[number];
 
 /** Runtime settings, read from the environment. */
 export interface Config {
+  /**
+   * Where the API, the worker, maintenance and `account:create` connect: PgBouncer in transaction
+   * mode in the docker compose, or PostgreSQL itself.
+   */
   databaseUrl: string;
+  /**
+   * Where `npm run migrate` connects: PostgreSQL directly, never PgBouncer in transaction mode, as
+   * the runner holds a session advisory lock. `MIGRATION_DATABASE_URL`, else `DATABASE_URL` when that
+   * is set, else the docker compose PostgreSQL.
+   */
+  migrationDatabaseUrl: string;
+  /** The most connections one API replica opens. */
+  apiDatabasePoolSize: number;
+  /** The most connections one worker opens; at least two, as maintenance holds one for its lock. */
+  workerDatabasePoolSize: number;
   port: number;
   logLevel: LogLevel;
   /** How long an API key lookup, found or not, is reused; 0 turns the cache off. */
@@ -187,8 +231,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     throw new Error(`invalid configuration: ${problems.join('; ')}`);
   }
 
+  const databaseUrl = parsed.data.DATABASE_URL;
+
   return {
-    databaseUrl: parsed.data.DATABASE_URL,
+    databaseUrl: databaseUrl ?? DEFAULT_DATABASE_URL,
+    migrationDatabaseUrl: parsed.data.MIGRATION_DATABASE_URL ?? databaseUrl ?? DEFAULT_MIGRATION_DATABASE_URL,
+    apiDatabasePoolSize: parsed.data.API_DATABASE_POOL_SIZE,
+    workerDatabasePoolSize: parsed.data.WORKER_DATABASE_POOL_SIZE,
     port: parsed.data.PORT,
     logLevel: parsed.data.LOG_LEVEL,
     apiKeyCacheTtlSeconds: parsed.data.API_KEY_CACHE_TTL_SECONDS,

@@ -4,7 +4,10 @@ import { loadConfig } from '../../src/config.js';
 describe('loadConfig', () => {
   it('falls back to the docker compose defaults', () => {
     expect(loadConfig({})).toEqual({
-      databaseUrl: 'postgres://gateway:gateway@localhost:5432/gateway',
+      databaseUrl: 'postgres://gateway:gateway@localhost:6432/gateway',
+      migrationDatabaseUrl: 'postgres://gateway:gateway@localhost:5432/gateway',
+      apiDatabasePoolSize: 10,
+      workerDatabasePoolSize: 3,
       port: 3000,
       logLevel: 'info',
       apiKeyCacheTtlSeconds: 30,
@@ -23,6 +26,9 @@ describe('loadConfig', () => {
   it('reads every setting from the environment', () => {
     expect(loadConfig({
       DATABASE_URL: 'postgresql://app:secret@db:5433/messages',
+      MIGRATION_DATABASE_URL: 'postgresql://owner:secret@db-direct:5432/messages',
+      API_DATABASE_POOL_SIZE: '20',
+      WORKER_DATABASE_POOL_SIZE: '8',
       PORT: '8080',
       LOG_LEVEL: 'debug',
       API_KEY_CACHE_TTL_SECONDS: '5',
@@ -35,6 +41,9 @@ describe('loadConfig', () => {
       MESSAGE_RETENTION_MONTHS: '12',
     })).toEqual({
       databaseUrl: 'postgresql://app:secret@db:5433/messages',
+      migrationDatabaseUrl: 'postgresql://owner:secret@db-direct:5432/messages',
+      apiDatabasePoolSize: 20,
+      workerDatabasePoolSize: 8,
       port: 8080,
       logLevel: 'debug',
       apiKeyCacheTtlSeconds: 5,
@@ -53,6 +62,9 @@ describe('loadConfig', () => {
   it('treats an empty value as unset', () => {
     expect(loadConfig({
       DATABASE_URL: '',
+      MIGRATION_DATABASE_URL: '',
+      API_DATABASE_POOL_SIZE: '',
+      WORKER_DATABASE_POOL_SIZE: '',
       PORT: '',
       LOG_LEVEL: '',
       API_KEY_CACHE_TTL_SECONDS: '',
@@ -113,6 +125,53 @@ describe('loadConfig', () => {
     'mysql://app@db/messages',
   ])('refuses DATABASE_URL=%s', (value) => {
     expect(() => loadConfig({ DATABASE_URL: value })).toThrow(/DATABASE_URL: /);
+  });
+
+  it.each([
+    'not a url',
+    'redis://cache:6379',
+  ])('refuses MIGRATION_DATABASE_URL=%s', (value) => {
+    expect(() => loadConfig({ MIGRATION_DATABASE_URL: value })).toThrow(/MIGRATION_DATABASE_URL: /);
+  });
+
+  it('migrates through DATABASE_URL when it is set and MIGRATION_DATABASE_URL is not', () => {
+    expect(loadConfig({ DATABASE_URL: 'postgres://app:secret@db:5432/messages' }).migrationDatabaseUrl).toBe('postgres://app:secret@db:5432/messages');
+  });
+
+  it('migrates through MIGRATION_DATABASE_URL over DATABASE_URL', () => {
+    const config = loadConfig({
+      DATABASE_URL: 'postgres://app:secret@pgbouncer:6432/messages',
+      MIGRATION_DATABASE_URL: 'postgres://app:secret@db:5432/messages',
+    });
+
+    expect(config.databaseUrl).toBe('postgres://app:secret@pgbouncer:6432/messages');
+    expect(config.migrationDatabaseUrl).toBe('postgres://app:secret@db:5432/messages');
+  });
+
+  it('accepts an API pool of one connection', () => {
+    expect(loadConfig({ API_DATABASE_POOL_SIZE: '1' }).apiDatabasePoolSize).toBe(1);
+  });
+
+  it.each([
+    '0',
+    '-1',
+    '1.5',
+    'many',
+  ])('refuses API_DATABASE_POOL_SIZE=%s', (value) => {
+    expect(() => loadConfig({ API_DATABASE_POOL_SIZE: value })).toThrow(/API_DATABASE_POOL_SIZE: /);
+  });
+
+  it('accepts a worker pool of two connections, the lock and the work', () => {
+    expect(loadConfig({ WORKER_DATABASE_POOL_SIZE: '2' }).workerDatabasePoolSize).toBe(2);
+  });
+
+  it.each([
+    '1',
+    '0',
+    '2.5',
+    'many',
+  ])('refuses WORKER_DATABASE_POOL_SIZE=%s', (value) => {
+    expect(() => loadConfig({ WORKER_DATABASE_POOL_SIZE: value })).toThrow(/WORKER_DATABASE_POOL_SIZE: /);
   });
 
   it('accepts API_KEY_CACHE_TTL_SECONDS=0, which turns the cache off', () => {

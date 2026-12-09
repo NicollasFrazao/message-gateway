@@ -1,7 +1,5 @@
 import pg from 'pg';
 
-const DEFAULT_POOL_SIZE = 10;
-
 /**
  * What a repository runs its statements on: the pool, or the client of an open transaction.
  *
@@ -17,12 +15,17 @@ const CONNECTION_TIMEOUT_MS = 5000;
 /**
  * Creates the connection pool.
  *
+ * @remarks
+ * The size has no default: each composition root states its own, from the configuration or as a
+ * constant, so the sum over every process can be checked against PgBouncer's `default_pool_size`
+ * (architecture, "Connection budget").
+ *
  * @param connectionString - A `postgres://` URL.
  * @param max - The most connections the pool opens.
  */
 export function createPool(
   connectionString: string,
-  max = DEFAULT_POOL_SIZE,
+  max: number,
 ): pg.Pool {
   const pool = new pg.Pool({
     connectionString,

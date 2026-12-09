@@ -11,7 +11,10 @@ import { createPool } from './infrastructure/database.js';
 import { PostgresDatabaseMaintenance } from './infrastructure/postgres-database-maintenance.js';
 import { systemClock } from './infrastructure/system-clock.js';
 
-// One connection holds the maintenance lock while the other does the work.
+// The smallest pool that works: one connection holds the maintenance lock in
+// an open transaction while the other does the work, so one would wait for
+// itself. The lock is transaction-scoped, so DATABASE_URL may be PgBouncer in
+// transaction mode.
 const POOL_SIZE = 2;
 
 const config = loadConfig();

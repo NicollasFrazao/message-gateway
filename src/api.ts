@@ -26,7 +26,12 @@ import { systemClock } from './infrastructure/system-clock.js';
 const MS_PER_SECOND = 1000;
 
 const config = loadConfig();
-const pool = createPool(config.databaseUrl);
+
+const pool = createPool(
+  config.databaseUrl,
+  config.apiDatabasePoolSize,
+);
+
 const redis = createRedis(config.redis);
 const accounts = new PostgresAccountRepository(pool);
 const optOuts = new PostgresOptOutRepository(pool);

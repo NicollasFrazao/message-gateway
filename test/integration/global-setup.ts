@@ -17,6 +17,11 @@ declare module 'vitest' {
     databaseUrl: string;
     /** `REDIS_URL` with the dedicated test database selected, in the same form. */
     redisUrl: string;
+    /**
+     * `PGBOUNCER_URL` with the test database's name, or an empty string when it is unset and the
+     * PgBouncer suite is skipped.
+     */
+    pgbouncerUrl: string;
   }
 }
 
@@ -66,6 +71,32 @@ export default async function setup(project: TestProject): Promise<void> {
     'redisUrl',
     await prepareRedis(),
   );
+
+  project.provide(
+    'pgbouncerUrl',
+    pgbouncerUrlFor(testDatabase),
+  );
+}
+
+/**
+ * The PgBouncer in PGBOUNCER_URL, pointed at `database`, or an empty string when PGBOUNCER_URL is
+ * unset.
+ */
+function pgbouncerUrlFor(database: string): string {
+  const configured = process.env.PGBOUNCER_URL;
+
+  if (
+    configured === undefined
+    || configured === ''
+  ) {
+    return '';
+  }
+
+  const url = new URL(configured);
+
+  url.pathname = `/${database}`;
+
+  return url.toString();
 }
 
 /**

@@ -18,17 +18,32 @@ Requirements: Node.js 22, and Docker for PostgreSQL 16 and Redis 7 (or both reac
 
 ```bash
 npm ci                         # also installs the git hooks (husky, via "prepare")
-docker compose up -d --wait    # PostgreSQL 16 on localhost:5432 (user/password/db: gateway), Redis 7 on localhost:6379
-npm run migrate                # applies migrations/ to the development database
+docker compose up -d --wait    # PostgreSQL 16 on localhost:5432 (user/password/db: gateway), PgBouncer on 6432, Redis 7 on 6379
+npm run migrate                # applies migrations/ to the development database, directly on 5432
 npm run maintenance            # partitions ahead, retention, idempotency key expiry; safe to rerun
 npm run account:create -- --name "Acme"   # prints an API key, once
 npm run start:api              # http://localhost:3000/health/ready
 npm run start:worker           # the worker process, in another terminal
 ```
 
-Configuration comes from the environment, read once by `loadConfig` (`src/config.ts`):
-`DATABASE_URL`, `PORT`, `LOG_LEVEL`, `API_KEY_CACHE_TTL_SECONDS`, `REDIS_URL`. An invalid value fails
-at startup, naming the variable.
+Configuration comes from the environment, read once by `loadConfig` (`src/config.ts`); the full list
+is in [architecture.md](architecture.md#configuration). An invalid value fails at startup, naming the
+variable.
+
+The API, the worker, maintenance and `account:create` connect through PgBouncer in transaction mode
+(`DATABASE_URL`, default `localhost:6432`); `npm run migrate` connects to PostgreSQL directly
+(`MIGRATION_DATABASE_URL`, default `localhost:5432`), because the runner's session advisory lock does
+not survive transaction pooling. Each process opens a fixed pool (`API_DATABASE_POOL_SIZE`,
+`WORKER_DATABASE_POOL_SIZE`); before raising one or adding replicas, check the connection budget in
+[architecture.md](architecture.md#connection-budget-and-pgbouncer). Without PgBouncer, set only
+`DATABASE_URL` to PostgreSQL: migrate falls back to it.
+
+The integration tests take `DATABASE_URL` as PostgreSQL directly (they create and drop databases).
+To run them through PgBouncer as well, set `PGBOUNCER_URL`:
+
+```bash
+PGBOUNCER_URL=postgres://gateway:gateway@localhost:6432/gateway npm run test:integration
+```
 
 Redis holds the rate limit buckets. The API starts without it (the limits fail open,
 [ADR 0006](adr/0006-distributed-rate-limits-in-redis-failing-open.md)), but `/health/ready` answers 503

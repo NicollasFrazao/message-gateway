@@ -16,7 +16,11 @@ const HEARTBEAT_INTERVAL_MS = 30_000;
 const MAINTENANCE_INTERVAL_MS = 3_600_000;
 
 const config = loadConfig();
-const pool = createPool(config.databaseUrl);
+
+const pool = createPool(
+  config.databaseUrl,
+  config.workerDatabasePoolSize,
+);
 
 const maintenance = new PostgresDatabaseMaintenance(pool);
 

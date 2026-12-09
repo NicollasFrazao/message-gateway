@@ -18,8 +18,8 @@ Requirements: Node.js 22 and Docker.
 
 ```bash
 npm ci
-docker compose up -d --wait    # PostgreSQL 16 on localhost:5432 (user/password/db: gateway), Redis 7 on localhost:6379
-npm run migrate                # applies migrations/ in name order
+docker compose up -d --wait    # PostgreSQL 16 on localhost:5432 (user/password/db: gateway), PgBouncer on 6432, Redis 7 on 6379
+npm run migrate                # applies migrations/ in name order, on PostgreSQL directly
 npm run maintenance            # partitions ahead, retention, idempotency key expiry; the worker also runs it hourly
 npm run account:create -- --name "Acme"   # creates an account and prints its API key, once
 npm run start:api              # http://localhost:3000
@@ -44,11 +44,17 @@ process with the variable's name.
 
 | Variable | Default | Accepts |
 | --- | --- | --- |
-| `DATABASE_URL` | `postgres://gateway:gateway@localhost:5432/gateway` | a `postgres://` or `postgresql://` URL |
+| `DATABASE_URL` | `postgres://gateway:gateway@localhost:6432/gateway` (PgBouncer) | a `postgres://` or `postgresql://` URL: where the API, the worker, maintenance and `account:create` connect |
+| `MIGRATION_DATABASE_URL` | `DATABASE_URL` when set, else `postgres://gateway:gateway@localhost:5432/gateway` | a `postgres://` or `postgresql://` URL: where `npm run migrate` connects; PostgreSQL directly, never PgBouncer in transaction mode |
+| `API_DATABASE_POOL_SIZE` | `10` | an integer ≥ 1: the most connections one API replica opens |
+| `WORKER_DATABASE_POOL_SIZE` | `3` | an integer ≥ 2: the most connections one worker opens |
 | `PORT` | `3000` | an integer from 1 to 65535 |
 | `LOG_LEVEL` | `info` | `trace`, `debug`, `info`, `warn`, `error`, `fatal`, `silent` |
 | `API_KEY_CACHE_TTL_SECONDS` | `30` | an integer ≥ 0: how long an API key lookup is cached (`0` turns it off), and so how long a revoked key keeps working |
 | `REDIS_URL` | `redis://localhost:6379` | a `redis://` or `rediss://` URL, or a Unix socket as `unix:///path/to/redis.sock`, optionally with `?db=N` |
+
+The full list, and the connection budget the pool sizes must fit behind PgBouncer (with a worked
+example), are in [architecture.md](.context/docs/architecture.md#configuration).
 
 ## Endpoints
 
