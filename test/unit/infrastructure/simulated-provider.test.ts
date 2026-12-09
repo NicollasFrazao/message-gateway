@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ProviderRequest, ProviderResponse, Timer } from '../../../src/application/ports.js';
+import type { CallbackSender, ProviderCallback } from '../../../src/infrastructure/providers/callback-sender.js';
 import {
   type SimulatedProviderOptions,
   SimulatedProvider,
@@ -15,6 +16,34 @@ class RecordingTimer implements Timer {
 
     return Promise.resolve();
   }
+}
+
+/** A sender that keeps every callback it is given. */
+class RecordingSender implements CallbackSender {
+  readonly callbacks: ProviderCallback[] = [];
+
+  send(callback: ProviderCallback): Promise<void> {
+    this.callbacks.push(callback);
+
+    return Promise.resolve();
+  }
+}
+
+const SECRET = 'email-primary-callback-secret-32-chars';
+
+/** Options under which every accepted send calls back through `sender`, 1000 ms later, delivered at `deliveredRate`. */
+function calledBack(
+  sender: CallbackSender,
+  deliveredRate = 0.5,
+): Partial<SimulatedProviderOptions> {
+  return {
+    callback: {
+      deliveredRate,
+      delayMs: 1000,
+    },
+    callbackSecret: SECRET,
+    callbackSender: sender,
+  };
 }
 
 /** Options for an e-mail provider that always accepts at once and is never rate limited, unless overridden. */
@@ -504,5 +533,250 @@ describe('SimulatedProvider', () => {
     });
 
     expect(timer.waits).toEqual([]);
+  });
+});
+
+describe('SimulatedProvider callbacks', () => {
+  it('calls back once, after the delay, without holding the answer of the send', async () => {
+    const timer = new ManualTimer();
+    const sender = new RecordingSender();
+
+    const provider = new SimulatedProvider(options({
+      timer,
+      ...calledBack(
+        sender,
+        1,
+      ),
+    }));
+
+    const sending = provider.send(request('key-1'));
+
+    await timer.waitingFor(50);
+    timer.fire();
+
+    await expect(sending).resolves.toEqual({
+      kind: 'accepted',
+      providerMessageId: 'email_primary_1',
+    });
+
+    expect(timer.pending).toEqual([1000]);
+    expect(sender.callbacks).toEqual([]);
+
+    timer.fire();
+    await nextTurn();
+
+    expect(sender.callbacks).toEqual([
+      {
+        provider: 'email_primary',
+        secret: SECRET,
+        providerMessageId: 'email_primary_1',
+        status: 'delivered',
+      },
+    ]);
+
+    expect(timer.pending).toEqual([]);
+  });
+
+  it('reports delivered and failed at rates that converge on the delivered rate', async () => {
+    const sender = new RecordingSender();
+
+    await sendMany(
+      new SimulatedProvider(options(calledBack(
+        sender,
+        0.8,
+      ))),
+      10_000,
+    );
+
+    await nextTurn();
+
+    const delivered = sender.callbacks.filter((callback) => callback.status === 'delivered').length;
+
+    expect(sender.callbacks).toHaveLength(10_000);
+    expect(Math.abs(delivered / 10_000 - 0.8)).toBeLessThan(0.02);
+
+    expect(sender.callbacks.find((callback) => callback.status === 'failed')).toMatchObject({
+      provider: 'email_primary',
+      secret: SECRET,
+      reason: 'simulated_delivery_failure',
+    });
+  });
+
+  it.each([
+    [
+      1,
+      'delivered',
+    ],
+    [
+      0,
+      'failed',
+    ],
+  ] as const)('reports every send with delivered rate %s as %s', async (
+    deliveredRate,
+    status,
+  ) => {
+    const sender = new RecordingSender();
+
+    await sendMany(
+      new SimulatedProvider(options(calledBack(
+        sender,
+        deliveredRate,
+      ))),
+      200,
+    );
+
+    await nextTurn();
+
+    expect(sender.callbacks).toHaveLength(200);
+    expect(sender.callbacks.every((callback) => callback.status === status)).toBe(true);
+  });
+
+  it('draws the same statuses for the same seed', async () => {
+    const first = new RecordingSender();
+    const second = new RecordingSender();
+
+    await sendMany(
+      new SimulatedProvider(options(calledBack(first))),
+      50,
+    );
+
+    await sendMany(
+      new SimulatedProvider(options(calledBack(second))),
+      50,
+    );
+
+    await nextTurn();
+
+    expect(second.callbacks).toEqual(first.callbacks);
+    expect(new Set(first.callbacks.map((callback) => callback.status)).size).toBe(2);
+  });
+
+  it('answers the sends of a fixed seed exactly as it does without callbacks', async () => {
+    const settings = {
+      retryableRate: 0.3,
+      permanentRate: 0.3,
+      latency: {
+        kind: 'normal',
+        meanMs: 100,
+        deviationMs: 40,
+      },
+    } as const;
+
+    const withoutTimer = new RecordingTimer();
+    const withTimer = new RecordingTimer();
+    const sender = new RecordingSender();
+
+    const without = await sendMany(
+      new SimulatedProvider(options({
+        ...settings,
+        timer: withoutTimer,
+      })),
+      50,
+    );
+
+    const withCallbacks = await sendMany(
+      new SimulatedProvider(options({
+        ...settings,
+        timer: withTimer,
+        ...calledBack(sender),
+      })),
+      50,
+    );
+
+    await nextTurn();
+
+    expect(withCallbacks).toEqual(without);
+    // Each accepted send adds one wait, the callback delay, after the latencies.
+    expect(withTimer.waits.filter((wait) => wait !== 1000)).toEqual(withoutTimer.waits);
+    expect(sender.callbacks).toHaveLength(without.filter((response) => response.kind === 'accepted').length);
+  });
+
+  it('never calls back after an error or a rate-limited send', async () => {
+    const sender = new RecordingSender();
+
+    const failing = new SimulatedProvider(options({
+      retryableRate: 0.5,
+      permanentRate: 0.5,
+      ...calledBack(sender),
+    }));
+
+    const responses = await sendMany(
+      failing,
+      100,
+    );
+
+    const limited = new SimulatedProvider(options({
+      rateLimitPerSecond: 1,
+      ...calledBack(sender),
+    }));
+
+    await limited.send(request('key-1'));
+    await expect(limited.send(request('key-2'))).resolves.toMatchObject({ kind: 'rate_limited' });
+
+    await expect(failing.send({
+      ...request('other-channel'),
+      channel: 'sms',
+    })).resolves.toMatchObject({ reason: 'unsupported_channel' });
+
+    await nextTurn();
+
+    expect(responses.map((response) => response.kind)).not.toContain('accepted');
+    expect(sender.callbacks.map((callback) => callback.providerMessageId)).toEqual(['email_primary_1']);
+  });
+
+  it('calls back once for a repeated key', async () => {
+    const sender = new RecordingSender();
+    const provider = new SimulatedProvider(options(calledBack(sender)));
+
+    await provider.send(request('key-1'));
+    await provider.send(request('key-1'));
+    await provider.send(request('key-1'));
+    await nextTurn();
+
+    expect(sender.callbacks).toHaveLength(1);
+  });
+
+  it.each([
+    [
+      'no secret',
+      (sender: CallbackSender): Partial<SimulatedProviderOptions> => ({
+        ...calledBack(sender),
+        callbackSecret: null,
+      }),
+    ],
+    [
+      'no sender',
+      (): Partial<SimulatedProviderOptions> => ({
+        callback: {
+          deliveredRate: 1,
+          delayMs: 1000,
+        },
+        callbackSecret: SECRET,
+      }),
+    ],
+    [
+      'no callback settings',
+      (sender: CallbackSender): Partial<SimulatedProviderOptions> => ({
+        callbackSecret: SECRET,
+        callbackSender: sender,
+      }),
+    ],
+  ] as const)('does not call back with %s', async (
+    _case,
+    settings,
+  ) => {
+    const sender = new RecordingSender();
+    const timer = new RecordingTimer();
+
+    const provider = new SimulatedProvider(options({
+      timer,
+      ...settings(sender),
+    }));
+
+    await expect(provider.send(request('key-1'))).resolves.toMatchObject({ kind: 'accepted' });
+    await nextTurn();
+
+    expect(sender.callbacks).toEqual([]);
+    expect(timer.waits).toEqual([50]);
   });
 });

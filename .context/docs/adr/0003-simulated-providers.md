@@ -53,8 +53,10 @@ simulation is `SimulatedProvider` in `src/infrastructure/providers/`, configured
 | `PROVIDER_<NAME>_PERMANENT_RATE` | `0.01` | the share of sends, 0 to 1, that answer `permanent_error`; with the retryable rate, at most 1 |
 | `PROVIDER_<NAME>_RATE_LIMIT_PER_SECOND` | `50` | integer ≥ 1; a token bucket of that many tokens, refilled at that rate on the clock; a send past it answers `rate_limited` |
 | `PROVIDER_<NAME>_SEED` | the 32-bit FNV-1a hash of the name | integer, 0 to 2^32 − 1; where the provider's random draws start |
-| `PROVIDER_<NAME>_CALLBACK_DELIVERED_RATE` | `0.95` | parsed and validated, not used yet: the share of accepted sends a later callback reports delivered |
-| `PROVIDER_<NAME>_CALLBACK_DELAY_MS` | `1000` | integer ≥ 0; parsed and validated, not used yet: how long after acceptance the callback comes |
+| `PROVIDER_<NAME>_CALLBACK_DELIVERED_RATE` | `0.95` | the share of accepted sends, 0 to 1, whose status callback reports `delivered`; the others report `failed` (`simulated_delivery_failure`) |
+| `PROVIDER_<NAME>_CALLBACK_DELAY_MS` | `1000` | integer ≥ 0; how long after the acceptance the status callback is sent |
+| `PROVIDER_<NAME>_CALLBACK_SECRET` | unset | at least 32 characters; the secret the provider signs its status callbacks with ([ADR 0014](0014-provider-callbacks-signed-with-hmac-over-the-timestamp-and-raw-body.md)); a provider without one does not call back, and the API refuses every callback in its name |
+| `CALLBACK_BASE_URL` | `http://localhost:<PORT>` | `http://` or `https://`; read by the worker only: the API the providers call back, to which `/v1/providers/<name>/callbacks` is added |
 | `ROUTE_EMAIL`, `ROUTE_SMS`, `ROUTE_PUSH` | the channel's providers, in `PROVIDERS` order | the route plan of the channel, comma-separated, built with `createRoutePlan` |
 
 `<NAME>` is the provider's name in upper case: `email_primary` reads `PROVIDER_EMAIL_PRIMARY_*`.
@@ -88,3 +90,15 @@ How a send is simulated, so tests can rely on it:
   attempt, as the retry policy expects. The kept answers live in memory for the life of the process.
 - A message of a channel the provider does not deliver answers `permanent_error`
   (`unsupported_channel`) at once.
+- **Status callbacks** (added 2026-12-09). A provider with a callback secret, given a
+  `CallbackSender` (the worker passes a `FetchCallbackSender` to every provider), follows each
+  `accepted` send with one callback, `CALLBACK_DELAY_MS` later on the injected `Timer`: the send
+  answers at once and does not wait for it. Whether it reports `delivered` or `failed` is drawn at
+  acceptance from a **second** Mulberry32 sequence, started at the seed mixed with a constant, so the
+  latencies and results of a seed are the ones they were before callbacks existed. A kept idempotent
+  answer does not call back again; an error or a `rate_limited` answer never calls back. The
+  `FetchCallbackSender` posts `{ provider_message_id, status, reason? }` to
+  `CALLBACK_BASE_URL/v1/providers/<name>/callbacks`, signed with `hmacCallbackSignatures` over the
+  timestamp and the raw body, as a real provider would; a non-2xx answer or a network error goes to
+  its `onError`, which the worker logs at `warn`, and is not retried: a lost callback leaves the
+  message `sent`.

@@ -30,6 +30,13 @@ Configuration comes from the environment, read once by `loadConfig` (`src/config
 is in [architecture.md](architecture.md#configuration). An invalid value fails at startup, naming the
 variable.
 
+The simulated providers report `delivered` or `failed` only when they have a callback secret, and the
+API and the worker must share it. To see status callbacks locally, export a development secret for
+each provider in both terminals before starting them (any value of at least 32 characters; never a
+real one), for example
+`export PROVIDER_SMS_PRIMARY_CALLBACK_SECRET=development-sms-primary-callback-secret`. The worker
+calls back `CALLBACK_BASE_URL`, `http://localhost:<PORT>` by default.
+
 The API, the worker, maintenance and `account:create` connect through PgBouncer in transaction mode
 (`DATABASE_URL`, default `localhost:6432`); `npm run migrate` connects to PostgreSQL directly
 (`MIGRATION_DATABASE_URL`, default `localhost:5432`), because the runner's session advisory lock does

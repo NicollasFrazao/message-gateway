@@ -37,6 +37,7 @@ describe('loadConfig', () => {
         cooldownMs: 30_000,
       },
       callbackTimestampToleranceSeconds: 300,
+      callbackBaseUrl: 'http://localhost:3000',
       providers: DEFAULTS.providers,
       routePlans: DEFAULTS.routePlans,
     });
@@ -68,6 +69,7 @@ describe('loadConfig', () => {
       CIRCUIT_BREAKER_WINDOW_MS: '10000',
       CIRCUIT_BREAKER_COOLDOWN_MS: '60000',
       CALLBACK_TIMESTAMP_TOLERANCE_SECONDS: '60',
+      CALLBACK_BASE_URL: 'https://gateway.internal:8443/',
     })).toEqual({
       databaseUrl: 'postgresql://app:secret@db:5433/messages',
       migrationDatabaseUrl: 'postgresql://owner:secret@db-direct:5432/messages',
@@ -99,6 +101,7 @@ describe('loadConfig', () => {
         cooldownMs: 60_000,
       },
       callbackTimestampToleranceSeconds: 60,
+      callbackBaseUrl: 'https://gateway.internal:8443',
       providers: DEFAULTS.providers,
       routePlans: DEFAULTS.routePlans,
     });
@@ -131,6 +134,7 @@ describe('loadConfig', () => {
       CIRCUIT_BREAKER_WINDOW_MS: '',
       CIRCUIT_BREAKER_COOLDOWN_MS: '',
       CALLBACK_TIMESTAMP_TOLERANCE_SECONDS: '',
+      CALLBACK_BASE_URL: '',
       PROVIDERS: '',
       PROVIDER_EMAIL_PRIMARY_LATENCY: '',
       PROVIDER_EMAIL_PRIMARY_CALLBACK_SECRET: '',
@@ -202,6 +206,18 @@ describe('loadConfig', () => {
     '65536',
   ])('refuses PORT=%s', (value) => {
     expect(() => loadConfig({ PORT: value })).toThrow(/^invalid configuration: PORT: /);
+  });
+
+  it('sends the provider callbacks to the API on PORT unless CALLBACK_BASE_URL says otherwise', () => {
+    expect(loadConfig({ PORT: '8080' }).callbackBaseUrl).toBe('http://localhost:8080');
+    expect(loadConfig({ CALLBACK_BASE_URL: 'http://localhost:4000/' }).callbackBaseUrl).toBe('http://localhost:4000');
+  });
+
+  it.each([
+    'not a url',
+    'redis://localhost:6379',
+  ])('refuses CALLBACK_BASE_URL=%s', (value) => {
+    expect(() => loadConfig({ CALLBACK_BASE_URL: value })).toThrow(/CALLBACK_BASE_URL: /);
   });
 
   it.each([
