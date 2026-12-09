@@ -47,6 +47,10 @@ const DEFAULT_CIRCUIT_BREAKER_FAILURE_THRESHOLD = 5;
 const DEFAULT_CIRCUIT_BREAKER_WINDOW_MS = 30_000;
 /** How long, in milliseconds, an open breaker refuses calls before it lets a probe through: thirty seconds. */
 const DEFAULT_CIRCUIT_BREAKER_COOLDOWN_MS = 30_000;
+/** How far, in seconds, a provider callback's timestamp may be from now, in either direction: five minutes. */
+const DEFAULT_CALLBACK_TIMESTAMP_TOLERANCE_SECONDS = 300;
+/** The shortest provider callback secret: 32 characters, so a guessable one is refused at startup. */
+const MIN_CALLBACK_SECRET_LENGTH = 32;
 /** How long a stopping worker waits for the deliveries in flight before it releases their rows. */
 const DEFAULT_WORKER_SHUTDOWN_DEADLINE_MS = 10_000;
 
@@ -309,6 +313,13 @@ function providerSchema(name: string) {
       DEFAULT_PROVIDER_CALLBACK_DELAY_MS,
     ),
     CONCURRENCY: positiveInteger(DEFAULT_PROVIDER_CONCURRENCY),
+    CALLBACK_SECRET: z.preprocess(
+      unsetWhenEmpty,
+      z.string().min(
+        MIN_CALLBACK_SECRET_LENGTH,
+        { error: `has at least ${MIN_CALLBACK_SECRET_LENGTH} characters` },
+      ).optional(),
+    ),
   }).refine(
     (settings) => settings.RETRYABLE_RATE + settings.PERMANENT_RATE <= 1,
     {
@@ -329,6 +340,7 @@ const PROVIDER_VARIABLES = [
   'CALLBACK_DELIVERED_RATE',
   'CALLBACK_DELAY_MS',
   'CONCURRENCY',
+  'CALLBACK_SECRET',
 ] as const;
 
 /** Formats zod issues as `<variable>: <message>`, the variable being the issue path after `prefix`. */
@@ -386,6 +398,7 @@ function parseProviders(
           delayMs: parsed.data.CALLBACK_DELAY_MS,
         },
         concurrency: parsed.data.CONCURRENCY,
+        callbackSecret: parsed.data.CALLBACK_SECRET ?? null,
       });
     } else {
       problems.push(...describeIssues(
@@ -518,6 +531,7 @@ const schema = z.object({
   CIRCUIT_BREAKER_FAILURE_THRESHOLD: positiveInteger(DEFAULT_CIRCUIT_BREAKER_FAILURE_THRESHOLD),
   CIRCUIT_BREAKER_WINDOW_MS: positiveInteger(DEFAULT_CIRCUIT_BREAKER_WINDOW_MS),
   CIRCUIT_BREAKER_COOLDOWN_MS: positiveInteger(DEFAULT_CIRCUIT_BREAKER_COOLDOWN_MS),
+  CALLBACK_TIMESTAMP_TOLERANCE_SECONDS: positiveInteger(DEFAULT_CALLBACK_TIMESTAMP_TOLERANCE_SECONDS),
 }).refine(
   (env) => env.IP_RATE_LIMIT_BURST >= env.IP_RATE_LIMIT_PER_SECOND,
   {
@@ -558,6 +572,11 @@ interface ProviderSettings {
   };
   /** The most calls one worker may have in flight to the provider: its bulkhead. */
   readonly concurrency: number;
+  /**
+   * The secret the provider signs its status callbacks with, at least 32 characters, or `null` when
+   * unset: every callback of the provider is then refused.
+   */
+  readonly callbackSecret: string | null;
 }
 
 /** Runtime settings, read from the environment. */
@@ -621,6 +640,11 @@ export interface Config {
   workerShutdownDeadlineMs: number;
   /** When the circuit breaker of a provider opens and how long it stays open; the same for every provider. */
   circuitBreaker: CircuitBreakerSettings;
+  /**
+   * How far, in seconds, the timestamp of a provider callback may be from now, before or after, for
+   * the callback to be accepted.
+   */
+  callbackTimestampToleranceSeconds: number;
   /** The simulated providers, in `PROVIDERS` order. */
   providers: readonly ProviderSettings[];
   /** The providers of each channel in the order they are tried, one plan per channel. */
@@ -696,6 +720,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       windowMs: parsed.data.CIRCUIT_BREAKER_WINDOW_MS,
       cooldownMs: parsed.data.CIRCUIT_BREAKER_COOLDOWN_MS,
     },
+    callbackTimestampToleranceSeconds: parsed.data.CALLBACK_TIMESTAMP_TOLERANCE_SECONDS,
     providers,
     routePlans,
   };

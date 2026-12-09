@@ -18,10 +18,12 @@ scaffoldVersion: "2.0.0"
 | SQL injection | every query is parameterized (`$1`); `sonarjs/sql-queries` flags SQL built from strings |
 | Malformed input reaching the application | zod at the boundaries: the environment in `src/config.ts`, strict request schemas in `src/http/` (an unknown property is a 422) |
 | Internal details leaking in responses | a 500 is a problem body with no cause, only the request id; `GET /health/ready` answers only `up` / `down`; responses are parsed by their strict schema, so an unlisted field fails instead of leaking |
-| A client using the API without a key | every route under `/v1/` except the OpenAPI document requires `Authorization: Bearer <key>` (see "API keys") |
+| A client using the API without a key | every route under `/v1/` except the OpenAPI document and the provider callbacks (signed instead) requires `Authorization: Bearer <key>` (see "API keys") |
 | One account reading another's data | the account of a request is the one its key belongs to, never one named in the request |
 | Log or header injection through `X-Request-Id` | only `^[A-Za-z0-9._-]{1,128}$` is reused and echoed; anything else is replaced by a new UUID |
-| Forged status updates | status webhooks are signed, from the webhook phase on |
+| Forged status updates from a provider | every provider callback is signed with HMAC-SHA256 under the provider's own secret, over its timestamp and raw body, and refused with 401 otherwise (see "Provider callbacks") |
+| A captured provider callback sent again | the timestamp is signed and refused outside `CALLBACK_TIMESTAMP_TOLERANCE_SECONDS` of now, either way; a replay inside the window is an idempotent no-op |
+| Forged status updates to clients | status webhooks are signed, from the webhook phase on |
 | Abuse by one account | a per-account token bucket on every authenticated route, a batch costing one token per message: 429 with `Retry-After` past it (see "Rate limits") |
 | Guessing API keys, or flooding the key lookup | a per-IP token bucket checked **before** the key is looked up, so a client sending invalid keys is refused with a 429 after `IP_RATE_LIMIT_BURST` lookups at most (CodeQL alert 3 on #34) |
 | Vulnerable dependencies | `npm audit --omit=dev --audit-level=high` as a CI job and in `npm run gate`; Dependabot; CodeQL |
@@ -78,6 +80,31 @@ deployment sets `DATABASE_URL`.
   submission's correctness does not depend on the limit: the outbox and the idempotency keys live in
   PostgreSQL. A deployment that prefers refusing to being unlimited sets
   `RATE_LIMIT_FAIL_CLOSED=true` and gets a 503 with `Retry-After` instead.
+
+## Provider callbacks
+
+`POST /v1/providers/{provider}/callbacks` is where a provider reports what became of a message it
+accepted ([ADR 0014](adr/0014-provider-callbacks-signed-with-hmac-over-the-timestamp-and-raw-body.md)).
+A provider has no API key, so the route is public and the signature authenticates it.
+
+- **Signature**: `X-Callback-Signature: sha256=<hex>`, the HMAC-SHA256 of
+  `<X-Callback-Timestamp>.<raw body>` under the provider's secret. It covers the body exactly as
+  received, kept by the JSON parser before parsing, and is compared with `timingSafeEqual`, so the
+  time a comparison takes says nothing about how much of a guess was right.
+- **Checked first**: in the route's `preValidation` hook, before the body is validated or anything is
+  read from the database. A wrong secret, a tampered body, a missing header or a stale timestamp is
+  the same 401 `invalid_signature`, without `WWW-Authenticate`, as it is not about an API key. An
+  unknown provider is a 404; provider names are configuration, not secrets.
+- **Replay window**: the timestamp is refused when further than
+  `CALLBACK_TIMESTAMP_TOLERANCE_SECONDS` (default 300) from now, in the past or the future. A replay
+  inside the window is harmless: a message moves `sent → delivered` or `sent → failed` once, and the
+  same callback again finds a message that is no longer `sent` and changes nothing (204).
+- **Secrets per provider**: `PROVIDER_<NAME>_CALLBACK_SECRET`, at least 32 characters, read once at
+  startup. A short secret stops the process with an error that names the variable, never the value.
+  A provider without a secret has every callback refused, so leaving one unset is safe. One
+  provider's secret cannot sign for another, as the provider in the path selects the secret.
+- **Limits**: the route is outside the API key, the rate limits and the backpressure. A refused
+  callback costs one HMAC and no query; an accepted one, one short transaction on an indexed lookup.
 
 ## Reporting a vulnerability
 

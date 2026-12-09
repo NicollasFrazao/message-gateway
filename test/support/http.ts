@@ -6,13 +6,16 @@ import { ApplicationError } from '../../src/application/errors.js';
 import { messageBatchUseCases } from '../../src/application/message-batches.js';
 import { messageUseCases } from '../../src/application/messages.js';
 import { optOutUseCases } from '../../src/application/opt-outs.js';
-import type { Metrics, QueueStats, RateLimiter } from '../../src/application/ports.js';
+import { providerCallbackUseCases } from '../../src/application/provider-callbacks.js';
+import type { Clock, Metrics, QueueStats, RateLimiter } from '../../src/application/ports.js';
 import { Account, type RateLimit } from '../../src/domain/account.js';
 import { InvalidRecipientError } from '../../src/domain/errors.js';
 import { buildApp, type AppDependencies } from '../../src/http/app.js';
 import type { RouteRegistry } from '../../src/http/openapi.js';
 import type { Probe } from '../../src/http/routes/health.js';
+import { hmacCallbackSignatures } from '../../src/infrastructure/hmac-callback-signatures.js';
 import { FakeClock, sequentialIds } from './fakes.js';
+import { InMemoryDeliveryUnitOfWork } from './in-memory-delivery.js';
 import { InMemoryRateLimiter } from './in-memory-rate-limiter.js';
 import { InMemoryOptOutRepository } from './in-memory-repositories.js';
 import { InMemorySubmissionUnitOfWork } from './in-memory-submission.js';
@@ -28,6 +31,15 @@ export const UNLIMITED: RateLimit = {
   perSecond: 100_000,
   burst: 100_000,
 };
+
+/** The callback secret of {@link SIGNED_PROVIDER}. */
+export const CALLBACK_SECRET = 'unit-callback-secret-of-32-chars-at-least';
+
+/** A provider configured with {@link CALLBACK_SECRET}. */
+export const SIGNED_PROVIDER = 'sms_primary';
+
+/** A provider configured without a callback secret, whose callbacks are all refused. */
+export const UNSIGNED_PROVIDER = 'sms_backup';
 
 /** `Authorization` for {@link GOOD_KEY}. */
 export const AUTHORIZED = { authorization: `Bearer ${GOOD_KEY}` };
@@ -153,6 +165,10 @@ interface TestAppOptions {
   queueStats?: QueueStats;
   /** How old the oldest due outbox row may get before submissions are refused; 60 when left out. */
   maxQueueLagSeconds?: number;
+  /** The messages provider callbacks change; an empty store when left out. */
+  deliveries?: InMemoryDeliveryUnitOfWork;
+  /** The clock provider callbacks are checked and applied at; one that stands still when left out. */
+  callbackClock?: Clock;
 }
 
 /** The app over fakes, with the test-only routes mounted; closed after the test. */
@@ -213,6 +229,22 @@ export function testApp(options: TestAppOptions = {}): FastifyInstance {
       batches: unitOfWork.stores.batches,
       clock: new FakeClock(),
       ids: sequentialIds('batch'),
+    }),
+    providerCallbacks: providerCallbackUseCases({
+      unitOfWork: options.deliveries ?? new InMemoryDeliveryUnitOfWork(),
+      signatures: hmacCallbackSignatures,
+      clock: options.callbackClock ?? new FakeClock(),
+      callbackSecrets: new Map([
+        [
+          SIGNED_PROVIDER,
+          CALLBACK_SECRET,
+        ],
+        [
+          UNSIGNED_PROVIDER,
+          null,
+        ],
+      ]),
+      timestampToleranceSeconds: 300,
     }),
     digest: (text) => createHash('sha256').update(text).digest(),
     probes: options.probes ?? { database: () => Promise.resolve() },

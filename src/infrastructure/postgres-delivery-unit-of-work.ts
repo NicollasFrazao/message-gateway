@@ -1,5 +1,5 @@
 import type pg from 'pg';
-import type { DeliveryScope, DeliveryUnitOfWork, MessageKey } from '../application/ports.js';
+import type { DeliveryScope, DeliveryUnitOfWork, MessageKey, ProviderMessageKey } from '../application/ports.js';
 import type { Channel } from '../domain/channel.js';
 import { Message, type MessageSnapshot, type MessageStatus } from '../domain/message.js';
 import type { Queryable } from './database.js';
@@ -14,6 +14,19 @@ const LOAD_SQL = `
          provider_message_id, scheduled_at, created_at
     FROM messages
    WHERE id = $1 AND created_at = $2
+     FOR UPDATE`;
+
+/**
+ * The message a provider names by its own id, locked until the transaction ends. The key has no
+ * partition column, so every month's `messages_provider_message` is probed; the newest match wins.
+ */
+const LOAD_BY_PROVIDER_MESSAGE_SQL = `
+  SELECT id, account_id, channel, recipient, content, metadata, status, attempts, last_provider,
+         provider_message_id, scheduled_at, created_at
+    FROM messages
+   WHERE last_provider = $1 AND provider_message_id = $2
+   ORDER BY created_at DESC
+   LIMIT 1
      FOR UPDATE`;
 
 const UPDATE_SQL = `
@@ -36,7 +49,7 @@ const APPEND_EVENTS_SQL = `
       WHERE message_id = $1 AND message_created_at = $2
    ) last`;
 
-/** A row of {@link LOAD_SQL}, as `pg` returns it. */
+/** A row of {@link LOAD_SQL} or {@link LOAD_BY_PROVIDER_MESSAGE_SQL}, as `pg` returns it. */
 interface MessageRow {
   id: string;
   account_id: string;
@@ -50,6 +63,24 @@ interface MessageRow {
   provider_message_id: string | null;
   scheduled_at: Date | null;
   created_at: Date;
+}
+
+/** Rebuilds the message of a row. */
+function restore(row: MessageRow): Message {
+  return Message.restore({
+    id: row.id,
+    accountId: row.account_id,
+    channel: row.channel,
+    recipient: row.recipient,
+    content: row.content,
+    scheduledAt: row.scheduled_at,
+    metadata: row.metadata,
+    acceptedAt: row.created_at,
+    status: row.status,
+    attempts: row.attempts,
+    lastProvider: row.last_provider,
+    providerMessageId: row.provider_message_id,
+  });
 }
 
 /** The delivery scope of one transaction, on its client. */
@@ -72,24 +103,19 @@ class PostgresDeliveryScope implements DeliveryScope {
       ],
     );
 
-    if (row === undefined) {
-      return null;
-    }
+    return row === undefined ? null : restore(row);
+  }
 
-    return Message.restore({
-      id: row.id,
-      accountId: row.account_id,
-      channel: row.channel,
-      recipient: row.recipient,
-      content: row.content,
-      scheduledAt: row.scheduled_at,
-      metadata: row.metadata,
-      acceptedAt: row.created_at,
-      status: row.status,
-      attempts: row.attempts,
-      lastProvider: row.last_provider,
-      providerMessageId: row.provider_message_id,
-    });
+  async loadByProviderMessage(key: ProviderMessageKey): Promise<Message | null> {
+    const { rows: [row] } = await this.#client.query<MessageRow>(
+      LOAD_BY_PROVIDER_MESSAGE_SQL,
+      [
+        key.provider,
+        key.providerMessageId,
+      ],
+    );
+
+    return row === undefined ? null : restore(row);
   }
 
   async save(message: Message): Promise<void> {

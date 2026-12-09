@@ -3,6 +3,7 @@ import type { MessageBatchUseCases } from '../application/message-batches.js';
 import type { MessageUseCases } from '../application/messages.js';
 import type { OptOutUseCases } from '../application/opt-outs.js';
 import type { IdGenerator } from '../application/ports.js';
+import type { ProviderCallbackUseCases } from '../application/provider-callbacks.js';
 import { installAuthentication, type RequestAuthenticator } from './auth.js';
 import { installBackpressure, type BackpressureSettings } from './backpressure.js';
 import type { Digest } from './etag.js';
@@ -16,6 +17,7 @@ import { registerMessageBatchRoutes } from './routes/message-batches.js';
 import { registerMessageRoutes } from './routes/messages.js';
 import { registerOpenApiRoute } from './routes/openapi.js';
 import { registerOptOutRoutes } from './routes/opt-outs.js';
+import { registerProviderCallbackRoutes } from './routes/provider-callbacks.js';
 import { installContentNegotiation, serializerCompiler, validatorCompiler } from './validation.js';
 
 /** What the HTTP app needs from the composition root. */
@@ -39,6 +41,8 @@ export interface AppDependencies {
   messages: MessageUseCases;
   /** The batch use cases behind `/v1/message-batches`. */
   batches: MessageBatchUseCases;
+  /** The provider callback use cases behind `/v1/providers/{provider}/callbacks`. */
+  providerCallbacks: ProviderCallbackUseCases;
   /** The hash the `ETag` of a conditional `GET` is made from, such as SHA-256. */
   digest: Digest;
   /** Each dependency `GET /health/ready` asks, by name. */
@@ -147,6 +151,12 @@ export function buildApp(dependencies: AppDependencies): FastifyInstance {
     app,
     routes,
     dependencies.batches,
+  );
+
+  registerProviderCallbackRoutes(
+    app,
+    routes,
+    dependencies.providerCallbacks,
   );
 
   registerOpenApiRoute(

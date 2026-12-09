@@ -3,7 +3,8 @@ export type ApplicationErrorCode =
   | 'unauthenticated'
   | 'not_found'
   | 'idempotency_key_in_flight'
-  | 'idempotency_key_reused';
+  | 'idempotency_key_reused'
+  | 'invalid_signature';
 
 /**
  * An error a use case throws for a request it refuses, as opposed to a broken domain rule or a bug.

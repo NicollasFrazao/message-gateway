@@ -36,6 +36,7 @@ describe('loadConfig', () => {
         windowMs: 30_000,
         cooldownMs: 30_000,
       },
+      callbackTimestampToleranceSeconds: 300,
       providers: DEFAULTS.providers,
       routePlans: DEFAULTS.routePlans,
     });
@@ -66,6 +67,7 @@ describe('loadConfig', () => {
       CIRCUIT_BREAKER_FAILURE_THRESHOLD: '3',
       CIRCUIT_BREAKER_WINDOW_MS: '10000',
       CIRCUIT_BREAKER_COOLDOWN_MS: '60000',
+      CALLBACK_TIMESTAMP_TOLERANCE_SECONDS: '60',
     })).toEqual({
       databaseUrl: 'postgresql://app:secret@db:5433/messages',
       migrationDatabaseUrl: 'postgresql://owner:secret@db-direct:5432/messages',
@@ -96,6 +98,7 @@ describe('loadConfig', () => {
         windowMs: 10_000,
         cooldownMs: 60_000,
       },
+      callbackTimestampToleranceSeconds: 60,
       providers: DEFAULTS.providers,
       routePlans: DEFAULTS.routePlans,
     });
@@ -127,8 +130,10 @@ describe('loadConfig', () => {
       CIRCUIT_BREAKER_FAILURE_THRESHOLD: '',
       CIRCUIT_BREAKER_WINDOW_MS: '',
       CIRCUIT_BREAKER_COOLDOWN_MS: '',
+      CALLBACK_TIMESTAMP_TOLERANCE_SECONDS: '',
       PROVIDERS: '',
       PROVIDER_EMAIL_PRIMARY_LATENCY: '',
+      PROVIDER_EMAIL_PRIMARY_CALLBACK_SECRET: '',
       PROVIDER_EMAIL_PRIMARY_SEED: '',
       ROUTE_EMAIL: '',
     })).toEqual(loadConfig({}));
@@ -161,6 +166,7 @@ describe('loadConfig', () => {
     'CIRCUIT_BREAKER_FAILURE_THRESHOLD',
     'CIRCUIT_BREAKER_WINDOW_MS',
     'CIRCUIT_BREAKER_COOLDOWN_MS',
+    'CALLBACK_TIMESTAMP_TOLERANCE_SECONDS',
   ])('refuses %s when it is not a positive integer', (name) => {
     expect(() => loadConfig({ [name]: '0' })).toThrow(new RegExp(`${name}: `));
     expect(() => loadConfig({ [name]: '1.5' })).toThrow(new RegExp(`${name}: `));
@@ -379,6 +385,7 @@ describe('loadConfig providers', () => {
         delayMs: 1000,
       },
       concurrency: 8,
+      callbackSecret: null,
     });
 
     expect(config.routePlans).toEqual([
@@ -425,6 +432,7 @@ describe('loadConfig providers', () => {
       PROVIDER_MAIL_X_CALLBACK_DELIVERED_RATE: '1',
       PROVIDER_MAIL_X_CALLBACK_DELAY_MS: '0',
       PROVIDER_MAIL_X_CONCURRENCY: '2',
+      PROVIDER_MAIL_X_CALLBACK_SECRET: 'mail-x-callback-secret-of-32-chars',
       PROVIDER_EMAIL_PRIMARY_LATENCY: 'normal:120.5,0',
       ROUTE_EMAIL: 'email_primary, mail_x',
     });
@@ -445,6 +453,7 @@ describe('loadConfig providers', () => {
         delayMs: 0,
       },
       concurrency: 2,
+      callbackSecret: 'mail-x-callback-secret-of-32-chars',
     });
 
     expect(config.providers[1]?.latency).toEqual({
@@ -580,11 +589,22 @@ describe('loadConfig providers', () => {
       'CONCURRENCY',
       '1.5',
     ],
+    [
+      'CALLBACK_SECRET',
+      'x'.repeat(31),
+    ],
   ])('refuses PROVIDER_SMS_PRIMARY_%s=%s', (
     variable,
     value,
   ) => {
     expect(() => loadConfig({ [`PROVIDER_SMS_PRIMARY_${variable}`]: value })).toThrow(new RegExp(`PROVIDER_SMS_PRIMARY_${variable}: `));
+  });
+
+  it('names a short callback secret without writing it in the error', () => {
+    const secret = 'short-secret-not-to-be-echoed';
+
+    expect(() => loadConfig({ PROVIDER_SMS_PRIMARY_CALLBACK_SECRET: secret })).toThrow(/PROVIDER_SMS_PRIMARY_CALLBACK_SECRET: has at least 32 characters/);
+    expect(() => loadConfig({ PROVIDER_SMS_PRIMARY_CALLBACK_SECRET: secret })).not.toThrow(new RegExp(secret));
   });
 
   it('refuses failure rates that add up to more than 1', () => {

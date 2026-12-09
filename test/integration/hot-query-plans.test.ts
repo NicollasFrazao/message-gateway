@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type {
   ApiKeyRepository,
   DatabaseMaintenance,
+  DeliveryUnitOfWork,
   IdempotencyStore,
   MessageQueue,
   MessageRepository,
@@ -14,6 +15,7 @@ import { createPool } from '../../src/infrastructure/database.js';
 import { migrate } from '../../src/infrastructure/migrate.js';
 import { PostgresApiKeyRepository } from '../../src/infrastructure/postgres-api-key-repository.js';
 import { PostgresDatabaseMaintenance } from '../../src/infrastructure/postgres-database-maintenance.js';
+import { PostgresDeliveryUnitOfWork } from '../../src/infrastructure/postgres-delivery-unit-of-work.js';
 import { PostgresIdempotencyStore } from '../../src/infrastructure/postgres-idempotency-store.js';
 import { PostgresMessageQueue } from '../../src/infrastructure/postgres-message-queue.js';
 import { PostgresMessageRepository } from '../../src/infrastructure/postgres-message-repository.js';
@@ -62,6 +64,15 @@ const ACCOUNT = 'acct-0';
 /** A message of {@link ACCOUNT}, in batch `batch-30`, created about four months ago. */
 const MESSAGE_ID = 'msg-30010';
 
+/** The provider every seeded attempt went through. */
+const SEEDED_PROVIDER = 'simulated';
+
+/** The provider message id of `msg-30025`, a `sent` message about four months old. */
+const SENT_PROVIDER_MESSAGE_ID = 'simulated-30025';
+
+/** The statements that begin and end a transaction, which have no plan. */
+const TRANSACTION_CONTROL = /^\s*(BEGIN|COMMIT|ROLLBACK)\b/u;
+
 /** A statement a repository sent, as it sent it. */
 interface Statement {
   readonly text: string;
@@ -91,6 +102,7 @@ interface Repositories {
   readonly queueStats: QueueStats;
   readonly maintenance: DatabaseMaintenance;
   readonly queue: MessageQueue;
+  readonly deliveries: DeliveryUnitOfWork;
 }
 
 /** A hot query, how to run it through its repository, and the indexes its plan must scan. */
@@ -280,6 +292,15 @@ const HOT_QUERIES: readonly HotQuery[] = [
     run: ({ maintenance }) => maintenance.expireIdempotencyKeys(new Date(NOW.getTime() - 40 * 60 * 60 * 1000)),
   },
   {
+    name: 'delivery: load by provider message',
+    // No partition key: every month's partition of the index is probed, and the newest match kept.
+    expectedIndexes: ['messages_provider_message'],
+    run: ({ deliveries }) => deliveries.run(async (scope) => scope.loadByProviderMessage({
+      provider: SEEDED_PROVIDER,
+      providerMessageId: SENT_PROVIDER_MESSAGE_ID,
+    })),
+  },
+  {
     name: 'queue: claim due rows',
     // The claim walks the due rows earliest first; the release that ends the run finds its row by key.
     expectedIndexes: [
@@ -313,11 +334,22 @@ const scans = new Map<string, PlanScans>();
 let scansBefore: Map<string, number>;
 let scansAfter: Map<string, number>;
 
-/** Wraps `target` so that every `query` it receives is recorded in `into` before it runs. */
-function recording(
-  target: pg.Pool,
+/** Something that runs statements: the pool, or a client checked out of it. */
+interface QueryTarget {
+  query: (
+    text: string,
+    values?: unknown[],
+  ) => Promise<unknown>;
+}
+
+/**
+ * Wraps `target` so that every `query` it receives is recorded in `into` before it runs, but for the
+ * statements that begin and end a transaction; a client it checks out with `connect` is wrapped too.
+ */
+function recording<Target extends object>(
+  target: Target,
   into: Statement[],
-): pg.Pool {
+): Target {
   return new Proxy(
     target,
     {
@@ -326,6 +358,13 @@ function recording(
         property,
         receiver,
       ) {
+        if (property === 'connect') {
+          return async () => recording(
+            await (object as unknown as pg.Pool).connect(),
+            into,
+          );
+        }
+
         if (property !== 'query') {
           return Reflect.get(
             object,
@@ -338,12 +377,14 @@ function recording(
           text: string,
           values: unknown[] = [],
         ) => {
-          into.push({
-            text,
-            values,
-          });
+          if (!TRANSACTION_CONTROL.test(text)) {
+            into.push({
+              text,
+              values,
+            });
+          }
 
-          return object.query(
+          return (object as unknown as QueryTarget).query(
             text,
             values,
           );
@@ -481,9 +522,12 @@ async function seed(db: pg.Pool): Promise<void> {
   );
 
   // One message every 150 seconds back from now, about six months; one in ten in a batch of 100. The
-  // newest 5,000 are queued: the last 200 due now, the others scheduled up to three days ahead.
+  // newest 5,000 are queued: the last 200 due now, the others scheduled up to three days ahead. Of the
+  // older ones, one in fifty failed and one in fifty is still sent; the provider accepted every one
+  // but the failed, under an id of its own.
   await db.query(
-    `INSERT INTO messages (id, account_id, batch_id, channel, recipient, content, status, attempts, scheduled_at, created_at)
+    `INSERT INTO messages (id, account_id, batch_id, channel, recipient, content, status, attempts, last_provider,
+                           provider_message_id, scheduled_at, created_at)
      SELECT 'msg-' || i,
             CASE WHEN i % 2 = 0 THEN 'acct-0' ELSE 'acct-' || (1 + i % ($2 - 1)) END,
             CASE WHEN i % 10 = 0 THEN 'batch-' || (i / 1000) END,
@@ -494,8 +538,10 @@ async function seed(db: pg.Pool): Promise<void> {
               ELSE 'device-token-' || i
             END,
             '{"text":"Hi"}',
-            CASE WHEN i > $1 - 5000 THEN 'queued' WHEN i % 50 = 0 THEN 'failed' ELSE 'delivered' END,
+            CASE WHEN i > $1 - 5000 THEN 'queued' WHEN i % 50 = 0 THEN 'failed' WHEN i % 50 = 25 THEN 'sent' ELSE 'delivered' END,
             CASE WHEN i > $1 - 5000 THEN 0 ELSE 1 END,
+            CASE WHEN i <= $1 - 5000 THEN $4::text END,
+            CASE WHEN i <= $1 - 5000 AND i % 50 <> 0 THEN $4::text || '-' || i END,
             CASE WHEN i > $1 - 5000 AND i <= $1 - 200 THEN $3::timestamptz + (1 + i % 72) * interval '1 hour' END,
             $3::timestamptz - ($1 - i) * interval '150 seconds'
        FROM generate_series(1, $1) AS i`,
@@ -503,6 +549,7 @@ async function seed(db: pg.Pool): Promise<void> {
       MESSAGE_COUNT,
       ACCOUNT_COUNT,
       NOW,
+      SEEDED_PROVIDER,
     ],
   );
 
@@ -512,7 +559,7 @@ async function seed(db: pg.Pool): Promise<void> {
            CASE step.seq WHEN 1 THEN 'accepted' WHEN 2 THEN 'queued' ELSE m.status END,
            m.created_at + step.seq * interval '1 second',
            CASE WHEN step.seq = 3 THEN 1 END,
-           CASE WHEN step.seq = 3 THEN 'simulated' END
+           CASE WHEN step.seq = 3 THEN m.last_provider END
       FROM messages m
      CROSS JOIN generate_series(1, 3) AS step(seq)
      WHERE step.seq < 3 OR m.status <> 'queued'`);
@@ -585,6 +632,7 @@ function repositoriesOn(db: pg.Pool): Repositories {
         failureRetryDelayMs: 5000,
       },
     ),
+    deliveries: new PostgresDeliveryUnitOfWork(db),
   };
 }
 

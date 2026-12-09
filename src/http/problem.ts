@@ -81,6 +81,7 @@ const APPLICATION_ERROR_STATUS: Readonly<Record<ApplicationErrorCode, number>> =
   not_found: HttpStatus.notFound,
   idempotency_key_in_flight: HttpStatus.conflict,
   idempotency_key_reused: HttpStatus.unprocessableContent,
+  invalid_signature: HttpStatus.unauthorized,
 };
 
 /** The headers each application error code answers with, on top of the problem. */

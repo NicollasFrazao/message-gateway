@@ -84,6 +84,23 @@ export class InMemoryDeliveryUnitOfWork implements DeliveryUnitOfWork {
 
         return Promise.resolve(record === undefined ? null : Message.restore(record.snapshot));
       },
+      loadByProviderMessage: (key) => {
+        const keys = new Set([
+          ...this.records.keys(),
+          ...staged.keys(),
+        ]);
+
+        const newest = [...keys]
+          .map((stored) => read(stored)?.snapshot)
+          .filter((snapshot): snapshot is MessageSnapshot => snapshot?.lastProvider === key.provider
+            && snapshot.providerMessageId === key.providerMessageId)
+          .toSorted((
+            left,
+            right,
+          ) => right.acceptedAt.getTime() - left.acceptedAt.getTime())[0];
+
+        return Promise.resolve(newest === undefined ? null : Message.restore(newest));
+      },
       save: (message) => {
         const key = keyOf({
           messageId: message.id,
