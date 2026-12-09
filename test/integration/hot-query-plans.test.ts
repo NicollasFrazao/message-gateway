@@ -1,16 +1,25 @@
 import { createHash } from 'node:crypto';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { ApiKeyRepository, DatabaseMaintenance, IdempotencyStore, MessageRepository, OptOutRepository, QueueStats } from '../../src/application/ports.js';
+import type {
+  ApiKeyRepository,
+  DatabaseMaintenance,
+  IdempotencyStore,
+  MessageQueue,
+  MessageRepository,
+  OptOutRepository,
+  QueueStats,
+} from '../../src/application/ports.js';
 import { createPool } from '../../src/infrastructure/database.js';
 import { migrate } from '../../src/infrastructure/migrate.js';
 import { PostgresApiKeyRepository } from '../../src/infrastructure/postgres-api-key-repository.js';
 import { PostgresDatabaseMaintenance } from '../../src/infrastructure/postgres-database-maintenance.js';
 import { PostgresIdempotencyStore } from '../../src/infrastructure/postgres-idempotency-store.js';
+import { PostgresMessageQueue } from '../../src/infrastructure/postgres-message-queue.js';
 import { PostgresMessageRepository } from '../../src/infrastructure/postgres-message-repository.js';
 import { PostgresOptOutRepository } from '../../src/infrastructure/postgres-opt-out-repository.js';
 import { PostgresQueueStats } from '../../src/infrastructure/postgres-queue-stats.js';
-import { FakeClock } from '../support/fakes.js';
+import { FakeClock, ManualTimer } from '../support/fakes.js';
 import type { ScratchDatabase } from './helpers.js';
 import { createScratchDatabase, testPool } from './helpers.js';
 
@@ -81,6 +90,7 @@ interface Repositories {
   readonly apiKeys: ApiKeyRepository;
   readonly queueStats: QueueStats;
   readonly maintenance: DatabaseMaintenance;
+  readonly queue: MessageQueue;
 }
 
 /** A hot query, how to run it through its repository, and the indexes its plan must scan. */
@@ -268,6 +278,30 @@ const HOT_QUERIES: readonly HotQuery[] = [
     expectedIndexes: ['idempotency_keys_created_at'],
     // An hour and a half of the 41 and a half the seed spans: one batch, as an hourly run deletes.
     run: ({ maintenance }) => maintenance.expireIdempotencyKeys(new Date(NOW.getTime() - 40 * 60 * 60 * 1000)),
+  },
+  {
+    name: 'queue: claim due rows',
+    // The claim walks the due rows earliest first; the release that ends the run finds its row by key.
+    expectedIndexes: [
+      'outbox_available_at',
+      'outbox_pkey',
+    ],
+    run: ({ queue }) => {
+      const controller = new AbortController();
+
+      return queue.consume(
+        () => {
+          controller.abort();
+
+          return Promise.resolve({ kind: 'release' });
+        },
+        {
+          concurrency: 8,
+          signal: controller.signal,
+          shutdownDeadlineMs: 10_000,
+        },
+      );
+    },
   },
 ];
 
@@ -541,6 +575,16 @@ function repositoriesOn(db: pg.Pool): Repositories {
       new FakeClock(),
     ),
     maintenance: new PostgresDatabaseMaintenance(db),
+    queue: new PostgresMessageQueue(
+      db,
+      {
+        clock: new FakeClock(NOW),
+        timer: new ManualTimer(),
+        leaseMs: 30_000,
+        pollIntervalMs: 1000,
+        failureRetryDelayMs: 5000,
+      },
+    ),
   };
 }
 

@@ -105,19 +105,23 @@ interface OutboxColumns {
   messageCreatedAt?: Date;
   partitionKey?: string;
   attempts?: number;
+  lockedUntil?: Date | null;
+  claimToken?: string | null;
 }
 
-/** Inserts an outbox row with raw SQL; the columns default to the work of a new message. */
+/** Inserts an outbox row with raw SQL; the columns default to the unclaimed work of a new message. */
 async function insertOutbox(columns: OutboxColumns = {}): Promise<void> {
   await pool.query(
-    `INSERT INTO outbox (message_id, message_created_at, partition_key, available_at, attempts)
-     VALUES ($1, $2, $3, $4, $5)`,
+    `INSERT INTO outbox (message_id, message_created_at, partition_key, available_at, attempts, locked_until, claim_token)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)`,
     [
       columns.messageId ?? await insertMessage(),
       columns.messageCreatedAt ?? CREATED_AT,
       columns.partitionKey ?? 'acct-1',
       CREATED_AT,
       columns.attempts ?? 0,
+      columns.lockedUntil ?? null,
+      columns.claimToken ?? null,
     ],
   );
 }
@@ -383,6 +387,16 @@ describe('outbox constraints', () => {
       { attempts: -1 },
       'outbox_attempts_check',
     ],
+    [
+      'a lease without a claim token',
+      { lockedUntil: CREATED_AT },
+      'outbox_claim_complete',
+    ],
+    [
+      'a claim token without a lease',
+      { claimToken: randomUUID() },
+      'outbox_claim_complete',
+    ],
   ])('refuses %s', async (
     _case,
     columns: OutboxColumns,
@@ -403,6 +417,13 @@ describe('outbox constraints', () => {
     );
 
     expect(rows[0]?.indexdef).toContain('(available_at)');
+  });
+
+  it('accepts a claimed row, with both its lease and its claim token', async () => {
+    await expect(insertOutbox({
+      lockedUntil: CREATED_AT,
+      claimToken: randomUUID(),
+    })).resolves.toBeUndefined();
   });
 });
 

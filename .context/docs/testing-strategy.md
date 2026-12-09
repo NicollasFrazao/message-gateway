@@ -37,7 +37,11 @@ budget) is mapped to the test that proves it in
   in flight in one run while it submits in another (`in-memory-submission.ts`); `newMessage` and
   `preparedResponse` (`messages.ts`); `InMemoryRateLimiter` (`in-memory-rate-limiter.ts`), the token
   bucket of the Redis script over an injected `Clock`; `InMemoryQueueStats`
-  (`in-memory-queue-stats.ts`), the lag of an `InMemoryOutbox` on an injected `Clock`; and `testApp({ unitOfWork?, accountRateLimit?, ipPolicy?, limiter?, metrics?, failClosed?, logger?, trustProxy?, queueStats?, maxQueueLagSeconds? })` (`http.ts`), the app over fakes,
+  (`in-memory-queue-stats.ts`), the lag of an `InMemoryOutbox` on an injected `Clock`;
+  `InMemoryMessageQueue` (`in-memory-message-queue.ts`), the drain of an `InMemoryOutbox` with the
+  same consume loop as PostgreSQL, its claims kept in `outbox.drainState`; `FakeClock`,
+  `ManualTimer` (waits end only on `fire()` or their signal; `waitingFor(ms)` resolves once a wait of
+  that length is pending), `deferred()` and `nextTurn()` (`fakes.ts`); and `testApp({ unitOfWork?, accountRateLimit?, ipPolicy?, limiter?, metrics?, failClosed?, logger?, trustProxy?, queueStats?, maxQueueLagSeconds? })` (`http.ts`), the app over fakes,
   with both rate limits `UNLIMITED` unless the test names one, an empty outbox and a 60 s lag threshold,
   with the opt-out and message routes over the in-memory adapters and test-only routes that exercise
   a strict body, a domain error, an unexpected error and a leaking response.
@@ -52,7 +56,13 @@ budget) is mapped to the test that proves it in
   consume, one bucket per key), and one for the `QueueStats` port (`queue-stats.contract.ts`: an empty
   outbox is 0 and 0, due rows give the count and the age of the oldest, future rows are left out, a
   snapshot is reused within the second and fresh after it; on PostgreSQL each case runs in a
-  transaction it rolls back, over an outbox it empties, where `now()` stands still). Its fixture's `advance(ms)` moves the fake clock in memory and sleeps
+  transaction it rolls back, over an outbox it empties, where `now()` stands still), and one for the
+  `MessageQueue` port (`message-queue.contract.ts`: four consumers of concurrency 8 handle 200 rows
+  exactly once, a crashed consumer's row is claimed again only once its lease expires and its late
+  ack is a lost lease, `retry_later` and `release`, the graceful stop, a throwing handler, and the
+  stats; on PostgreSQL each case gets a scratch database, `message-queue.postgres.test.ts`, and runs
+  through PgBouncer too in `pgbouncer.test.ts`). The queue's cases drive a `FakeClock` and a
+  `ManualTimer`, so none sleeps. Its fixture's `advance(ms)` moves the fake clock in memory and sleeps
   on Redis, whose `TIME` is the clock; the rate limiter runs in memory in the unit runner and on Redis
   in `test/integration/redis-rate-limiter.test.ts`. `test/unit/repositories.in-memory.test.ts` and
   `test/integration/repositories.postgres.test.ts` run every case with `it.each`, so the in-memory

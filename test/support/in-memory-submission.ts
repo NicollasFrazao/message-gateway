@@ -376,10 +376,23 @@ export class InMemoryIdempotencyStore implements IdempotencyStore {
   }
 }
 
+/** What the drain keeps on an outbox entry besides the entry: its delivery count and its claim, if any. */
+export interface OutboxDrainState {
+  attempts: number;
+  /** The end of the lease and the fencing token of the current claim, or `undefined` when unclaimed. */
+  claim?: {
+    lockedUntil: Date;
+    claimToken: string;
+  };
+}
+
 /** The outbox in an array, refusing a second entry for one message as the primary key does. */
 export class InMemoryOutbox implements Outbox {
   /** Every entry, in the order it was added. */
   readonly entries: OutboxEntry[] = [];
+
+  /** The drain's state of each entry, by the entry it belongs to; an entry without one is unclaimed, never delivered. */
+  readonly drainState = new WeakMap<OutboxEntry, OutboxDrainState>();
 
   /** {@inheritDoc Outbox.add} */
   add(entry: OutboxEntry): Promise<void> {

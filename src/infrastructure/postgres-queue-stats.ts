@@ -5,14 +5,16 @@ import type { Queryable } from './database.js';
 const SNAPSHOT_TTL_MS = 1000;
 
 /**
- * Counts the due rows and measures the oldest, served by the `outbox_available_at` index. The age is
- * measured against the database's `now()`, so the clock of the API process never skews it.
+ * Counts the due rows no consumer holds a lease on, and measures the oldest, served by the
+ * `outbox_available_at` index. The age is measured against the database's `now()`, so the clock of
+ * the API process never skews it.
  */
 const SNAPSHOT_SQL = `
   SELECT count(*)::int AS pending,
          COALESCE(EXTRACT(EPOCH FROM now() - min(available_at)), 0)::float8 AS oldest_pending_age_seconds
     FROM outbox
-   WHERE available_at <= now()`;
+   WHERE available_at <= now()
+     AND (locked_until IS NULL OR locked_until <= now())`;
 
 /** A snapshot being taken or taken, and when it was asked for, on the injected clock. */
 interface CachedSnapshot {

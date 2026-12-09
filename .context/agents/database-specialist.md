@@ -42,7 +42,9 @@ scaffoldVersion: "2.0.0"
   trigger raises `restrict_violation` (23001) on any `UPDATE` or `DELETE`; history is only added to.
   **Partitioned by month** on `message_created_at` since 007, so an event shares its message's month.
 - `outbox`: primary key and foreign key (`message_id`, `message_created_at`), `partition_key` (the
-  account id, 1 to 128), `available_at` (indexed; the schedule or the submission time), `attempts` ≥ 0.
+  account id, 1 to 128), `available_at` (indexed; the schedule or the submission time), `attempts` ≥ 0
+  (the deliveries tried). Since `010_outbox_claims.sql`, `locked_until` (the lease) and `claim_token`
+  (uuid, the fencing token), both set or both null (`outbox_claim_complete`); see [Locking](#locking).
   One row per queued message; a rejected message has none.
 - `idempotency_keys`: primary key (`account_id`, `namespace`, `key`) since `006_message_batches.sql`,
   `account_id` → `accounts`, `namespace` (`message` or `batch`, default `message`), `key` 1 to 255,
@@ -132,6 +134,7 @@ The result, on PostgreSQL 16:
 | idempotency lookup (`find`, `findMany`) | `idempotency_keys_pkey` |
 | API key by hash (`findActiveByHash`) | `api_keys_key_hash_key`; `accounts` (200 rows) is hash-joined by a sequential scan, the cheaper plan for a table of a few pages, which turns into `accounts_pkey` as it grows |
 | `PostgresQueueStats` | `outbox_available_at`, over the due rows only |
+| the drain's claim (`PostgresMessageQueue.consume`) | `outbox_available_at`, earliest first, stopping at `LIMIT`; the release that ends the test's run finds its row through `outbox_pkey` |
 | idempotency expiry (`expireIdempotencyKeys`) | `idempotency_keys_created_at`, in `created_at` order, for the batch the `DELETE` removes |
 
 - **A lookup by id without `created_at` probes every partition.** `FIND_BY_ID` and `LIST_EVENTS`
@@ -148,15 +151,52 @@ The result, on PostgreSQL 16:
 - A sequential scan is accepted on a relation under 1,000 estimated rows: the empty default
   partitions and months ahead, `accounts`.
 - **Every index of the tables these queries read is scanned by a hot query or carries a `COMMENT ON
-  INDEX` saying why it stays**, and the test fails otherwise. The commented ones, all from 009:
+  INDEX` saying why it stays**, and the test fails otherwise. The commented ones, from 009:
   `accounts_pkey`, `api_keys_pkey`, `opt_outs_pkey`, `outbox_pkey` (primary keys, read by id outside
-  the hot path) and `opt_outs_account_channel_created` (the opt-out list). A new index on these
+  the hot path; `outbox_pkey`'s comment rewritten by 010, now that the drain's verdicts use it) and
+  `opt_outs_account_channel_created` (the opt-out list). A new index on these
   tables comes with a hot query that scans it, added to the test, or with its comment.
 - The review reads `pg_stat_user_indexes` before and after the run, summing a partitioned index over
   its partitions (`pg_partition_root`). Planning alone can bump `idx_scan` (the planner probes an
   index for the actual minimum or maximum of a range), so "used" is taken from the plans, and the
   statistics confirm the run scanned every index the plans name. Statistics are flushed by
   `pg_stat_force_next_flush()` before the connection closes.
+
+## Locking
+
+Who holds what, and for how long. Every lock below is released by the end of its transaction or
+statement, so all of it works through PgBouncer in transaction mode.
+
+| Lock | Taken by | Held for |
+| --- | --- | --- |
+| `pg_try_advisory_xact_lock` per (account, idempotency key) | the submission transaction | the transaction; a second request with the key gets `false`, a 409, instead of waiting |
+| `pg_try_advisory_xact_lock` on the maintenance key | `PostgresDatabaseMaintenance.runExclusively` | a transaction left open on its own connection for the whole run |
+| `pg_advisory_lock` (session) | the migration runner | the whole run, on a direct connection (`MIGRATION_DATABASE_URL`), never through PgBouncer |
+| `ACCESS EXCLUSIVE` on a partition, under a 5 s `lock_timeout` | the retention's `DETACH` and `DROP` | one transaction per partition; not granted in time is `locked`, kept for the next run |
+| row locks of `FOR UPDATE SKIP LOCKED` on `outbox` | the drain's claim | **one statement**: the claim commits as it returns |
+| the lease (`locked_until`, `claim_token`) on an `outbox` row | the consumer that claimed it | until its verdict, or until `locked_until` passes |
+
+**The outbox drain** ([ADR 0007](../docs/adr/0007-at-least-once-delivery-with-idempotent-processing.md),
+`src/infrastructure/postgres-message-queue.ts`):
+
+- The claim is a single `UPDATE outbox SET locked_until = $lease, claim_token = gen_random_uuid()
+  FROM (SELECT ... WHERE available_at <= $now AND (locked_until IS NULL OR locked_until <= $now)
+  ORDER BY available_at LIMIT $n FOR UPDATE SKIP LOCKED)`. `SKIP LOCKED` keeps concurrent claims
+  from waiting on each other while the statement runs; once it commits, the row locks are gone and
+  `locked_until` is what keeps other consumers off the row. Never turn it into a `SELECT ... FOR
+  UPDATE` followed by work in the same transaction: that holds a connection and a lock for the whole
+  delivery, which the connection budget and PgBouncer do not allow.
+- `$now` and `$lease` come from the injected `Clock`, not `now()`, so a test moves a fake clock
+  across the lease instead of sleeping.
+- Every write after the claim names the row's key **and** its `claim_token`: `ack` deletes,
+  `retry_later` sets `available_at`, adds one to `attempts` and clears the claim, `release` clears the
+  claim only. A write that finds no row (`rowCount` 0) lost its lease; it is reported, never retried.
+  Do not fence by `locked_until > now` instead: the token refuses exactly the writes another claim
+  overtook.
+- `outbox_claim_complete` keeps the two columns together; a claim that sets one sets the other, and
+  clearing a claim clears both.
+- No index on `locked_until`: the leased rows are at most the consumers' total concurrency, filtered
+  out of the `outbox_available_at` scan.
 
 ## The submission transaction
 
@@ -185,8 +225,9 @@ this transaction, never through the pool.
 - Every invariant gets a database guard (`NOT NULL`, `CHECK`, `UNIQUE`, foreign key) as well as the
   domain rule, and a raw-SQL integration test that tries to break it.
 - Every query is parameterized; no SQL built from input.
-- Queue reads claim with `SELECT ... FOR UPDATE SKIP LOCKED` in a short transaction, so workers
-  never block one another and never claim the same record twice.
+- Queue reads claim with `FOR UPDATE SKIP LOCKED` inside one `UPDATE` statement that sets a lease
+  and a claim token, so workers never block one another and never hold the same record at once; every
+  later write on a claimed row is fenced by its `claim_token` (see [Locking](#locking)).
 - The pool (`createPool`) fails a checkout after 5 seconds; long work does not hold a connection.
 - Every pool has an explicit size, stated by its composition root (`API_DATABASE_POOL_SIZE`,
   `WORKER_DATABASE_POOL_SIZE`, 2 for maintenance, 1 for migrate and `account:create`). A change to a

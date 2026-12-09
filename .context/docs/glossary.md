@@ -31,6 +31,9 @@ Use these words in code, tests, logs and docs, with these meanings.
 | **fingerprint** | A stable hash of a submission's normalised channel, recipient, content, schedule and metadata, which tells a repeated idempotency key with the same body from one with another. |
 | **outbox** | The table of work still to do (a message to send, a webhook to deliver), written in the same transaction as the message it belongs to and drained by the worker. |
 | **worker** | The process that drains the outbox: claims due records and delivers them. |
+| **lease** | How long a claimed outbox record belongs to the consumer that claimed it (`outbox.locked_until`); past it, another consumer may claim the record again. |
+| **claim token** | The fencing token of one claim (`outbox.claim_token`): an ack, a retry or a release applies only while the record still carries it, so a consumer that lost its lease changes nothing. |
+| **verdict** | What a delivery handler decides about a claimed record: `ack` (done, removed), `retry_later` (due again at a time, one more attempt) or `release` (due again at once, no attempt counted). `DeliveryVerdict` in `src/application/ports.ts`. |
 | **provider** | A service that delivers messages on a channel; here, a simulated adapter behind one port. |
 | **attempt** | One call to a provider for one message, numbered from 1, with its result: `accepted`, `retryable` (a transient error or a timeout) or `permanent`. |
 | **route plan** | The providers of one channel, in the order they are tried. |

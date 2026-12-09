@@ -11,10 +11,12 @@ import { PostgresMessageRepository } from '../../src/infrastructure/postgres-mes
 import { PostgresOptOutRepository } from '../../src/infrastructure/postgres-opt-out-repository.js';
 import { PostgresSubmissionUnitOfWork } from '../../src/infrastructure/postgres-submission-unit-of-work.js';
 import { idempotencyStoreContract } from '../contract/idempotency-store.contract.js';
+import { messageQueueContract } from '../contract/message-queue.contract.js';
 import { submissionUnitOfWorkContract } from '../contract/submission-unit-of-work.contract.js';
 import { FakeClock } from '../support/fakes.js';
 import { createScratchDatabase, pgbouncerPool, testPool } from './helpers.js';
 import { integrationApp, type IntegrationApp } from './http/setup.js';
+import { postgresQueueFixture } from './message-queue-fixture.js';
 
 // The same paths the API and the worker take in the docker compose, through
 // PgBouncer in transaction mode, where the server connection behind a client
@@ -234,6 +236,37 @@ describe.skipIf(pgbouncerUrl === '')('through PgBouncer in transaction mode', ()
         });
 
         expect(outcome.status).toBe('ran');
+      } finally {
+        await scratchPool.end();
+        await scratch.drop();
+      }
+    });
+  });
+
+  describe('MessageQueue', () => {
+    // Each claim and each verdict is one autocommitted statement, so a claim holds no lock past
+    // itself and the consumers may land on any server connection.
+    it.each(messageQueueContract)('$name', async ({ check }) => {
+      const scratch = await createScratchDatabase(direct);
+
+      const scratchPool = pgbouncerPool(
+        10,
+        new URL(scratch.url).pathname.slice(1),
+      );
+
+      try {
+        const directScratch = createPool(
+          scratch.url,
+          1,
+        );
+
+        try {
+          await migrate(directScratch);
+        } finally {
+          await directScratch.end();
+        }
+
+        await check(await postgresQueueFixture(scratchPool));
       } finally {
         await scratchPool.end();
         await scratch.drop();

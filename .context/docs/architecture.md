@@ -89,7 +89,7 @@ through ports.
 
 | Module | What it holds |
 | --- | --- |
-| `ports.ts` | `AccountRepository` (`create`, `findById`), `ApiKeyRepository` (`create`, `findActiveByHash` → the key with its account's `rateLimit`, joined in one query, `revoke`), `OptOutRepository` (with `findOptedOut`, many pairs in one read), `MessageRepository` (`insert`, `insertMany` for a batch, `findById` → the `StoredMessage` read model, `listEvents` by `seq`, `list` newest first → `MessageSummary`), `IdempotencyStore` (`tryLock`, `find`, `save` for a message key; `tryLockMany`, `findMany`, `saveMany` for keys in the `message` or `batch` namespace), `Outbox` (`add`, `addMany`; writer only), `MessageBatchRepository` (`insert`, `findById` → `StoredMessageBatch`), `SubmissionUnitOfWork` (`run(work)`, see [Transactions](#transactions)), `RateLimiter` (`consume(key, cost, policy)` → `RateLimitDecision`, see [Rate limits](#rate-limits)), `Metrics` (`increment(name)`, fire and forget), `QueueStats` (`snapshot()` → `{ pending, oldestPendingAgeSeconds }`, see [Backpressure](#backpressure)), `DatabaseMaintenance` (`runExclusively(work)` → the result, or `undefined` when another instance holds the run; `ensureMonthlyPartitions(months)` → a `created`, `exists` or `blocked` outcome per table and month; `dropMonthlyPartitionsBefore(month)` → a `dropped`, `referenced` or `locked` outcome per partition; `expireIdempotencyKeys(createdBefore)` → `{ deleted, batches }`; see [Partitions](#partitions)), `Clock`, `IdGenerator`, `KeyGenerator` (random secret, SHA-256) |
+| `ports.ts` | `AccountRepository` (`create`, `findById`), `ApiKeyRepository` (`create`, `findActiveByHash` → the key with its account's `rateLimit`, joined in one query, `revoke`), `OptOutRepository` (with `findOptedOut`, many pairs in one read), `MessageRepository` (`insert`, `insertMany` for a batch, `findById` → the `StoredMessage` read model, `listEvents` by `seq`, `list` newest first → `MessageSummary`), `IdempotencyStore` (`tryLock`, `find`, `save` for a message key; `tryLockMany`, `findMany`, `saveMany` for keys in the `message` or `batch` namespace), `Outbox` (`add`, `addMany`; writer only), `MessageBatchRepository` (`insert`, `findById` → `StoredMessageBatch`), `SubmissionUnitOfWork` (`run(work)`, see [Transactions](#transactions)), `RateLimiter` (`consume(key, cost, policy)` → `RateLimitDecision`, see [Rate limits](#rate-limits)), `Metrics` (`increment(name)`, fire and forget), `QueueStats` (`snapshot()` → `{ pending, oldestPendingAgeSeconds }`, see [Backpressure](#backpressure)), `MessageQueue` (`consume(handler, { concurrency, signal, shutdownDeadlineMs, onIncident? })` → `ConsumeSummary`, the handler answering a `DeliveryVerdict`: `ack`, `retry_later` at a time or `release`; `stats()` → `QueueSnapshot`; see [Outbox claims](#outbox-claims)), `Timer` (`wait(ms, signal)`), `DatabaseMaintenance` (`runExclusively(work)` → the result, or `undefined` when another instance holds the run; `ensureMonthlyPartitions(months)` → a `created`, `exists` or `blocked` outcome per table and month; `dropMonthlyPartitionsBefore(month)` → a `dropped`, `referenced` or `locked` outcome per partition; `expireIdempotencyKeys(createdBefore)` → `{ deleted, batches }`; see [Partitions](#partitions)), `Clock`, `IdGenerator`, `KeyGenerator` (random secret, SHA-256) |
 | `errors.ts` | `ApplicationError` with a stable `code`: `unauthenticated`, `not_found`, `idempotency_key_in_flight` (`IdempotencyKeyInFlightError`), `idempotency_key_reused` (`IdempotencyKeyReusedError`); and `RateLimiterUnavailableError`, which is not one: no request is refused, the limit is unknown |
 | `api-key.ts` | The key format: `mgw_` and 32 random bytes in base64url; the 12-character display prefix |
 | `create-account.ts` | `createAccount`: the account, its first key, and the key in clear once |
@@ -244,9 +244,9 @@ interface QueueStats {
 ```
 
 - `PostgresQueueStats` (`src/infrastructure/postgres-queue-stats.ts`) runs
-  `SELECT count(*), min(available_at) FROM outbox WHERE available_at <= now()`, served by the
-  `outbox_available_at` index, and measures the age against the database's `now()`, so the clock of
-  an API replica never skews it. No schema change.
+  `SELECT count(*), min(available_at) FROM outbox WHERE available_at <= now()`, leaving out the rows
+  a live lease holds (`locked_until > now()`, since 010), served by the `outbox_available_at` index,
+  and measures the age against the database's `now()`, so the clock of an API replica never skews it.
 - A snapshot is reused for about 1 s (`SNAPSHOT_TTL_MS`, measured on the injected `Clock`), and the
   query in flight is what is cached, so a burst of submissions costs one query. A query that fails is
   forgotten, so the next request asks again.
@@ -311,7 +311,7 @@ Each process opens a pool of a fixed size:
 | Process | Size | Through |
 | --- | --- | --- |
 | API replica | `API_DATABASE_POOL_SIZE` (10) | PgBouncer |
-| worker | `WORKER_DATABASE_POOL_SIZE` (3), sized to the worker's concurrency: maintenance's lock, its work, the heartbeat (and the outbox drain when it lands) | PgBouncer |
+| worker | `WORKER_DATABASE_POOL_SIZE` (3), sized to the worker's concurrency: maintenance's lock, its work, the heartbeat (and the outbox drain when it is wired in: one statement at a time per claim or verdict, so its concurrency does not need a connection per handler) | PgBouncer |
 | `npm run maintenance` | 2: one connection holds the lock in an open transaction, the other works | PgBouncer |
 | `npm run account:create` | 1 | PgBouncer |
 | `npm run migrate` | 1 | PostgreSQL directly |
@@ -361,7 +361,7 @@ submission path, the idempotency keys and the maintenance lock through PgBouncer
 | `opt_outs` | `004_opt_outs.sql`, `008_opt_outs_primary_key.sql` | `id` (1 to 128 characters), `account_id` → `accounts`, `channel` (`email`, `sms`, `push`), `recipient` (normalised, 1 to 4096 characters, trimmed), `created_at`; primary key (`id`) since 008, unique (`account_id`, `channel`, `recipient`), indexed by (`account_id`, `channel`, `created_at`, `id`) |
 | `messages` | `005_messages.sql`, `007_partition_messages_by_month.sql`, `009_hot_query_indexes.sql` | `id` (1 to 128), `account_id` → `accounts`, `batch_id` (nullable, 1 to 128, no foreign key), `channel`, `recipient` (as in `opt_outs`), `content` and `metadata` (jsonb objects), `status` (the seven of `MessageStatus`), `attempts` ≥ 0, `last_provider`, `scheduled_at`, `created_at`; primary key (`id`, `created_at`), indexed by (`account_id`, `created_at DESC`, `id DESC`) and, for the messages of a batch since 009, by (`account_id`, `batch_id`, `created_at DESC`, `id DESC`) `WHERE batch_id IS NOT NULL`; **partitioned by month** on `created_at` since 007 |
 | `message_events` | `005_messages.sql`, `007_partition_messages_by_month.sql` | (`message_id`, `message_created_at`) → `messages`, `seq` ≥ 1, `type` (a status), `at`, `attempt` (null or ≥ 1), `provider`, `reason`; primary key (`message_id`, `message_created_at`, `seq`); **append-only**: a trigger refuses `UPDATE` and `DELETE`; **partitioned by month** on `message_created_at` since 007 |
-| `outbox` | `005_messages.sql` | (`message_id`, `message_created_at`) → `messages` and primary key, `partition_key` (the account id, 1 to 128), `available_at` (indexed), `attempts` ≥ 0 |
+| `outbox` | `005_messages.sql`, `010_outbox_claims.sql` | (`message_id`, `message_created_at`) → `messages` and primary key, `partition_key` (the account id, 1 to 128), `available_at` (indexed), `attempts` ≥ 0 (the deliveries tried), `locked_until` (the lease) and `claim_token` (uuid, the fencing token), both set or both null (`outbox_claim_complete`), since 010 |
 | `idempotency_keys` | `005_messages.sql`, `006_message_batches.sql` | `account_id` → `accounts`, `namespace` (`message` or `batch`, default `message`, since 006), `key` (1 to 255), `resource_id` (the message or batch the key created; nullable, 1 to 128, since 006), `fingerprint`, `response_status` (100 to 599), `response_headers` (jsonb object), `response_body` (text, the exact bytes), `created_at` (indexed); primary key (`account_id`, `namespace`, `key`) |
 | `message_batches` | `006_message_batches.sql` | `id` (1 to 128), `account_id` → `accounts`, `item_count` (1 to 1000), `accepted_count`, `replayed_count`, `rejected_count`, `invalid_count` (each ≥ 0, adding up to `item_count`), `results` (a jsonb array of `item_count` results), `created_at`; primary key (`id`, `created_at`), indexed by (`account_id`, `created_at`, `id`) |
 
@@ -371,6 +371,27 @@ keep the message's `created_at` in their primary key, but are not partitioned: t
 queue, and `message_batches` is TD-12. `opt_outs` and `idempotency_keys` are state that expires row
 by row, so they stay plain tables ([ADR 0011](adr/0011-monthly-partitions-and-retention-by-dropping-partitions.md)).
 Ids are server-generated UUIDs stored as `text`.
+
+### Outbox claims
+
+`PostgresMessageQueue` drains the outbox under leases, at least once
+([ADR 0007](adr/0007-at-least-once-delivery-with-idempotent-processing.md)); it is not wired into
+the worker yet.
+
+- **Claim**: one autocommitted `UPDATE outbox ... FROM (SELECT ... ORDER BY available_at LIMIT n FOR
+  UPDATE SKIP LOCKED)` takes up to as many due rows as the consumer has free slots, those whose
+  `available_at` and whose lease, if any, are past, through `outbox_available_at`. It sets
+  `locked_until` to now plus the lease and a new `claim_token`. Now and the lease come from the
+  injected `Clock`.
+- **Verdicts**, each one statement fenced by `claim_token`: `ack` deletes the row; `retry_later`
+  sets `available_at`, adds one to `attempts` and clears the claim; `release` only clears the claim.
+  A verdict that matches no row is a lost lease and changes nothing.
+- No statement spans another, so the drain is safe through PgBouncer in transaction mode and holds
+  a pool connection only while a statement runs.
+- `PostgresQueueStats`, and so the backpressure, counts only the due rows no live lease holds.
+- The consume loop, its concurrency and its graceful stop are in `src/infrastructure/lease-consumer.ts`,
+  shared with the in-memory adapter of `test/support/`; idle polls and the shutdown deadline wait on
+  the `Timer` port.
 
 ### Partitions
 
