@@ -602,8 +602,9 @@ export interface ClaimedDelivery {
  *
  * @remarks
  * `ack` removes the row: the work is done, whatever its outcome. `retry_later` makes the row due at
- * `at` and counts a delivery. `release` makes it due at once without counting one, for work the
- * handler did not start.
+ * `at` and counts a delivery. `release` ends the claim without counting one, for work the handler did
+ * not start: the row is due at `at` when given, as when its provider's bulkhead is full (ADR 0008),
+ * and stays due as it was otherwise.
  */
 export type DeliveryVerdict =
   | { readonly kind: 'ack' }
@@ -611,7 +612,10 @@ export type DeliveryVerdict =
     readonly kind: 'retry_later';
     readonly at: Date;
   }
-  | { readonly kind: 'release' };
+  | {
+    readonly kind: 'release';
+    readonly at?: Date;
+  };
 
 /** Handles one claimed delivery and says what becomes of its row. */
 export type DeliveryHandler = (delivery: ClaimedDelivery) => Promise<DeliveryVerdict>;

@@ -39,8 +39,8 @@ const DEFAULT_RETRY_BASE_DELAY_MS = 1000;
 const DEFAULT_RETRY_MAX_DELAY_MS = 300_000;
 /** The most attempts a message gets, the first one included. */
 const DEFAULT_RETRY_MAX_ATTEMPTS = 5;
-/** The deliveries one worker handles at once. */
-const DEFAULT_WORKER_CONCURRENCY = 16;
+/** The deliveries one worker handles at once, whatever their provider. */
+const DEFAULT_WORKER_MAX_IN_FLIGHT = 16;
 /** How many failed calls within the window open a provider's breaker. */
 const DEFAULT_CIRCUIT_BREAKER_FAILURE_THRESHOLD = 5;
 /** How far back, in milliseconds, the failures that open a breaker are counted: thirty seconds. */
@@ -67,6 +67,11 @@ const DEFAULT_PROVIDER_PERMANENT_RATE = 0.01;
 const DEFAULT_PROVIDER_RATE_LIMIT_PER_SECOND = 50;
 const DEFAULT_PROVIDER_CALLBACK_DELIVERED_RATE = 0.95;
 const DEFAULT_PROVIDER_CALLBACK_DELAY_MS = 1000;
+/**
+ * The calls one worker may have in flight to one provider: half of the default in-flight limit, so a
+ * provider that hangs can hold at most half of a worker (ADR 0008).
+ */
+const DEFAULT_PROVIDER_CONCURRENCY = 8;
 /** The largest seed, as the generator reads its seed as a 32-bit unsigned integer. */
 const MAX_PROVIDER_SEED = 4_294_967_295;
 const FNV_OFFSET_BASIS = 0x81_1C_9D_C5;
@@ -303,6 +308,7 @@ function providerSchema(name: string) {
       0,
       DEFAULT_PROVIDER_CALLBACK_DELAY_MS,
     ),
+    CONCURRENCY: positiveInteger(DEFAULT_PROVIDER_CONCURRENCY),
   }).refine(
     (settings) => settings.RETRYABLE_RATE + settings.PERMANENT_RATE <= 1,
     {
@@ -322,6 +328,7 @@ const PROVIDER_VARIABLES = [
   'SEED',
   'CALLBACK_DELIVERED_RATE',
   'CALLBACK_DELAY_MS',
+  'CONCURRENCY',
 ] as const;
 
 /** Formats zod issues as `<variable>: <message>`, the variable being the issue path after `prefix`. */
@@ -378,6 +385,7 @@ function parseProviders(
           deliveredRate: parsed.data.CALLBACK_DELIVERED_RATE,
           delayMs: parsed.data.CALLBACK_DELAY_MS,
         },
+        concurrency: parsed.data.CONCURRENCY,
       });
     } else {
       problems.push(...describeIssues(
@@ -496,7 +504,13 @@ const schema = z.object({
   RETRY_BASE_DELAY_MS: positiveInteger(DEFAULT_RETRY_BASE_DELAY_MS),
   RETRY_MAX_DELAY_MS: positiveInteger(DEFAULT_RETRY_MAX_DELAY_MS),
   RETRY_MAX_ATTEMPTS: positiveInteger(DEFAULT_RETRY_MAX_ATTEMPTS),
-  WORKER_CONCURRENCY: positiveInteger(DEFAULT_WORKER_CONCURRENCY),
+  WORKER_MAX_IN_FLIGHT: positiveInteger(DEFAULT_WORKER_MAX_IN_FLIGHT),
+  // Renamed to WORKER_MAX_IN_FLIGHT; refused rather than ignored, so a deployment that still sets it
+  // does not silently run with the default.
+  WORKER_CONCURRENCY: z.preprocess(
+    unsetWhenEmpty,
+    z.undefined({ error: 'was renamed to WORKER_MAX_IN_FLIGHT' }),
+  ),
   WORKER_SHUTDOWN_DEADLINE_MS: integerAtLeast(
     0,
     DEFAULT_WORKER_SHUTDOWN_DEADLINE_MS,
@@ -542,6 +556,8 @@ interface ProviderSettings {
     /** How long after acceptance the callback comes. */
     readonly delayMs: number;
   };
+  /** The most calls one worker may have in flight to the provider: its bulkhead. */
+  readonly concurrency: number;
 }
 
 /** Runtime settings, read from the environment. */
@@ -596,8 +612,8 @@ export interface Config {
   messageTtlSeconds: number;
   /** How often and how far apart a failed attempt is retried. */
   retryPolicy: RetryPolicy;
-  /** The deliveries one worker handles at once. */
-  workerConcurrency: number;
+  /** The deliveries one worker handles at once, whatever their provider: the drain's concurrency. */
+  workerMaxInFlight: number;
   /**
    * How long, in milliseconds, a worker that received SIGTERM waits for the deliveries in flight
    * before it releases their outbox rows and closes its pool.
@@ -673,7 +689,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       maxDelayMs: parsed.data.RETRY_MAX_DELAY_MS,
       maxAttempts: parsed.data.RETRY_MAX_ATTEMPTS,
     },
-    workerConcurrency: parsed.data.WORKER_CONCURRENCY,
+    workerMaxInFlight: parsed.data.WORKER_MAX_IN_FLIGHT,
     workerShutdownDeadlineMs: parsed.data.WORKER_SHUTDOWN_DEADLINE_MS,
     circuitBreaker: {
       failureThreshold: parsed.data.CIRCUIT_BREAKER_FAILURE_THRESHOLD,

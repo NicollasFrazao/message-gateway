@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { Bulkheads } from '../../../src/application/bulkheads.js';
 import { deliverMessage, type DeliveryDependencies } from '../../../src/application/deliver-message.js';
 import type { ClaimedDelivery, ProviderResponse } from '../../../src/application/ports.js';
 import type { MessageDraft } from '../../../src/domain/message.js';
@@ -82,6 +83,8 @@ function setup(scenario: Scenario = {}) {
       cooldownMs: 1000,
     }),
     onBreakersUnavailable: () => undefined,
+    bulkheads: new Bulkheads(new Map()),
+    bulkheadRetryDelayMs: 200,
     retryPolicy: {
       baseDelayMs: 1000,
       maxDelayMs: 60_000,

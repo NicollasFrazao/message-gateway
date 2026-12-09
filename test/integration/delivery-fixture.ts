@@ -1,6 +1,8 @@
 import type pg from 'pg';
+import { Bulkheads } from '../../src/application/bulkheads.js';
 import { deliverMessage, type DeliveryDependencies } from '../../src/application/deliver-message.js';
-import type { BreakerStore, ConsumeSummary, DeliveryHandler, QueueIncident } from '../../src/application/ports.js';
+import type { BreakerStore, ConsumeSummary, DeliveryHandler, Provider, QueueIncident } from '../../src/application/ports.js';
+import { CHANNELS } from '../../src/domain/channel.js';
 import { createRoutePlan } from '../../src/domain/routing.js';
 import { PostgresDeliveryUnitOfWork } from '../../src/infrastructure/postgres-delivery-unit-of-work.js';
 import { PostgresMessageQueue } from '../../src/infrastructure/postgres-message-queue.js';
@@ -8,18 +10,22 @@ import { QUEUE_TIMING } from '../contract/message-queue.contract.js';
 import type { FakeClock, ManualTimer } from '../support/fakes.js';
 import { InMemoryBreakerStore } from '../support/in-memory-breaker-store.js';
 import { nextTurn } from '../support/fakes.js';
-import type { ScriptedProvider } from '../support/scripted-provider.js';
 
 /** The shutdown deadline every drain of these tests stops with. */
 const SHUTDOWN_DEADLINE_MS = 10_000;
 
-/** What the drains of one test share: the database, the time, and the SMS providers. */
+/** How long a message whose provider is at its bulkhead limit waits, in every drain of these tests. */
+export const BULKHEAD_RETRY_DELAY_MS = 200;
+
+/** What the drains of one test share: the database, the time, and the providers. */
 export interface DrainSetup {
   readonly pool: pg.Pool;
   readonly clock: FakeClock;
   readonly timer: ManualTimer;
-  /** The SMS providers, in the order the route plan tries them. */
-  readonly providers: readonly ScriptedProvider[];
+  /** The providers; each channel's route plan tries that channel's providers in this order. */
+  readonly providers: readonly Provider[];
+  /** The bulkhead limit of each provider, by name, in every drain; none unless the test says so. */
+  readonly concurrencyLimits?: ReadonlyMap<string, number>;
   /** The deadline of messages; a day unless the test says otherwise. */
   readonly messageTtlSeconds?: number;
   /** The providers' breakers; unless the test says otherwise, ones that never open. */
@@ -40,7 +46,10 @@ export interface Drain {
   readonly summary: Promise<ConsumeSummary>;
 }
 
-/** The dependencies of {@link deliverMessage} over `setup`, with no jitter: every retry is due at once. */
+/**
+ * The dependencies of {@link deliverMessage} over `setup`, with no jitter: every retry is due at once.
+ * Each call builds bulkheads of its own, as each worker has.
+ */
 export function deliveryDependencies(setup: DrainSetup): DeliveryDependencies {
   return {
     unitOfWork: new PostgresDeliveryUnitOfWork(setup.pool),
@@ -48,18 +57,30 @@ export function deliveryDependencies(setup: DrainSetup): DeliveryDependencies {
       provider.name,
       provider,
     ])),
-    routePlans: new Map([
-      [
-        'sms',
+    routePlans: new Map(CHANNELS
+      .map((channel) => [
+        channel,
+        setup.providers.filter((provider) => provider.channel === channel).map((provider) => provider.name),
+      ] as const)
+      .filter(([
+        ,
+        names,
+      ]) => names.length > 0)
+      .map(([
+        channel,
+        names,
+      ]) => [
+        channel,
         createRoutePlan(
-          'sms',
-          setup.providers.map((provider) => provider.name),
+          channel,
+          names,
         ),
-      ],
-    ]),
+      ])),
     clock: setup.clock,
     breakers: setup.breakers ?? new InMemoryBreakerStore(NEVER_OPENING),
     onBreakersUnavailable: () => undefined,
+    bulkheads: new Bulkheads(setup.concurrencyLimits ?? new Map()),
+    bulkheadRetryDelayMs: BULKHEAD_RETRY_DELAY_MS,
     retryPolicy: {
       baseDelayMs: 1000,
       maxDelayMs: 60_000,
@@ -126,18 +147,36 @@ export async function until(
   }
 }
 
+/** Whether the outbox of `pool` is empty. */
+async function isDrained(pool: pg.Pool): Promise<boolean> {
+  const { rows: [row] } = await pool.query<{ count: number }>('SELECT count(*)::int AS count FROM outbox');
+
+  return row?.count === 0;
+}
+
 /** Resolves once the outbox of `pool` is empty. */
 export async function untilDrained(
   setup: Pick<DrainSetup, 'pool' | 'timer'>,
 ): Promise<void> {
   await until(
     setup.timer,
-    async () => {
-      const { rows: [row] } = await setup.pool.query<{ count: number }>('SELECT count(*)::int AS count FROM outbox');
-
-      return row?.count === 0;
-    },
+    async () => isDrained(setup.pool),
   );
+}
+
+/**
+ * Resolves once the outbox of `pool` is empty, moving the clock `stepMs` forward and firing the timer
+ * between checks, so the rows released or retried for later come due and the waits end.
+ */
+export async function untilDrainedAsTimePasses(
+  setup: Pick<DrainSetup, 'pool' | 'clock' | 'timer'>,
+  stepMs: number,
+): Promise<void> {
+  while (!await isDrained(setup.pool)) {
+    setup.clock.advance(stepMs);
+    setup.timer.fire();
+    await nextTurn();
+  }
 }
 
 /** Aborts `drain` and gives its summary, ending the shutdown deadline's wait on the way. */

@@ -42,6 +42,7 @@ Use these words in code, tests, logs and docs, with these meanings.
 | **redelivery** | A claimed record whose message was already handled, because a worker crashed before its ack or lost its lease; `deliverMessage` acknowledges it without calling a provider, or resumes the attempt left `sending` with the same idempotency key (`messageId:attempt`). |
 | **backoff** | The growing delay between retries: exponential, with full jitter (drawn between 0 and the cap). |
 | **failover** | Sending through another provider of the route plan when the one just tried failed or its breaker is open. |
+| **bulkhead** | Per-provider limit on the calls one worker has in flight to that provider (`PROVIDER_<NAME>_CONCURRENCY`), under the worker's global in-flight limit (`WORKER_MAX_IN_FLIGHT`); a provider at its limit makes its messages wait in the queue ([ADR 0008](adr/0008-bulkheads-per-provider.md)). |
 | **circuit breaker** (breaker) | Per-provider guard: `closed` until `failureThreshold` failures within `windowMs`, then `open` (no calls) for `cooldownMs`, then `half_open` (one probe decides: success closes it, failure opens it again). |
 | **opt-out** | A recipient's request to receive nothing more; checked before sending. |
 | **rate limit** | The most messages an account may submit in a period. |

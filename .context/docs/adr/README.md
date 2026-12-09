@@ -13,6 +13,7 @@ New records take the next number and today's date.
 | [0005](0005-idempotency-stored-with-the-response.md) | Idempotency stored with the response, in the submission transaction | Accepted |
 | [0006](0006-distributed-rate-limits-in-redis-failing-open.md) | Distributed rate limits in Redis, failing open | Accepted |
 | [0007](0007-at-least-once-delivery-with-idempotent-processing.md) | At-least-once delivery with idempotent processing: the outbox claimed under leases fenced by a claim token | Accepted |
+| [0008](0008-bulkheads-per-provider.md) | Bulkheads per provider, in each worker, under a global in-flight limit | Accepted |
 | [0011](0011-monthly-partitions-and-retention-by-dropping-partitions.md) | Monthly partitions of `messages` and `message_events`, and retention by dropping partitions | Accepted |
 | [0012](0012-postgresql-through-pg-and-plain-sql-without-an-orm.md) | PostgreSQL through `pg` and plain SQL, without an ORM | Accepted |
 | [0013](0013-circuit-breakers-shared-in-redis-failing-open.md) | Circuit breakers shared in Redis, failing open | Accepted |

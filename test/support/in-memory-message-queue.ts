@@ -179,11 +179,34 @@ export class InMemoryMessageQueue implements MessageQueue {
 
         return Promise.resolve(entry !== undefined);
       },
-      release: (leased) => {
+      release: (
+        leased,
+        at,
+      ) => {
         const entry = this.#claimedEntry(leased);
 
         if (entry !== undefined) {
-          delete this.#stateOf(entry).claim;
+          const state = this.#stateOf(entry);
+
+          delete state.claim;
+
+          if (at !== undefined) {
+            const released = {
+              ...entry,
+              availableAt: at,
+            };
+
+            entries.splice(
+              entries.indexOf(entry),
+              1,
+              released,
+            );
+
+            this.#outbox.drainState.set(
+              released,
+              state,
+            );
+          }
         }
 
         return Promise.resolve(entry !== undefined);

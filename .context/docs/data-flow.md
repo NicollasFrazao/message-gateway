@@ -162,7 +162,7 @@ src/migrate.ts -> loadConfig() -> createPool(DATABASE_URL, 1) -> migrate(pool)
 ## Today: the worker drains the outbox
 
 ```
-src/worker.ts -> PostgresMessageQueue.consume(deliverMessage, WORKER_CONCURRENCY, signal,
+src/worker.ts -> PostgresMessageQueue.consume(deliverMessage, WORKER_MAX_IN_FLIGHT, signal,
                  WORKER_SHUTDOWN_DEADLINE_MS)
 claim   UPDATE outbox SET locked_until = now + 60 s, claim_token = new uuid
           FROM (SELECT due rows, lease absent or over, ORDER BY available_at FOR UPDATE SKIP LOCKED)
@@ -178,15 +178,20 @@ deliverMessage(claim)
                                     nextProvider(route plan, last provider, breakers)
                                     every breaker open -> COMMIT; retry_later at the earliest
                                     cooldown end, no attempt counted
+                                    Bulkheads.tryAcquire(provider)   (PROVIDER_<NAME>_CONCURRENCY)
+                                    no slot -> COMMIT, nothing saved; release at now + 200 ms,
+                                    no attempt counted, no failover
                                     startAttempt -> sending, attempts + 1, last_provider
                                     UPDATE messages; INSERT message_events (seq after the last)
                                     COMMIT
-      sending                    -> COMMIT; the same attempt again                (a crash after
+      sending                    -> Bulkheads.tryAcquire(last provider); no slot -> as above
+                                    COMMIT; the same attempt again                (a crash after
                                     transaction 1, or a rate-limited call)
   provider.send({ idempotencyKey: messageId:attempt, ... })   no transaction open
   BreakerStore.record(provider, outcome, now)   (Redis Lua script; skipped when down)
                                     failure: transient_error, timeout, send throws
                                     success: accepted, permanent_error; nothing: rate_limited
+  slot.release()                    the bulkhead slot, given back on every way out
   transaction 2   BEGIN READ COMMITTED
     SELECT ... FOR UPDATE -> Message.restore
       no longer this attempt     -> COMMIT; ack when done, release when queued  (another worker
@@ -200,7 +205,8 @@ deliverMessage(claim)
         permanent_error          -> fail(permanent_error); save; COMMIT; ack
         last attempt failed      -> fail(attempts_exhausted); save; COMMIT; ack
         retry past the deadline  -> fail(expired); save; COMMIT; ack
-verdict  ack: DELETE outbox; retry_later: available_at = at, attempts + 1; release: clear the claim
+verdict  ack: DELETE outbox; retry_later: available_at = at, attempts + 1;
+         release: clear the claim, and available_at = at when it has one
          each fenced by claim_token: no row matched -> lost_lease, logged, nothing changed
 SIGTERM  stop claiming; wait up to WORKER_SHUTDOWN_DEADLINE_MS; release the rows still in flight;
          wait for a maintenance run in flight; close the pool
@@ -222,7 +228,8 @@ Where it can fail, and what follows:
 
 The target design, recorded here so each phase fits into it; the details land with the phases
 (umbrella issue #1). The submission half, the rate limits, the backpressure and the drain with its
-retries and expiry, and the circuit breakers with the failover they drive, exist (above); the status
+retries and expiry, the circuit breakers with the failover they drive, and the bulkheads per
+provider, exist (above); the status
 webhooks do not yet.
 
 ```
@@ -233,12 +240,13 @@ POST (submit a message, Idempotency-Key)
 worker (any number of replicas)
   -> claim due outbox records under a lease (UPDATE ... FROM (SELECT ... FOR UPDATE SKIP LOCKED)),
      each with a fresh claim token; a crashed worker's records come back when the lease ends
-  -> pick a provider whose circuit breaker is closed; call it
+  -> pick a provider whose circuit breaker is closed; take a slot of its bulkhead, or release the
+     record to wait in the queue when the provider is at its limit; call it
        success          -> message sent, status webhook queued
        transient error  -> retry later with backoff; repeated failures open the breaker -> failover
        permanent error  -> message failed, status webhook queued
   -> ack (delete the record), retry_later (due again at a time, one more attempt) or release
-     (due again at once), each fenced by the claim token: a verdict after a lost lease changes nothing
+     (due again at once, or at a time, no attempt counted), each fenced by the claim token: a verdict after a lost lease changes nothing
   -> on shutdown: claim nothing more, wait for the handlers until a deadline, release the rest
   -> deliver status webhooks, signed, with their own retries
 ```
