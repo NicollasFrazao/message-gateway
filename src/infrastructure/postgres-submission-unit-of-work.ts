@@ -5,19 +5,7 @@ import { PostgresMessageBatchRepository } from './postgres-message-batch-reposit
 import { PostgresMessageRepository } from './postgres-message-repository.js';
 import { PostgresOptOutRepository } from './postgres-opt-out-repository.js';
 import { PostgresOutbox } from './postgres-outbox.js';
-
-/**
- * Rolls the transaction back, and destroys the client instead of returning it to the pool when even
- * that fails, as a client in an unknown state must not serve another request.
- */
-async function rollBack(client: pg.PoolClient): Promise<void> {
-  try {
-    await client.query('ROLLBACK');
-    client.release();
-  } catch (error) {
-    client.release(error instanceof Error ? error : true);
-  }
-}
+import { runInTransaction } from './transaction.js';
 
 /**
  * A submission's transaction on a client of the pool: READ COMMITTED, with every repository of the
@@ -36,30 +24,16 @@ export class PostgresSubmissionUnitOfWork implements SubmissionUnitOfWork {
   }
 
   /** {@inheritDoc SubmissionUnitOfWork.run} */
-  async run<Result>(work: (scope: SubmissionScope) => Promise<Result>): Promise<Result> {
-    const client = await this.#pool.connect();
-    let result: Result;
-
-    try {
-      await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
-
-      result = await work({
+  run<Result>(work: (scope: SubmissionScope) => Promise<Result>): Promise<Result> {
+    return runInTransaction(
+      this.#pool,
+      async (client) => work({
         messages: new PostgresMessageRepository(client),
         idempotency: new PostgresIdempotencyStore(client),
         outbox: new PostgresOutbox(client),
         optOuts: new PostgresOptOutRepository(client),
         batches: new PostgresMessageBatchRepository(client),
-      });
-
-      await client.query('COMMIT');
-    } catch (error) {
-      await rollBack(client);
-
-      throw error;
-    }
-
-    client.release();
-
-    return result;
+      }),
+    );
   }
 }
