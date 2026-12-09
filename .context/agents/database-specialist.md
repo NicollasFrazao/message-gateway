@@ -17,7 +17,8 @@ scaffoldVersion: "2.0.0"
 - `accounts` (`002_accounts.sql`): `id` text primary key (1 to 128 characters, the domain's
   `IDENTIFIER_MAX_LENGTH`), `name` (1 to 200 after `btrim`), `rate_limit_per_sec` > 0,
   `burst` ≥ `rate_limit_per_sec`, `created_at`.
-- `api_keys` (`003_api_keys.sql`): `id` text primary key, `account_id` → `accounts` (indexed),
+- `api_keys` (`003_api_keys.sql`): `id` text primary key, `account_id` → `accounts` (its index
+  dropped by `009_hot_query_indexes.sql`: nothing reads keys by account),
   `key_hash` bytea, unique, exactly 32 bytes, `key_prefix`, `created_at`, `revoked_at` ≥ `created_at`.
 - `opt_outs` (`004_opt_outs.sql`): `id` text (1 to 128 characters), `account_id` → `accounts`,
   `channel` in (`email`, `sms`, `push`), `recipient` normalised by the domain (1 to 4096 characters,
@@ -30,7 +31,9 @@ scaffoldVersion: "2.0.0"
   1 to 128, deliberately no foreign key), `channel`, `recipient` (as in `opt_outs`), `content` and
   `metadata` (jsonb, `jsonb_typeof = 'object'`), `status` in the seven `MessageStatus` values,
   `attempts` ≥ 0, `last_provider`, `scheduled_at`, `created_at`. Primary key (`id`, `created_at`);
-  index (`account_id`, `created_at DESC`, `id DESC`) for listing an account's messages newest first.
+  index (`account_id`, `created_at DESC`, `id DESC`) for listing an account's messages newest first,
+  and, since `009_hot_query_indexes.sql`, `messages_account_batch_created` (`account_id`, `batch_id`,
+  `created_at DESC`, `id DESC`) `WHERE batch_id IS NOT NULL` for listing a batch's messages.
   **Partitioned by month** on `created_at` since `007_partition_messages_by_month.sql` (see
   [Partitions](#partitions)).
 - `message_events`: (`message_id`, `message_created_at`) → `messages(id, created_at)`, `seq` ≥ 1,
@@ -109,6 +112,51 @@ the idempotency design in [ADR 0005](../docs/adr/0005-idempotency-stored-with-th
   `ensure_monthly_partition` from the oldest month present through the current month + 3, copies with
   explicit column lists, compares the counts in a `DO` block that raises, then drops the old table and
   recreates the foreign keys that pointed at it (`007_partition_messages_by_month.sql` is the model).
+
+## Hot queries and their indexes
+
+`test/integration/hot-query-plans.test.ts` seeds a scratch database with `INSERT … SELECT
+generate_series` (100,000 messages over six months, half of them in one large account, three events
+each, 5,000 outbox rows of which 200 are due, 20,000 opt-outs, 50,000 idempotency keys over 41 hours,
+200 accounts with two API keys each), runs `ANALYZE`, runs each hot query once through its repository
+(a proxy records the exact statement and parameters), and asserts on `EXPLAIN (FORMAT JSON)` of each.
+The result, on PostgreSQL 16:
+
+| Hot query | Plan |
+| --- | --- |
+| `FIND_BY_ID` (`findById`) | an Index Scan on each `messages` partition's `*_pkey`, then the events through `message_events_pkey` |
+| `LIST_EVENTS` (`listEvents`), with and without `after` | the same message lookup, then an Index Scan on `message_events_pkey` per partition |
+| `LIST` (`list`): no filter, `status` + `channel`, a period, a cursor, `channel` + cursor | `messages_account_created`, already in the list's order, so `LIMIT` stops early; the filters are applied to the rows read |
+| `LIST` with `batch_id` | `messages_account_batch_created` (added by 009: before it, the large account's partitions were read whole) |
+| opt-out check (`isOptedOut`, `findOptedOut`) | the unique index `opt_outs_account_id_channel_recipient_key` |
+| idempotency lookup (`find`, `findMany`) | `idempotency_keys_pkey` |
+| API key by hash (`findActiveByHash`) | `api_keys_key_hash_key`; `accounts` (200 rows) is hash-joined by a sequential scan, the cheaper plan for a table of a few pages, which turns into `accounts_pkey` as it grows |
+| `PostgresQueueStats` | `outbox_available_at`, over the due rows only |
+| idempotency expiry (`expireIdempotencyKeys`) | `idempotency_keys_created_at`, in `created_at` order, for the batch the `DELETE` removes |
+
+- **A lookup by id without `created_at` probes every partition.** `FIND_BY_ID` and `LIST_EVENTS`
+  know the message's id but not its month, so nothing prunes `messages`: the plan probes each
+  partition's primary-key index (`id` leads it), the default and the months ahead included, about ten
+  cheap probes with the default retention. The events are then reached by the message's
+  `created_at`, a parameter PostgreSQL prunes on at execution. Adding `created_at` to the id (or a
+  global index) would remove the probes; neither is worth it at this partition count.
+- With the account's messages few, the planner may answer `LIST_EVENTS` from an Index Only Scan of
+  `messages_account_created` instead of the primary key: both are index scans, and the large account
+  of the seed is where the choice matters.
+- The queue stats rely on the due rows being few. When most of the outbox is due (a deep lag), a
+  sequential scan of it is the cheaper plan, and the right one.
+- A sequential scan is accepted on a relation under 1,000 estimated rows: the empty default
+  partitions and months ahead, `accounts`.
+- **Every index of the tables these queries read is scanned by a hot query or carries a `COMMENT ON
+  INDEX` saying why it stays**, and the test fails otherwise. The commented ones, all from 009:
+  `accounts_pkey`, `api_keys_pkey`, `opt_outs_pkey`, `outbox_pkey` (primary keys, read by id outside
+  the hot path) and `opt_outs_account_channel_created` (the opt-out list). A new index on these
+  tables comes with a hot query that scans it, added to the test, or with its comment.
+- The review reads `pg_stat_user_indexes` before and after the run, summing a partitioned index over
+  its partitions (`pg_partition_root`). Planning alone can bump `idx_scan` (the planner probes an
+  index for the actual minimum or maximum of a range), so "used" is taken from the plans, and the
+  statistics confirm the run scanned every index the plans name. Statistics are flushed by
+  `pg_stat_force_next_flush()` before the connection closes.
 
 ## The submission transaction
 

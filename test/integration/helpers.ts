@@ -28,6 +28,35 @@ export function urlForDatabase(name: string): string {
   return url.toString();
 }
 
+/** A new, empty database on the test server, for a file that keeps it across several tests. */
+export interface ScratchDatabase {
+  /** The URL to open pools on it with. */
+  readonly url: string;
+  /** Drops the database, closing whatever connections are still open on it. */
+  drop(): Promise<void>;
+}
+
+/**
+ * Creates a new, empty database next to the test one; the caller drops it.
+ *
+ * @param admin - A pool on the test database, used to create and drop the scratch one.
+ */
+export async function createScratchDatabase(admin: pg.Pool): Promise<ScratchDatabase> {
+  const name = `scratch_${randomUUID().replaceAll(
+    '-',
+    '',
+  )}`;
+
+  await admin.query(`CREATE DATABASE "${name}"`);
+
+  return {
+    url: urlForDatabase(name),
+    drop: async () => {
+      await admin.query(`DROP DATABASE "${name}" WITH (FORCE)`);
+    },
+  };
+}
+
 /**
  * Runs `work` on a pool over a new, empty database, and drops it afterwards.
  *
@@ -38,15 +67,10 @@ export async function withScratchDatabase<T>(
   admin: pg.Pool,
   work: (pool: pg.Pool) => Promise<T>,
 ): Promise<T> {
-  const name = `scratch_${randomUUID().replaceAll(
-    '-',
-    '',
-  )}`;
-
-  await admin.query(`CREATE DATABASE "${name}"`);
+  const scratch = await createScratchDatabase(admin);
 
   const pool = createPool(
-    urlForDatabase(name),
+    scratch.url,
     5,
   );
 
@@ -54,6 +78,6 @@ export async function withScratchDatabase<T>(
     return await work(pool);
   } finally {
     await pool.end();
-    await admin.query(`DROP DATABASE "${name}" WITH (FORCE)`);
+    await scratch.drop();
   }
 }

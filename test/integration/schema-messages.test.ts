@@ -279,6 +279,12 @@ describe('messages constraints', () => {
     );
 
     expect(rows[0]?.indexdef).toContain('(account_id, created_at DESC, id DESC)');
+
+    const { rows: [batchIndex] } = await pool.query<{ indexdef: string }>(
+      "SELECT indexdef FROM pg_indexes WHERE tablename = 'messages' AND indexname = 'messages_account_batch_created'",
+    );
+
+    expect(batchIndex?.indexdef).toContain('(account_id, batch_id, created_at DESC, id DESC) WHERE (batch_id IS NOT NULL)');
   });
 });
 

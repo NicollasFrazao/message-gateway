@@ -44,6 +44,7 @@ const REPOSITORY_MIGRATIONS = [
   '006_message_batches.sql',
   '007_partition_messages_by_month.sql',
   '008_opt_outs_primary_key.sql',
+  '009_hot_query_indexes.sql',
 ];
 
 const INIT = 'CREATE TABLE schema_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now());';
