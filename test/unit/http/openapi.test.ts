@@ -359,6 +359,46 @@ describe('the OpenAPI document', () => {
     expect(Object.keys(read.responses)).not.toContain('428');
   });
 
+  it('documents the webhooks: the Location of a create, the required If-Match of a delete and the 201 of a rotation', async () => {
+    const document = await fetchDocument();
+
+    const create = operation(
+      document,
+      '/v1/webhooks',
+      'post',
+    );
+
+    expect(create.responses[201]?.headers?.Location).toMatchObject({ description: 'The URL of the webhook.' });
+
+    const remove = operation(
+      document,
+      '/v1/webhooks/{id}',
+      'delete',
+    );
+
+    expect(remove.parameters).toContainEqual(expect.objectContaining({
+      name: 'If-Match',
+      in: 'header',
+      required: true,
+    }));
+
+    expect(Object.keys(remove.responses)).toEqual(expect.arrayContaining([
+      '204',
+      '404',
+      '412',
+      '428',
+    ]));
+
+    const rotate = operation(
+      document,
+      '/v1/webhooks/{id}/secret-rotations',
+      'post',
+    );
+
+    expect(Object.keys(rotate.responses)).toContain('201');
+    expect(Object.keys(rotate.responses)).not.toContain('200');
+  });
+
   it('documents the body media types of a route: Merge Patch where listed, JSON otherwise', async () => {
     const document = await fetchDocument();
 
