@@ -10,7 +10,7 @@ import {
 } from '../../../src/application/provider-callbacks.js';
 import type { Message } from '../../../src/domain/message.js';
 import { hmacCallbackSignatures } from '../../../src/infrastructure/hmac-callback-signatures.js';
-import { FakeClock } from '../../support/fakes.js';
+import { FakeClock, testWebhookFanOut } from '../../support/fakes.js';
 import { InMemoryDeliveryUnitOfWork } from '../../support/in-memory-delivery.js';
 import { newMessage } from '../../support/messages.js';
 
@@ -24,7 +24,10 @@ function setup() {
   const unitOfWork = new InMemoryDeliveryUnitOfWork();
   const clock = new FakeClock(NOW);
 
+  const fanOut = testWebhookFanOut();
+
   const dependencies: ProviderCallbackDependencies = {
+    ...fanOut,
     unitOfWork,
     signatures: hmacCallbackSignatures,
     clock,

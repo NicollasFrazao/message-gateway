@@ -1,5 +1,6 @@
 import { ApplicationError } from './errors.js';
 import type { CallbackSignatures, Clock, DeliveryUnitOfWork } from './ports.js';
+import { writeWebhookDeliveries, type WebhookFanOutDependencies } from './webhook-fan-out.js';
 
 /** The reason a failure is recorded with when the provider's callback gives none. */
 const DEFAULT_FAILURE_REASON = 'provider_reported_failure';
@@ -9,8 +10,13 @@ const MS_PER_SECOND = 1000;
 /** A timestamp: Unix seconds, digits only, short enough to stay a safe integer. */
 const TIMESTAMP_PATTERN = /^\d{1,15}$/;
 
-/** What receiving provider callbacks needs. */
-export interface ProviderCallbackDependencies {
+/**
+ * What receiving provider callbacks needs.
+ *
+ * @remarks
+ * `ids`, `metrics` and `onWebhookSkipped` serve the deliveries the status events owe their webhooks.
+ */
+export interface ProviderCallbackDependencies extends WebhookFanOutDependencies {
   unitOfWork: DeliveryUnitOfWork;
   signatures: CallbackSignatures;
   clock: Clock;
@@ -115,7 +121,8 @@ export function verifyProviderCallback(
 
 /**
  * Verifies a provider's status callback and applies its report: a `sent` message becomes `delivered`,
- * or `failed` with the report's reason.
+ * or `failed` with the report's reason, and writes the deliveries that event owes the message's
+ * webhooks in the same transaction.
  *
  * @remarks
  * A message in any other status, or no message under the provider's id, changes nothing and is no
@@ -157,6 +164,13 @@ export async function receiveProviderCallback(
     }
 
     await scope.save(message);
+
+    await writeWebhookDeliveries(
+      dependencies,
+      scope,
+      [message],
+      now,
+    );
   });
 }
 

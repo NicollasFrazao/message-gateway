@@ -5,7 +5,7 @@ import { submitMessage, type MessageSubmission } from '../../../src/application/
 import type { PreparedResponse, StoredMessage, StoredMessageBatch } from '../../../src/application/ports.js';
 import { InvalidIdempotencyKeyError, InvalidMessageBatchError } from '../../../src/domain/errors.js';
 import { OptOut } from '../../../src/domain/opt-out.js';
-import { FakeClock, sequentialIds } from '../../support/fakes.js';
+import { FakeClock, sequentialIds, testWebhookFanOut } from '../../support/fakes.js';
 import { InMemorySubmissionUnitOfWork } from '../../support/in-memory-submission.js';
 import { watchedWebhooks } from '../../support/submission-webhooks.js';
 
@@ -50,7 +50,10 @@ function setup() {
   const unitOfWork = new InMemorySubmissionUnitOfWork();
   const webhooks = watchedWebhooks(unitOfWork);
 
+  const fanOut = testWebhookFanOut();
+
   const dependencies = {
+    ...fanOut,
     unitOfWork,
     clock: new FakeClock(NOW),
     ids: sequentialIds('id'),
