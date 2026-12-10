@@ -37,6 +37,12 @@ and every route inherits them by registering through the route registry (`RouteR
 | `GET` | `/v1/messages/{id}/events` | Bearer | a page of the message's events, oldest first; `404` for an unknown id or another account's |
 | `POST` | `/v1/message-batches` | Bearer | `201` with the outcome of each of 1 to 1000 messages and `Location`, never `207`; needs `Idempotency-Key` (see [Message batches](#message-batches)) |
 | `GET` | `/v1/message-batches/{id}` | Bearer | one batch of the account, with the outcome of each item; `404` for an unknown id or another account's |
+| `POST` | `/v1/webhooks` | Bearer | `201` with the new webhook, its strong `ETag` and its signing `secret`, shown only here; `422` past 10 webhooks or for a URL the guard refuses (see [Webhooks](#webhooks)) |
+| `GET` | `/v1/webhooks` | Bearer | a page of the account's webhooks, oldest first, without their secrets |
+| `GET` | `/v1/webhooks/{id}` | Bearer | one webhook of the account, without its secret, with its strong `ETag`; `404` for an unknown id or another account's |
+| `PATCH` | `/v1/webhooks/{id}` | Bearer | a JSON Merge Patch of `url`, `events`, `enabled`; needs `If-Match`: `200`, `412` for another version, `428` without it |
+| `DELETE` | `/v1/webhooks/{id}` | Bearer | `204`; `If-Match` honoured when sent (`412`); `404` for an unknown id or another account's |
+| `POST` | `/v1/webhooks/{id}/secret-rotations` | Bearer | `200` with the webhook and its new `secret`; the replaced one signs for 24 more hours |
 | `POST` | `/v1/providers/{provider}/callbacks` | signature | `204`; a provider reports a sent message `delivered` or `failed` (see [Provider callbacks](#provider-callbacks)) |
 
 ## Authentication
@@ -79,7 +85,8 @@ shared by every replica ([ADR 0006](adr/0006-distributed-rate-limits-in-redis-fa
 
 ## Backpressure
 
-A `POST` under `/v1/` (`/v1/messages`, `/v1/message-batches`, `/v1/opt-outs`) is refused while
+A `POST` under `/v1/` (`/v1/messages`, `/v1/message-batches`, `/v1/opt-outs`, `/v1/webhooks` and its
+secret rotations) is refused while
 delivery lags behind: when the oldest due work in the outbox is older than `MAX_QUEUE_LAG_SECONDS`
 (default 60), it is a **503** `queue_lagging` with `Retry-After: 10`, so clients slow down rather than
 grow the queue. It runs after authentication and the account limit, so the response still carries
@@ -148,6 +155,7 @@ A list answers one page at a time (`src/http/pagination.ts`):
   | `GET /v1/opt-outs` | (`created_at`, `id`), oldest first | `[created_at, id]` | a stable, complete export: an opt-out created while a client pages appears on a later page |
   | `GET /v1/messages` | (`created_at`, `id`) **descending**, newest first | `[created_at, id]` | what a client looks for is its latest messages; the order is that of the index `(account_id, created_at DESC, id DESC)`. A message created while a client pages lands before the first page and is not seen until it starts again |
   | `GET /v1/messages/{id}/events` | `seq`, oldest first | `["seq", seq]` | the history reads in the order it happened; `seq` alone orders the events of a message |
+  | `GET /v1/webhooks` | (`created_at`, `id`), oldest first | `[created_at, id]` | as the opt-outs; an account has at most 10, so one page of the default size holds them all |
 
   A cursor of one list is refused (422 `/cursor`) by a list whose cursor holds something else.
 
@@ -178,6 +186,9 @@ A resource with a `version` that every change raises (a webhook) is tagged inste
   is not among them is **412** `precondition_failed`.
 - The document lists `If-Match` as a required header parameter, and the 412 and the 428, on every
   route with `requiresIfMatch`.
+- Today: every webhook route but the list (which keeps its weak `ETag`); `PATCH /v1/webhooks/{id}`
+  requires `If-Match`, while `DELETE /v1/webhooks/{id}` and its secret rotations honour it when sent
+  and list it as an optional header with the 412.
 
 ## Opt-outs
 
@@ -196,6 +207,36 @@ An opt-out is a recipient an account must no longer send to on one channel.
 - Another account's opt-out id is a **404**, the same as an id that does not exist, for `GET` and
   `DELETE` alike: ids reveal nothing across accounts.
 - `DELETE` answers **204** with no body; deleting again is a 404.
+
+## Webhooks
+
+A webhook is an endpoint of the account that receives the status events of its messages, signed with
+the webhook's secret ([ADR 0016](adr/0016-webhooks-as-a-resource-per-message-routing-and-signatures-shared-with-the-dispatcher.md)).
+Delivering them is the dispatcher's, in a later phase; these routes register and manage them.
+
+- A webhook is `{"id", "url", "events", "enabled", "version", "previous_secret_expires_at",
+  "created_at", "updated_at"}`. `url` is normalised; `events` is a sorted list of
+  `message.<status>` (`message.delivered`, `message.failed`, ...) or `null` for every event type,
+  those added later included; `previous_secret_expires_at` is when the secret the last rotation
+  replaced stops signing, `null` without one.
+- `POST /v1/webhooks` takes `{"url", "events"?, "enabled"?}` and answers **201**, with the strong
+  `ETag` `"1"` and `secret` (`whsec_...`). The secret is answered **only** by the create and by a
+  rotation; `GET` and the list never return it.
+- `url` is `https` (or `http://localhost` when `NODE_ENV=development`), without user info or a
+  fragment, at most 2048 characters: otherwise a 422 `invalid_webhook_url`. Its host must not be or
+  resolve to a private or reserved address, and must resolve: otherwise a 422
+  `webhook_url_not_allowed` (see [security.md](security.md)). Both checks run on a create and on a
+  `PATCH` that changes `url`.
+- An account has at most **10** live webhooks: the eleventh is a 422 `webhook_limit_reached`. A
+  deleted webhook frees its slot.
+- `PATCH /v1/webhooks/{id}` takes `application/merge-patch+json` only (`application/json` is a 415)
+  with any of `url`, `events` and `enabled`; `"events": null` sets every event type. It requires
+  `If-Match` (see [Strong ETags and `If-Match`](#strong-etags-and-if-match)) and answers **200** with
+  the next version and its `ETag`; a patch that changes nothing answers the same version.
+- `DELETE /v1/webhooks/{id}` answers **204**; deleting again is a 404.
+- `POST /v1/webhooks/{id}/secret-rotations`, without a body, answers **200** with the webhook, its new
+  `secret` and the next version. The replaced secret still signs deliveries for 24 hours.
+- Another account's webhook id is a **404** on every route, as an id that does not exist.
 
 ## Messages
 

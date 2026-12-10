@@ -8,6 +8,7 @@ import { messageUseCases } from '../../src/application/messages.js';
 import { optOutUseCases } from '../../src/application/opt-outs.js';
 import { providerCallbackUseCases } from '../../src/application/provider-callbacks.js';
 import type { Clock, Metrics, QueueStats, RateLimiter } from '../../src/application/ports.js';
+import { webhookUseCases } from '../../src/application/webhooks.js';
 import { Account, type RateLimit } from '../../src/domain/account.js';
 import { InvalidRecipientError } from '../../src/domain/errors.js';
 import { buildApp, type AppDependencies } from '../../src/http/app.js';
@@ -17,10 +18,10 @@ import type { RouteRegistry } from '../../src/http/openapi.js';
 import type { Probe } from '../../src/http/routes/health.js';
 import { rawBodyOf } from '../../src/http/validation.js';
 import { hmacCallbackSignatures } from '../../src/infrastructure/hmac-callback-signatures.js';
-import { FakeClock, sequentialIds } from './fakes.js';
+import { fakeDestinationGuard, FakeClock, predictableKeys, sequentialIds } from './fakes.js';
 import { InMemoryDeliveryUnitOfWork } from './in-memory-delivery.js';
 import { InMemoryRateLimiter } from './in-memory-rate-limiter.js';
-import { InMemoryOptOutRepository } from './in-memory-repositories.js';
+import { InMemoryOptOutRepository, InMemoryWebhookRepository } from './in-memory-repositories.js';
 import { InMemorySubmissionUnitOfWork } from './in-memory-submission.js';
 
 /** The key the fake authenticator accepts. */
@@ -344,6 +345,14 @@ export function testApp(options: TestAppOptions = {}): FastifyInstance {
         ],
       ]),
       timestampToleranceSeconds: 300,
+    }),
+    webhooks: webhookUseCases({
+      webhooks: new InMemoryWebhookRepository(),
+      guard: fakeDestinationGuard(),
+      clock: new FakeClock(),
+      ids: sequentialIds('wh'),
+      keys: predictableKeys(),
+      urlRules: { allowLocalhost: false },
     }),
     digest: (text) => createHash('sha256').update(text).digest(),
     probes: options.probes ?? { database: () => Promise.resolve() },

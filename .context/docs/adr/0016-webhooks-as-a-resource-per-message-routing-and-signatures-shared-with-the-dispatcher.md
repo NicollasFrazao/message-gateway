@@ -1,0 +1,116 @@
+# 0016. Webhooks as a resource, per-message routing and signatures shared with the dispatcher
+
+- Status: accepted
+- Date: 2026-12-10
+
+## Context
+
+The gateway promises to tell each client when its messages change status, in signed requests
+([project overview](../project-overview.md)). Until #88 there was nowhere to say where those requests
+go: no table, no route, no secret. #88 adds webhook registration, in four pieces: the table, the
+domain model and the repository (#97), the destination guard against server-side request forgery
+(#98), strong `ETag`s, `If-Match` and Merge Patch in the HTTP layer (#99), and the routes and use
+cases (#96). The dispatcher that posts the events comes after it, in the webhook delivery phase.
+
+Three questions had to be settled before the routes, because the dispatcher builds on the answers:
+how a client manages its endpoints, which endpoints one message's events go to, and how a receiver
+verifies them.
+
+## Options
+
+**Registration.**
+
+1. **One callback URL per account**, a field of the account: nothing to list, but one receiver for
+   every kind of event, no way to stage a new endpoint beside the old one, and no secret rotation
+   without a gap.
+2. **A callback URL per message**, sent with each submission: flexible, but every submission carries
+   and the gateway stores a URL that must be checked against SSRF on each request, and there is no
+   place for a secret the client did not send itself.
+3. **Webhooks as a resource of the account**, `/v1/webhooks`, each with its URL, the event types it
+   receives, whether it is enabled, and its own signing secret, managed with the same conventions as
+   every other resource.
+
+**Routing.**
+
+1. **Routed at submission**: the webhooks a message's events go to are fixed when it is accepted and
+   stored with it. A webhook added or disabled later does not affect messages already in flight.
+2. **Routed per event, at dispatch**: each status event of a message goes to the account's webhooks
+   that are enabled and subscribed to its event type **when the event is dispatched**.
+
+**Signatures.**
+
+1. **A scheme of their own** for webhooks.
+2. **The scheme of the provider callbacks** ([ADR 0014](0014-provider-callbacks-signed-with-hmac-over-the-timestamp-and-raw-body.md)):
+   HMAC-SHA256 over `${timestamp}.${rawBody}`, written `sha256=<hex>`, through the one
+   `CallbackSignatures` port and its `node:crypto` adapter.
+
+## Decision
+
+Registration option 3, routing option 2, signature option 2.
+
+### Webhooks as a resource
+
+- `POST /v1/webhooks` registers a webhook: `url`, `events` (a non-empty list of `message.<status>`,
+  or `null` for every event type, those added later included) and `enabled` (`true` by default).
+  The answer is a **201** that carries the signing secret, `whsec_` and 32 random bytes in base64url.
+  It is shown **only** there and in the answer of a rotation: `GET` and the list never return it, as
+  the API key is shown only by `account:create`.
+- `GET /v1/webhooks` (paginated, oldest first) and `GET /v1/webhooks/{id}` read them without the
+  secret.
+- `PATCH /v1/webhooks/{id}` takes a **JSON Merge Patch** (`application/merge-patch+json`, RFC 7396)
+  of `url`, `events` and `enabled`; `events: null` is "every event type", which is exactly what a
+  Merge Patch `null` means for a member. `If-Match` is **required**: 428 without it, 412 when the
+  webhook has another version. A patch that changes nothing writes nothing and keeps the version.
+- `DELETE /v1/webhooks/{id}` soft-deletes the webhook and frees its slot. `If-Match` is honoured when
+  sent (412 on another version), not required: a delete has no lost update to guard against beyond
+  deleting a webhook the client has not seen changed.
+- `POST /v1/webhooks/{id}/secret-rotations` gives the webhook a new secret and answers it. The
+  replaced secret keeps signing for **24 hours** (`SECRET_ROTATION_OVERLAP_MS`), so a receiver can
+  deploy the new one without losing a delivery. Only one previous secret is kept. `If-Match` is
+  honoured as on a delete.
+- Every webhook carries a `version`, raised by every write and fenced in the `UPDATE` itself. Its
+  strong `ETag`, `"<version>"`, is on every answer that returns the webhook.
+- An account has at most **10** live webhooks (`WEBHOOKS_PER_ACCOUNT_MAX`); the eleventh is a 422
+  `webhook_limit_reached`. The count and the insert are serialised per account by an advisory
+  transaction lock (#97).
+- Another account's webhook is a **404** on every route, as an id that does not exist.
+- Every URL passes the domain's rules (`https`, or `http://localhost` in development only; no user
+  info, no fragment; at most 2048 characters), then the **destination guard** (#98): a host that is or
+  resolves to a private or reserved address, or resolves to nothing, is a 422
+  `webhook_url_not_allowed`, on a create and on a `PATCH` that changes `url`.
+
+### Per-message routing, at dispatch
+
+When a message reaches a status, its event goes to every webhook of the message's account that is
+**enabled** and whose `events` is `null` or holds `message.<status>`, as they stand when the event is
+dispatched. The dispatcher asks the destination guard again before each delivery, since what a name
+resolves to may change after registration.
+
+Routing at submission would store a list per message, and a client fixing a broken endpoint would
+still see its in-flight messages go to the old one. Routing per event keeps the message model as it
+is, makes a disable or a delete take effect at once, and bounds the fan-out at 10 per event.
+
+### Signatures shared with the dispatcher
+
+A webhook delivery is signed as a provider callback is: HMAC-SHA256 of `${timestamp}.${rawBody}`,
+in hex, through the same `CallbackSignatures` port (`hmacCallbackSignatures`). During the overlap of a
+rotation the delivery carries **one signature per valid secret** (`Webhook.secretsAt(now)`, the
+current one first), so a receiver verifies with whichever it holds. A receiver refuses a timestamp
+too far from its clock, as the gateway does for providers. One implementation means one place to get
+the constant-time comparison and the encoding right, and one recipe for clients to follow.
+
+## Consequences
+
+- The webhook routes follow every convention of the API: snake_case, strict validation, problem
+  details, the rate limits, the OpenAPI document checked against every answer in the integration
+  tests. A `POST` under `/v1/`, a create or a rotation, is refused with 503 while the outbox lags, as
+  every submission is.
+- A client that loses its secret has no way to read it again; it rotates, which is the safer habit.
+- The secret is stored as written, not hashed: the dispatcher needs it to sign. Reading the
+  `webhooks` table is reading every client's signing secret; see [security.md](../security.md).
+- Routing at dispatch means the set of receivers of a message's events may change while it is in
+  flight. That is the intent; a client that needs a fixed set does not change its webhooks meanwhile.
+- The signing scheme cannot change for webhooks without changing it for the provider callbacks too,
+  or splitting the port again.
+- What is decided here for the dispatcher (routing at dispatch, the guard before each delivery, one
+  signature per valid secret) is implemented with it, in the webhook delivery phase.

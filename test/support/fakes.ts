@@ -1,5 +1,12 @@
 import { createHash } from 'node:crypto';
-import type { Clock, IdGenerator, KeyGenerator, Timer } from '../../src/application/ports.js';
+import type {
+  Clock,
+  IdGenerator,
+  KeyGenerator,
+  Timer,
+  WebhookDestinationGuard,
+  WebhookDestinationVerdict,
+} from '../../src/application/ports.js';
 
 /** A clock that stands still until a test moves it. */
 export class FakeClock implements Clock {
@@ -153,5 +160,17 @@ export function deferred<Value>(): Deferred<Value> {
   return {
     promise,
     resolve,
+  };
+}
+
+/**
+ * A destination guard that answers from a table of hosts, `allowed` for any other, without resolving
+ * anything.
+ */
+export function fakeDestinationGuard(
+  verdicts: Readonly<Record<string, WebhookDestinationVerdict>> = {},
+): WebhookDestinationGuard {
+  return {
+    check: (url) => Promise.resolve(verdicts[new URL(url).hostname] ?? 'allowed'),
   };
 }

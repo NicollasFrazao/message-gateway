@@ -48,6 +48,10 @@ Use these words in code, tests, logs and docs, with these meanings.
 | **opt-out** | A recipient's request to receive nothing more; checked before sending. |
 | **rate limit** | The most messages an account may submit in a period. |
 | **status webhook** | An HTTP call to the account's endpoint when a message changes status, signed so it can be verified. |
+| **webhook** | An endpoint an account registers at `/v1/webhooks` to receive status webhooks: a URL, the event types it receives (`null` for all), whether it is enabled, a signing secret and a `version`. `Webhook` in `src/domain/webhook.ts`; at most 10 live per account. |
+| **event type** | What a webhook subscribes to: `message.<status>`, one per message status (`WEBHOOK_EVENT_TYPES`). |
+| **secret rotation** | Replacing a webhook's signing secret (`POST /v1/webhooks/{id}/secret-rotations`); the replaced one keeps signing for 24 hours, the **overlap**. |
+| **destination guard** | The check that a webhook URL's host is not, and does not resolve to, a private or reserved address (`WebhookDestinationGuard`). |
 | **migration** | A file `migrations/NNN_description.sql`, applied once and recorded in `schema_migrations`. |
 | **composition root** | `src/api.ts` or `src/worker.ts`: the only modules that wire infrastructure into the other layers. |
 | **probe** | A cheap check that a dependency answers; `GET /health/ready` runs one per dependency (`database` and `redis`). |

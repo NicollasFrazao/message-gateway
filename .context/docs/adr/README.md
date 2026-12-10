@@ -19,3 +19,4 @@ New records take the next number and today's date.
 | [0013](0013-circuit-breakers-shared-in-redis-failing-open.md) | Circuit breakers shared in Redis, failing open | Accepted |
 | [0014](0014-provider-callbacks-signed-with-hmac-over-the-timestamp-and-raw-body.md) | Provider callbacks signed with HMAC over the timestamp and raw body | Accepted |
 | [0015](0015-claimed-batches-with-grouped-delivery-writes.md) | Claimed batches with grouped delivery writes: two transactions per batch, locked in key order | Accepted |
+| [0016](0016-webhooks-as-a-resource-per-message-routing-and-signatures-shared-with-the-dispatcher.md) | Webhooks as a resource, per-message routing and signatures shared with the dispatcher | Accepted |

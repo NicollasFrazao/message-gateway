@@ -97,6 +97,7 @@ through ports.
 | `authenticate.ts` | `Authenticator`: key → `AuthenticatedAccount` (`{ accountId, rateLimit }`), with the TTL cache (see [security.md](security.md)) |
 | `get-account.ts` | `getAccount`: the account by id, or `not_found` |
 | `opt-outs.ts` | The opt-out use cases: create (idempotent), get, list, delete |
+| `webhooks.ts` | The webhook use cases, bound in `webhookUseCases`: `createWebhook` (domain rules, then the `WebhookDestinationGuard`, then `create` under the limit of 10; answers the new `whsec_` secret), `getWebhook`, `listWebhooks` (reads `limit + 1`), `updateWebhook` (a changed `url` asks the guard again; no change writes nothing), `deleteWebhook` and `rotateWebhookSecret`. Each write takes a `VersionPrecondition` (`any`, or the versions `If-Match` listed): another version is `precondition_failed`, a write the repository refuses is `not_found` when the webhook is gone and `precondition_failed` otherwise |
 | `messages.ts` | `submitMessage` (idempotent submission in one transaction, [ADR 0005](adr/0005-idempotency-stored-with-the-response.md)), `getMessage`, `listMessageEvents` and `listMessages` (each reads `limit + 1` rows), bound in `messageUseCases` |
 | `maintenance.ts` | `runMaintenance`, under `runExclusively` (`busy` when another instance holds it): the partitions of the current UTC month and the three after it, with the `blocked` ones apart; the partitions before the `retentionMonths` most recent months dropped, with the `kept` ones apart; the idempotency keys older than 24 hours expired. `monthsFrom(now, count)` and `oldestRetainedMonth(now, retentionMonths)`, pure `YYYY-MM` arithmetic; `maintenanceWarnings(outcome)`, the lines to log at `warn` |
 | `deliver-message.ts` | `deliverMessages(dependencies, deliveries)`, the drain's batch handler, one verdict per delivery in the batch's order, in three phases ([ADR 0015](adr/0015-claimed-batches-with-grouped-delivery-writes.md)): one transaction loads the batch (`loadMany`), prepares each delivery and saves the messages that changed (`saveMany`); the provider calls run at once with no transaction open; one transaction reloads the attempted messages, applies each answer and saves them. Redelivery of a `sent` or final message is an `ack` with no provider call; a `queued` one reads the breakers of its route plan (`BreakerStore.read`, once per channel and batch) and starts an attempt (`nextProvider`) committed as `sending` before the call; a `sending` one, left so by a crash, makes the same attempt again with the same idempotency key `messageId:attempt`; the result goes through `decideAfterAttempt` (`sent` → `ack`, retry → `queued` and `retry_later` at the backoff, give-up → `failed` with `permanent_error`, `attempts_exhausted` or `expired`); expiry is `MESSAGE_TTL_SECONDS` after `scheduled_at ?? created_at`; a message another consumer took over between the phases is left alone. Each call's outcome is recorded on its provider's breaker (see [Circuit breakers](#circuit-breakers)); when every breaker is open, no attempt is started and the verdict is `retry_later` at the earliest cooldown end. Each call holds a slot of its provider's bulkhead; a provider at its limit leaves the message as it was and the verdict is `release` after `bulkheadRetryDelayMs` (see [Bulkheads](#bulkheads)). A delivery that fails on its own (a provider that throws or is not configured, a channel without a route plan, an answer that does not apply) is reported to `onDeliveryFailed` and gets `retry_later` after `failureRetryDelayMs`, alone; a store failure in either transaction throws, and the queue retries the whole batch |
@@ -110,7 +111,7 @@ The conventions every route inherits are in [api-conventions.md](api-conventions
 
 | Module | What it holds |
 | --- | --- |
-| `app.ts` | `buildApp({ authenticator, rateLimits, backpressure, trustProxy?, getAccount, optOuts, messages, batches, providerCallbacks, digest, probes, requestIds, logger?, extraRoutes? })` |
+| `app.ts` | `buildApp({ authenticator, rateLimits, backpressure, trustProxy?, getAccount, optOuts, messages, batches, providerCallbacks, webhooks, digest, probes, requestIds, logger?, extraRoutes? })` |
 | `http-constants.ts` | Status codes, header names and media types, by name |
 | `problem.ts` | The problem schema, `HttpProblem`, and the error and not-found handlers |
 | `request-id.ts` | `genReqId` from `X-Request-Id` or a new id, and the echo on every response |
@@ -123,7 +124,7 @@ The conventions every route inherits are in [api-conventions.md](api-conventions
 | `openapi.ts` | `RouteRegistry`: registers routes, with an optional route-level `preValidation` hook, a strong `ETag` (`strongEtag`), a required `If-Match` (`requiresIfMatch`) and the body's media types (`bodyMediaTypes`), and writes the OpenAPI 3.1 document; a route's `problemHeaders` replaces the headers a problem status documents elsewhere |
 | `etag.ts` | Weak `ETag`s and the `If-None-Match` 304; strong `ETag`s of a version (`strongEtag`, `strongConditionalResponses`) and the `If-Match` of a write (`expectedVersionsOf`: 428 without it) |
 | `pagination.ts` | `limit`, the opaque cursor, the page body and the `Link` header |
-| `routes/` | `health.ts`, `account.ts`, `opt-outs.ts`, `messages.ts`, `message-batches.ts`, `provider-callbacks.ts`, `openapi.ts` |
+| `routes/` | `health.ts`, `account.ts`, `opt-outs.ts`, `messages.ts`, `message-batches.ts`, `provider-callbacks.ts`, `webhooks.ts`, `openapi.ts` |
 
 ## Composition roots
 
@@ -134,7 +135,9 @@ The conventions every route inherits are in [api-conventions.md](api-conventions
   policy and `RATE_LIMIT_FAIL_CLOSED`), the backpressure (`PostgresQueueStats` on the system clock
   and `MAX_QUEUE_LAG_SECONDS`), `TRUST_PROXY`, the provider callbacks (a `PostgresDeliveryUnitOfWork`
   on the same pool, `hmacCallbackSignatures`, each provider's `PROVIDER_<NAME>_CALLBACK_SECRET` and
-  `CALLBACK_TIMESTAMP_TOLERANCE_SECONDS`) and the `database` and `redis` probes, hands
+  `CALLBACK_TIMESTAMP_TOLERANCE_SECONDS`), the webhooks (a `PostgresWebhookRepository`, a
+  `DnsWebhookDestinationGuard` and `http://localhost` allowed only when `NODE_ENV` is `development`,
+  `cryptoKeyGenerator` for the secrets) and the `database` and `redis` probes, hands
   them to `buildApp`, and listens on `PORT`. The HTTP layer never imports the pool or `node:crypto`: it
   receives functions and objects that implement the application's ports.
 - `src/create-account.ts` is the entry point of `npm run account:create -- --name <name>`: it parses
