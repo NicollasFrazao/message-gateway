@@ -110,11 +110,11 @@ refused. The lag is read at most about once a second; when it cannot be read, th
 | A body with a `Content-Type` other than `application/json` (parameters such as `charset` allowed) | **415** `unsupported_media_type` |
 | A body with a media type the route does not list in `bodyMediaTypes` (`application/json` when left out), such as JSON to a route that takes `application/merge-patch+json` only | **415** `unsupported_media_type` |
 | A JSON or Merge Patch body that does not parse | **400** `malformed_request` |
+| An `Accept` header with none of `application/json`, `application/problem+json`, `application/*`, `*/*` | **406** `not_acceptable` |
+| No `Accept` header | accepted |
 
 `application/merge-patch+json` (RFC 7396) shares the JSON parser: the same limit, the same 400, and
 the raw body kept for `rawBodyOf`.
-| An `Accept` header with none of `application/json`, `application/problem+json`, `application/*`, `*/*` | **406** `not_acceptable` |
-| No `Accept` header | accepted |
 
 ## Validation
 

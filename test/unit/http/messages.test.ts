@@ -203,6 +203,25 @@ describe('POST /v1/messages', () => {
     expect(response.json()).toMatchObject({ code });
   });
 
+  it.each([
+    '/v1/messages',
+    '/v1/message-batches',
+  ])('refuses a Merge Patch body to POST %s with 415', async (url) => {
+    const response = await testApp().inject({
+      method: 'POST',
+      url,
+      headers: {
+        ...AUTHORIZED,
+        'idempotency-key': 'merge-patch',
+        'content-type': 'application/merge-patch+json',
+      },
+      payload: JSON.stringify(url === '/v1/messages' ? SMS : { messages: [SMS] }),
+    });
+
+    expect(response.statusCode).toBe(415);
+    expect(response.json()).toMatchObject({ code: 'unsupported_media_type' });
+  });
+
   it('refuses the same key with another body with 422 idempotency_key_reused', async () => {
     const app = testApp();
 
