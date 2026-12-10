@@ -146,12 +146,36 @@ const BLOCKED_IPV6: readonly (readonly [string, string])[] = [
     '::7f00:1',
   ],
   [
+    'NAT64 of 10.0.0.1',
+    '64:ff9b::a00:1',
+  ],
+  [
+    'NAT64, last',
+    '64:ff9b::ffff:ffff',
+  ],
+  [
     'discard-only',
     '100::1',
   ],
   [
+    'Teredo',
+    '2001:0:4136:e378:8000:63bf:3fff:fdd2',
+  ],
+  [
+    'protocol assignments, last',
+    '2001:1ff:ffff::1',
+  ],
+  [
     'documentation',
     '2001:db8::1',
+  ],
+  [
+    '6to4 of 10.0.0.1',
+    '2002:a00:1::',
+  ],
+  [
+    '6to4, last',
+    '2002:ffff:ffff::1',
   ],
   [
     'unique local fc',

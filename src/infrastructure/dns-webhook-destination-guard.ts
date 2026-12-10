@@ -65,12 +65,24 @@ const IPV6_LOOPBACK = '::1/128';
 /** IPv4-compatible addresses (RFC 4291, deprecated), an IPv4 address in another wrapping. */
 const IPV6_IPV4_COMPATIBLE = '::/96';
 
+/** NAT64 well-known prefix (RFC 6052), an IPv4 address in its last 32 bits that a NAT64 gateway reaches. */
+// eslint-disable-next-line sonarjs/no-hardcoded-ip -- a range the guard blocks, not an address it connects to.
+const IPV6_NAT64 = '64:ff9b::/96';
+
 /** Discard-only (RFC 6666). */
 // eslint-disable-next-line sonarjs/no-hardcoded-ip -- a range the guard blocks, not an address it connects to.
 const IPV6_DISCARD = '100::/64';
 
+/** IETF protocol assignments (RFC 2928), Teredo `2001::/32` among them, an IPv4 address carried obfuscated. */
+// eslint-disable-next-line sonarjs/no-hardcoded-ip -- a range the guard blocks, not an address it connects to.
+const IPV6_PROTOCOL_ASSIGNMENTS = '2001::/23';
+
 /** Documentation (RFC 3849). */
 const IPV6_DOCUMENTATION = '2001:db8::/32';
+
+/** 6to4 (RFC 3056), an IPv4 address in bits 16 to 47 that a 6to4 relay reaches. */
+// eslint-disable-next-line sonarjs/no-hardcoded-ip -- a range the guard blocks, not an address it connects to.
+const IPV6_6TO4 = '2002::/16';
 
 /** Unique local addresses (RFC 4193), the private range of IPv6. */
 // eslint-disable-next-line sonarjs/no-hardcoded-ip -- a range the guard blocks, not an address it connects to.
@@ -107,8 +119,11 @@ const BLOCKED_RANGES: readonly string[] = [
   IPV6_UNSPECIFIED,
   IPV6_LOOPBACK,
   IPV6_IPV4_COMPATIBLE,
+  IPV6_NAT64,
   IPV6_DISCARD,
+  IPV6_PROTOCOL_ASSIGNMENTS,
   IPV6_DOCUMENTATION,
+  IPV6_6TO4,
   IPV6_UNIQUE_LOCAL,
   IPV6_LINK_LOCAL,
   IPV6_SITE_LOCAL,
