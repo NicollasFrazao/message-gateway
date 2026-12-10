@@ -48,6 +48,7 @@ const REPOSITORY_MIGRATIONS = [
   '010_outbox_claims.sql',
   '011_message_provider_message_id.sql',
   '012_messages_provider_message_index.sql',
+  '013_webhooks.sql',
 ];
 
 const INIT = 'CREATE TABLE schema_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now());';

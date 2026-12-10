@@ -39,19 +39,28 @@ export const IDENTIFIER_MAX_LENGTH = 128;
 export const PROVIDER_MESSAGE_ID_MAX_LENGTH = 256;
 
 /**
+ * Every status a message may be in, in the order a delivery goes through them.
+ *
+ * @remarks
+ * A runtime list, so what is derived from the statuses (the webhook event types) cannot drift from them.
+ */
+export const MESSAGE_STATUSES = [
+  'accepted',
+  'queued',
+  'sending',
+  'sent',
+  'delivered',
+  'failed',
+  'rejected',
+] as const;
+
+/**
  * Where a message is in its delivery.
  *
  * @remarks
  * `delivered`, `failed` and `rejected` are final: no transition leaves them.
  */
-export type MessageStatus =
-  | 'accepted'
-  | 'queued'
-  | 'sending'
-  | 'sent'
-  | 'delivered'
-  | 'failed'
-  | 'rejected';
+export type MessageStatus = typeof MESSAGE_STATUSES[number];
 
 /**
  * The moves the delivery state machine allows, from each status.

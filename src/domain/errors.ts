@@ -8,7 +8,9 @@ type DomainErrorCode =
   | 'invalid_account'
   | 'invalid_opt_out'
   | 'invalid_idempotency_key'
-  | 'invalid_message_batch';
+  | 'invalid_message_batch'
+  | 'invalid_webhook_url'
+  | 'invalid_webhook';
 
 /**
  * Base class of every error the domain throws, so a caller can tell a broken rule from a bug.
@@ -128,6 +130,26 @@ export class InvalidMessageBatchError extends DomainError {
   constructor(message: string) {
     super(
       'invalid_message_batch',
+      message,
+    );
+  }
+}
+
+/** A webhook URL that does not parse, is not `https`, carries user info or a fragment, or is too long. */
+export class InvalidWebhookUrlError extends DomainError {
+  constructor(message: string) {
+    super(
+      'invalid_webhook_url',
+      message,
+    );
+  }
+}
+
+/** A webhook whose id, account, events, secrets or dates break its rules. */
+export class InvalidWebhookError extends DomainError {
+  constructor(message: string) {
+    super(
+      'invalid_webhook',
       message,
     );
   }

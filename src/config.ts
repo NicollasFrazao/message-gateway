@@ -492,7 +492,18 @@ function parseRoutePlans(
   return problems.length === before ? plans : undefined;
 }
 
+/** The environments the process may run in; only `development` relaxes a production rule. */
+const NODE_ENVIRONMENTS = [
+  'development',
+  'test',
+  'production',
+] as const;
+
 const schema = z.object({
+  NODE_ENV: z.preprocess(
+    unsetWhenEmpty,
+    z.enum(NODE_ENVIRONMENTS).default('production'),
+  ),
   DATABASE_URL: postgresUrl,
   MIGRATION_DATABASE_URL: postgresUrl,
   API_DATABASE_POOL_SIZE: positiveInteger(DEFAULT_API_DATABASE_POOL_SIZE),
@@ -556,6 +567,9 @@ const schema = z.object({
   },
 );
 
+/** An environment the process may run in. */
+type NodeEnvironment = typeof NODE_ENVIRONMENTS[number];
+
 /** A level the logger accepts. */
 type LogLevel = typeof LOG_LEVELS[number];
 
@@ -591,6 +605,14 @@ interface ProviderSettings {
 
 /** Runtime settings, read from the environment. */
 export interface Config {
+  /**
+   * The environment the process runs in, `production` unless `NODE_ENV` says otherwise.
+   *
+   * @remarks
+   * Only `development` allows a webhook to point at `http://localhost`; every other environment
+   * takes `https` URLs alone.
+   */
+  nodeEnv: NodeEnvironment;
   /**
    * Where the API, the worker, maintenance and `account:create` connect: PgBouncer in transaction
    * mode in the docker compose, or PostgreSQL itself.
@@ -707,6 +729,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const databaseUrl = parsed.data.DATABASE_URL;
 
   return {
+    nodeEnv: parsed.data.NODE_ENV,
     databaseUrl: databaseUrl ?? DEFAULT_DATABASE_URL,
     migrationDatabaseUrl: parsed.data.MIGRATION_DATABASE_URL ?? databaseUrl ?? DEFAULT_MIGRATION_DATABASE_URL,
     apiDatabasePoolSize: parsed.data.API_DATABASE_POOL_SIZE,

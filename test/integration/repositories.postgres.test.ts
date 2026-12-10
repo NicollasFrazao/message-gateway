@@ -12,6 +12,7 @@ import { PostgresOptOutRepository } from '../../src/infrastructure/postgres-opt-
 import { PostgresOutbox } from '../../src/infrastructure/postgres-outbox.js';
 import { PostgresQueueStats } from '../../src/infrastructure/postgres-queue-stats.js';
 import { PostgresSubmissionUnitOfWork } from '../../src/infrastructure/postgres-submission-unit-of-work.js';
+import { PostgresWebhookRepository } from '../../src/infrastructure/postgres-webhook-repository.js';
 import { accountRepositoryContract } from '../contract/account-repository.contract.js';
 import { apiKeyRepositoryContract } from '../contract/api-key-repository.contract.js';
 import { idempotencyStoreContract } from '../contract/idempotency-store.contract.js';
@@ -22,6 +23,7 @@ import { deliveryUnitOfWorkContract } from '../contract/delivery-unit-of-work.co
 import { outboxContract } from '../contract/outbox.contract.js';
 import { queueStatsContract } from '../contract/queue-stats.contract.js';
 import { submissionUnitOfWorkContract } from '../contract/submission-unit-of-work.contract.js';
+import { webhookRepositoryContract } from '../contract/webhook-repository.contract.js';
 import { FakeClock } from '../support/fakes.js';
 import { newMessage } from '../support/messages.js';
 import { testPool } from './helpers.js';
@@ -96,6 +98,15 @@ describe('OptOutRepository in PostgreSQL', () => {
   it.each(optOutRepositoryContract)('$name', async ({ check }) => {
     await check({
       optOuts: new PostgresOptOutRepository(pool),
+      existingAccount,
+    });
+  });
+});
+
+describe('WebhookRepository in PostgreSQL', () => {
+  it.each(webhookRepositoryContract)('$name', async ({ check }) => {
+    await check({
+      webhooks: new PostgresWebhookRepository(pool),
       existingAccount,
     });
   });

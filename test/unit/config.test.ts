@@ -7,6 +7,7 @@ const DEFAULTS = loadConfig({});
 describe('loadConfig', () => {
   it('falls back to the docker compose defaults', () => {
     expect(loadConfig({})).toEqual({
+      nodeEnv: 'production',
       databaseUrl: 'postgres://gateway:gateway@localhost:6432/gateway',
       migrationDatabaseUrl: 'postgres://gateway:gateway@localhost:5432/gateway',
       apiDatabasePoolSize: 10,
@@ -45,6 +46,7 @@ describe('loadConfig', () => {
 
   it('reads every setting from the environment', () => {
     expect(loadConfig({
+      NODE_ENV: 'development',
       DATABASE_URL: 'postgresql://app:secret@db:5433/messages',
       MIGRATION_DATABASE_URL: 'postgresql://owner:secret@db-direct:5432/messages',
       API_DATABASE_POOL_SIZE: '20',
@@ -71,6 +73,7 @@ describe('loadConfig', () => {
       CALLBACK_TIMESTAMP_TOLERANCE_SECONDS: '60',
       CALLBACK_BASE_URL: 'https://gateway.internal:8443/',
     })).toEqual({
+      nodeEnv: 'development',
       databaseUrl: 'postgresql://app:secret@db:5433/messages',
       migrationDatabaseUrl: 'postgresql://owner:secret@db-direct:5432/messages',
       apiDatabasePoolSize: 20,
@@ -109,6 +112,7 @@ describe('loadConfig', () => {
 
   it('treats an empty value as unset', () => {
     expect(loadConfig({
+      NODE_ENV: '',
       DATABASE_URL: '',
       MIGRATION_DATABASE_URL: '',
       API_DATABASE_POOL_SIZE: '',
@@ -327,6 +331,18 @@ describe('loadConfig', () => {
     'unix:///var/run/redis.sock?db=two',
   ])('refuses REDIS_URL=%s', (value) => {
     expect(() => loadConfig({ REDIS_URL: value })).toThrow(/REDIS_URL: /);
+  });
+
+  it.each([
+    'development',
+    'test',
+    'production',
+  ] as const)('reads NODE_ENV %s', (nodeEnv) => {
+    expect(loadConfig({ NODE_ENV: nodeEnv }).nodeEnv).toBe(nodeEnv);
+  });
+
+  it('refuses an unknown NODE_ENV', () => {
+    expect(() => loadConfig({ NODE_ENV: 'staging' })).toThrow(/NODE_ENV: /);
   });
 
   it('refuses an unknown LOG_LEVEL', () => {

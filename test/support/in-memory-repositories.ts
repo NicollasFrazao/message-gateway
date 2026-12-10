@@ -7,10 +7,15 @@ import type {
   OptOutListQuery,
   OptOutRepository,
   StoredOptOut,
+  WebhookCreation,
+  WebhookDeletion,
+  WebhookListQuery,
+  WebhookRepository,
 } from '../../src/application/ports.js';
 import type { Account } from '../../src/domain/account.js';
 import type { Channel } from '../../src/domain/channel.js';
 import type { OptOut } from '../../src/domain/opt-out.js';
+import type { Webhook } from '../../src/domain/webhook.js';
 
 /** Accounts in a `Map`, refusing a duplicate id as the primary key does. */
 export class InMemoryAccountRepository implements AccountRepository {
@@ -145,7 +150,10 @@ function compareIds(
 
 /** Whether `optOut` comes after the (`createdAt`, `id`) position, in the order the table's index keeps. */
 function isAfter(
-  optOut: OptOut,
+  optOut: {
+    createdAt: Date;
+    id: string;
+  },
   position: {
     createdAt: Date;
     id: string;
@@ -257,5 +265,124 @@ export class InMemoryOptOutRepository implements OptOutRepository {
         channel: stored.channel,
         recipient: stored.recipient,
       })));
+  }
+}
+
+/** A stored webhook and when it was deleted, `null` while it is live. */
+interface WebhookRecord {
+  webhook: Webhook;
+  deletedAt: Date | null;
+}
+
+/** Webhooks in an array, deleted ones kept but never found, as the table keeps them. */
+export class InMemoryWebhookRepository implements WebhookRepository {
+  /** Every stored webhook, deleted ones included, in the order they were stored. */
+  readonly records: WebhookRecord[] = [];
+
+  /** {@inheritDoc WebhookRepository.create} */
+  create(
+    webhook: Webhook,
+    max: number,
+  ): Promise<WebhookCreation> {
+    if (this.records.some((record) => record.webhook.id === webhook.id)) {
+      return Promise.reject(new Error(`duplicate webhook id ${webhook.id}`));
+    }
+
+    if (this.#live(webhook.accountId).length >= max) {
+      return Promise.resolve('limit_reached');
+    }
+
+    this.records.push({
+      webhook,
+      deletedAt: null,
+    });
+
+    return Promise.resolve('created');
+  }
+
+  /** {@inheritDoc WebhookRepository.findById} */
+  findById(
+    accountId: string,
+    id: string,
+  ): Promise<Webhook | null> {
+    return Promise.resolve(this.#find(
+      accountId,
+      id,
+    )?.webhook ?? null);
+  }
+
+  /** {@inheritDoc WebhookRepository.list} */
+  list(query: WebhookListQuery): Promise<Webhook[]> {
+    const { after } = query;
+
+    return Promise.resolve(this.#live(query.accountId)
+      .filter((webhook) => after === undefined || isAfter(
+        webhook,
+        after,
+      ))
+      .toSorted((
+        left,
+        right,
+      ) => left.createdAt.getTime() - right.createdAt.getTime() || compareIds(
+        left.id,
+        right.id,
+      ))
+      .slice(
+        0,
+        query.limit,
+      ));
+  }
+
+  /** {@inheritDoc WebhookRepository.update} */
+  update(
+    webhook: Webhook,
+    expectedVersion: number,
+  ): Promise<boolean> {
+    const record = this.#find(
+      webhook.accountId,
+      webhook.id,
+    );
+
+    if (record?.webhook.version !== expectedVersion) {
+      return Promise.resolve(false);
+    }
+
+    record.webhook = webhook;
+
+    return Promise.resolve(true);
+  }
+
+  /** {@inheritDoc WebhookRepository.delete} */
+  delete(deletion: WebhookDeletion): Promise<boolean> {
+    const record = this.#find(
+      deletion.accountId,
+      deletion.id,
+    );
+
+    if (record?.webhook.version !== deletion.expectedVersion) {
+      return Promise.resolve(false);
+    }
+
+    record.deletedAt = deletion.now;
+
+    return Promise.resolve(true);
+  }
+
+  /** The live record of the account's webhook with this id. */
+  #find(
+    accountId: string,
+    id: string,
+  ): WebhookRecord | undefined {
+    return this.records.find((record) => record.deletedAt === null
+      && record.webhook.accountId === accountId
+      && record.webhook.id === id);
+  }
+
+  /** The live webhooks of the account, in the order they were stored. */
+  #live(accountId: string): Webhook[] {
+    return this.records
+      .filter((record) => record.deletedAt === null
+        && record.webhook.accountId === accountId)
+      .map((record) => record.webhook);
   }
 }
