@@ -200,10 +200,12 @@ export default tseslint.config(
   {
     // Tests: amounts written as literals are the readable form of a test case,
     // and repeated literal URLs and messages are the assertions themselves.
+    // An IP address in a test is a case under test, not a deployment address left in the code.
     files: ['test/**/*.ts'],
     rules: {
       '@typescript-eslint/no-magic-numbers': 'off',
       'sonarjs/no-duplicate-string': 'off',
+      'sonarjs/no-hardcoded-ip': 'off',
     },
   },
 

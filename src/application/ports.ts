@@ -1063,3 +1063,30 @@ export interface BreakerStore {
     now: Date,
   ): Promise<void>;
 }
+
+/**
+ * What a {@link WebhookDestinationGuard} says of a URL: its host may be called (`allowed`), it is or
+ * resolves to a private or reserved address (`blocked`), or it resolves to nothing (`unresolvable`).
+ */
+export type WebhookDestinationVerdict = 'allowed' | 'blocked' | 'unresolvable';
+
+/**
+ * Tells whether a webhook URL may be called, by the addresses its host resolves to.
+ *
+ * @remarks
+ * A webhook URL is written by a client, and the gateway calls it from inside its own network: a host
+ * that is or resolves to a private, loopback, link-local or otherwise reserved address would let a
+ * client reach what only the gateway can (server-side request forgery). The guard is asked before a
+ * URL is stored and again before each delivery, since what a name resolves to may change.
+ */
+export interface WebhookDestinationGuard {
+  /**
+   * Resolves the host of `url` and returns its verdict.
+   *
+   * @param url - A webhook URL, already accepted by the domain's URL rules.
+   *
+   * @returns `blocked` when any address of the host is private or reserved, `unresolvable` when the
+   * host resolves to no address, `allowed` otherwise.
+   */
+  check(url: string): Promise<WebhookDestinationVerdict>;
+}
