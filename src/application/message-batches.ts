@@ -3,8 +3,8 @@ import { batchFingerprint, messageFingerprint, type BatchFingerprintItem } from 
 import { parseIdempotencyKey } from '../domain/idempotency-key.js';
 import { MessageBatch, requireBatchSize, type BatchItemField, type BatchItemResult } from '../domain/message-batch.js';
 import { Message } from '../domain/message.js';
-import { ApplicationError, IdempotencyKeyInFlightError, IdempotencyKeyReusedError } from './errors.js';
-import { storedMessageOf, type MessageSubmission, type SubmissionResult, type SubmitMessageDependencies } from './messages.js';
+import { ApplicationError, IdempotencyKeyInFlightError, IdempotencyKeyReusedError, UnknownWebhookError } from './errors.js';
+import { findUnknownWebhook, liveWebhooksOf, storedMessageOf, type MessageSubmission, type SubmissionResult, type SubmitMessageDependencies } from './messages.js';
 import type {
   IdempotencyKeyReference,
   IdempotencyRecord,
@@ -14,6 +14,7 @@ import type {
   StoredMessage,
   StoredMessageBatch,
   SubmissionScope,
+  WebhookRepository,
 } from './ports.js';
 
 /** Why a message to an opted-out recipient is rejected, as its `rejected` event records it. */
@@ -120,6 +121,57 @@ function prepareItem(
 
     throw error;
   }
+}
+
+/**
+ * Turns each valid item that names a webhook the account has no enabled, live one for into an
+ * invalid item, pointing at that id.
+ *
+ * @remarks
+ * The account's webhooks are read once for the whole batch, and only when some valid item names an
+ * id, before the transaction (ADR 0017).
+ */
+async function checkWebhooks(
+  webhooks: WebhookRepository,
+  accountId: string,
+  prepared: readonly PreparedItem[],
+): Promise<PreparedItem[]> {
+  if (!prepared.some((entry) => entry.isValid && entry.item.message.webhookIds !== null)) {
+    return [...prepared];
+  }
+
+  const liveWebhooks = await liveWebhooksOf(
+    webhooks,
+    accountId,
+  );
+
+  return prepared.map((entry): PreparedItem => {
+    const ids = entry.isValid ? entry.item.message.webhookIds : null;
+
+    const unknown = ids === null ? null : findUnknownWebhook(
+      ids,
+      liveWebhooks,
+    );
+
+    if (unknown === null) {
+      return entry;
+    }
+
+    const error = new UnknownWebhookError(
+      unknown.id,
+      unknown.index,
+    );
+
+    return {
+      isValid: false,
+      result: {
+        outcome: 'invalid',
+        code: error.code,
+        detail: error.message,
+        field: `webhookIds/${unknown.index}`,
+      },
+    };
+  });
 }
 
 /** Builds the result of an item whose key was used before: a replay for the same message, invalid for another. */
@@ -424,7 +476,9 @@ async function storeBatch(
  * message under it is invalid, and so is the second of two items of the batch that share a key for
  * different messages. One transaction takes every key at once (without waiting), then writes the new
  * messages, their events and outbox entries, the batch and the keys, one multi-row write per table.
- * The batch key lives in a namespace of its own, so it never replays a single message.
+ * The batch key lives in a namespace of its own, so it never replays a single message. An item that
+ * names a webhook the account has no enabled, live one for is invalid with `unknown_webhook`; the
+ * account's webhooks are read once, before the transaction, and only when some item names one.
  *
  * @throws {@link InvalidIdempotencyKeyError} When the batch key is empty or longer than 255 characters.
  * @throws {@link InvalidMessageBatchError} When there are no items or more than 1000.
@@ -439,12 +493,21 @@ async function submitBatch(
   const now = dependencies.clock.now();
   const batchId = dependencies.ids.next();
 
-  const prepared = input.items.map((item) => prepareItem(
+  const validated = input.items.map((item) => prepareItem(
     item,
     input.accountId,
     dependencies.ids.next(),
     now,
   ));
+
+  // Checked before the transaction, so an empty or oversized batch never takes a lock nor reads a webhook.
+  requireBatchSize(input.items.length);
+
+  const prepared = await checkWebhooks(
+    dependencies.webhooks,
+    input.accountId,
+    validated,
+  );
 
   const plan: BatchPlan = {
     input,
@@ -454,9 +517,6 @@ async function submitBatch(
     prepared,
     now,
   };
-
-  // Checked before the transaction, so an empty or oversized batch never takes a lock.
-  requireBatchSize(input.items.length);
 
   return dependencies.unitOfWork.run(async (scope) => {
     const references = keyReferences(

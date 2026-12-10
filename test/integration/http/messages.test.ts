@@ -1,4 +1,5 @@
-import { afterAll, describe, expect, it } from 'vitest';
+import pg from 'pg';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { testPool } from '../helpers.js';
 import { integrationApp } from './setup.js';
 
@@ -8,6 +9,10 @@ const subject = await integrationApp(pool);
 afterAll(async () => {
   await subject.app.close();
   await pool.end();
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 /** A new account: its id and the `Authorization` of its key. */
@@ -345,5 +350,243 @@ describe('GET /v1/messages/{id} against PostgreSQL', () => {
     expect(other.statusCode).toBe(404);
     expect(other.json()).toMatchObject({ code: 'not_found' });
     expect(unknown.statusCode).toBe(404);
+  });
+});
+
+/** Registers a webhook for the account of `authorization`, disabled when told so, and returns its id. */
+async function registerWebhook(
+  authorization: string,
+  enabled = true,
+): Promise<string> {
+  const response = await subject.client.inject({
+    method: 'POST',
+    url: '/v1/webhooks',
+    headers: { authorization },
+    payload: {
+      url: 'https://hooks.example.com/messages',
+      enabled,
+    },
+  });
+
+  return response.json<{ id: string }>().id;
+}
+
+/** Records every statement sent to PostgreSQL from now on, in order. */
+function recordStatements(): () => string[] {
+  const query = vi.spyOn(
+    pg.Client.prototype,
+    'query',
+  );
+
+  return () => query.mock.calls.map(([statement]) => (typeof statement === 'string' ? statement : ''));
+}
+
+describe('POST /v1/messages with webhook_ids against PostgreSQL', () => {
+  it('echoes the ids in the 201, in GET and in the list, and null without them', async () => {
+    const account = await newAccount('Named Webhooks Ltd');
+
+    const ids = [
+      await registerWebhook(account.authorization),
+      await registerWebhook(account.authorization),
+    ].toReversed();
+
+    const named = await submit(
+      account.authorization,
+      'named',
+      {
+        ...SMS,
+        webhook_ids: ids,
+      },
+    );
+
+    expect(named.statusCode).toBe(201);
+    expect(named.json()).toMatchObject({ webhook_ids: ids });
+
+    const unnamed = await submit(
+      account.authorization,
+      'unnamed',
+    );
+
+    expect(unnamed.json()).toMatchObject({ webhook_ids: null });
+
+    const read = await subject.client.inject({
+      method: 'GET',
+      url: String(named.headers.location),
+      headers: { authorization: account.authorization },
+    });
+
+    expect(read.json()).toMatchObject({ webhook_ids: ids });
+
+    const list = await subject.client.inject({
+      method: 'GET',
+      url: '/v1/messages',
+      headers: { authorization: account.authorization },
+    });
+
+    const listed = list.json<{ data: { webhook_ids: string[] | null }[] }>().data.map((message) => message.webhook_ids);
+
+    expect(listed).toHaveLength(2);
+
+    expect(listed).toEqual(expect.arrayContaining([
+      null,
+      ids,
+    ]));
+  });
+
+  it('refuses an unknown, foreign, deleted or disabled id with unknown_webhook at its pointer', async () => {
+    const account = await newAccount('Unknown Webhooks Ltd');
+    const stranger = await newAccount('Foreign Webhooks Ltd');
+    const live = await registerWebhook(account.authorization);
+
+    const disabled = await registerWebhook(
+      account.authorization,
+      false,
+    );
+
+    const foreign = await registerWebhook(stranger.authorization);
+    const deleted = await registerWebhook(account.authorization);
+
+    await subject.client.inject({
+      method: 'DELETE',
+      url: `/v1/webhooks/${deleted}`,
+      headers: {
+        authorization: account.authorization,
+        'if-match': '"1"',
+      },
+    });
+
+    for (const id of [
+      'does-not-exist',
+      foreign,
+      deleted,
+      disabled,
+    ]) {
+      const response = await submit(
+        account.authorization,
+        `unknown-${id}`,
+        {
+          ...SMS,
+          webhook_ids: [
+            live,
+            id,
+          ],
+        },
+      );
+
+      expect(response.statusCode).toBe(422);
+
+      expect(response.json()).toMatchObject({
+        code: 'unknown_webhook',
+        errors: [{ pointer: '/webhook_ids/1' }],
+      });
+    }
+
+    expect(await rowCounts(account.accountId)).toEqual({
+      messages: 0,
+      outbox: 0,
+    });
+  });
+
+  it.each([
+    {
+      name: 'an empty list',
+      ids: [],
+    },
+    {
+      name: '11 ids',
+      ids: Array.from(
+        { length: 11 },
+        (
+          _item,
+          index,
+        ) => `wh-${index}`,
+      ),
+    },
+    {
+      name: 'a repeated id',
+      ids: [
+        'wh-1',
+        'wh-1',
+      ],
+    },
+  ])('refuses $name with 422 validation_failed', async ({ ids }) => {
+    const account = await newAccount('Invalid Ids Ltd');
+
+    const response = await submit(
+      account.authorization,
+      'invalid-ids',
+      {
+        ...SMS,
+        webhook_ids: ids,
+      },
+    );
+
+    expect(response.statusCode).toBe(422);
+
+    expect(response.json()).toMatchObject({
+      code: 'validation_failed',
+      errors: [{ pointer: '/webhook_ids' }],
+    });
+  });
+
+  it('replays the same key and ids, and refuses the key with other ids', async () => {
+    const account = await newAccount('Replay Webhooks Ltd');
+    const first = await registerWebhook(account.authorization);
+    const second = await registerWebhook(account.authorization);
+
+    const send = (ids: string[]) => submit(
+      account.authorization,
+      'replay-ids',
+      {
+        ...SMS,
+        webhook_ids: ids,
+      },
+    );
+
+    const original = await send([first]);
+    const replay = await send([first]);
+    const other = await send([second]);
+
+    expect(replay.statusCode).toBe(201);
+    expect(replay.body).toBe(original.body);
+    expect(other.statusCode).toBe(422);
+    expect(other.json()).toMatchObject({ code: 'idempotency_key_reused' });
+  });
+
+  it('reads the webhooks once and before the transaction, and not at all without ids', async () => {
+    const account = await newAccount('Webhook Reads Ltd');
+    const id = await registerWebhook(account.authorization);
+
+    const unnamedStatements = recordStatements();
+
+    await submit(
+      account.authorization,
+      'reads-unnamed',
+    );
+
+    expect(unnamedStatements().filter((statement) => statement.includes('FROM webhooks'))).toEqual([]);
+
+    vi.restoreAllMocks();
+
+    const namedStatements = recordStatements();
+
+    await submit(
+      account.authorization,
+      'reads-named',
+      {
+        ...SMS,
+        webhook_ids: [id],
+      },
+    );
+
+    const statements = namedStatements();
+
+    const reads = statements.flatMap((
+      statement,
+      index,
+    ) => (statement.includes('FROM webhooks') ? [index] : []));
+
+    expect(reads).toHaveLength(1);
+    expect(reads[0]).toBeLessThan(statements.findIndex((statement) => statement.startsWith('BEGIN')));
   });
 });

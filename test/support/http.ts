@@ -275,6 +275,7 @@ interface TestAppOptions {
 export function testApp(options: TestAppOptions = {}): FastifyInstance {
   const optOuts = new InMemoryOptOutRepository();
   const unitOfWork = options.unitOfWork ?? new InMemorySubmissionUnitOfWork({ optOuts });
+  const webhooks = new InMemoryWebhookRepository();
 
   const app = buildApp({
     authenticator: {
@@ -323,12 +324,14 @@ export function testApp(options: TestAppOptions = {}): FastifyInstance {
       messages: unitOfWork.stores.messages,
       clock: new FakeClock(),
       ids: sequentialIds('msg'),
+      webhooks,
     }),
     batches: messageBatchUseCases({
       unitOfWork,
       batches: unitOfWork.stores.batches,
       clock: new FakeClock(),
       ids: sequentialIds('batch'),
+      webhooks,
     }),
     providerCallbacks: providerCallbackUseCases({
       unitOfWork: options.deliveries ?? new InMemoryDeliveryUnitOfWork(),
@@ -347,7 +350,7 @@ export function testApp(options: TestAppOptions = {}): FastifyInstance {
       timestampToleranceSeconds: 300,
     }),
     webhooks: webhookUseCases({
-      webhooks: new InMemoryWebhookRepository(),
+      webhooks,
       guard: fakeDestinationGuard(),
       clock: new FakeClock(),
       ids: sequentialIds('wh'),

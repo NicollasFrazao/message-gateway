@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { ApplicationError, IdempotencyKeyInFlightError, IdempotencyKeyReusedError } from '../../../src/application/errors.js';
-import { getMessage, listMessageEvents, listMessages, messageUseCases, submitMessage, type MessageSubmission, type SubmitMessageInput } from '../../../src/application/messages.js';
+import { ApplicationError, IdempotencyKeyInFlightError, IdempotencyKeyReusedError, UnknownWebhookError } from '../../../src/application/errors.js';
+import { findUnknownWebhook, getMessage, listMessageEvents, listMessages, messageUseCases, submitMessage, type MessageSubmission, type SubmitMessageInput } from '../../../src/application/messages.js';
 import type { PreparedResponse, StoredMessage } from '../../../src/application/ports.js';
 import { InvalidIdempotencyKeyError, InvalidRecipientError } from '../../../src/domain/errors.js';
 import { OptOut } from '../../../src/domain/opt-out.js';
+import { Webhook } from '../../../src/domain/webhook.js';
 import { FakeClock, sequentialIds } from '../../support/fakes.js';
 import { InMemorySubmissionUnitOfWork } from '../../support/in-memory-submission.js';
+import { watchedWebhooks } from '../../support/submission-webhooks.js';
 
 const NOW = new Date('2026-12-07T10:00:00.000Z');
 
@@ -30,15 +32,18 @@ function respond(message: StoredMessage): PreparedResponse {
 
 function setup() {
   const unitOfWork = new InMemorySubmissionUnitOfWork();
+  const webhooks = watchedWebhooks(unitOfWork);
 
   const dependencies = {
     unitOfWork,
     clock: new FakeClock(NOW),
     ids: sequentialIds('msg'),
+    webhooks: webhooks.repository,
   };
 
   return {
     unitOfWork,
+    webhooks,
     stores: unitOfWork.stores,
     submit: (input: Partial<SubmitMessageInput> = {}) => submitMessage(
       dependencies,
@@ -408,6 +413,246 @@ describe('listMessages', () => {
   });
 });
 
+describe('submitMessage with webhook ids', () => {
+  it('reads no webhook when the message names none', async () => {
+    const {
+      submit,
+      webhooks,
+    } = setup();
+
+    await webhooks.add(
+      'wh-1',
+      'acct_1',
+    );
+
+    await submit();
+
+    expect(webhooks.reads).toEqual([]);
+  });
+
+  it('stores the named ids, in order, after one read of the webhooks before the transaction', async () => {
+    const {
+      submit,
+      webhooks,
+      stores,
+    } = setup();
+
+    await webhooks.add(
+      'wh-1',
+      'acct_1',
+    );
+
+    await webhooks.add(
+      'wh-2',
+      'acct_1',
+    );
+
+    await submit({
+      submission: {
+        ...SMS,
+        webhookIds: [
+          'wh-2',
+          'wh-1',
+        ],
+      },
+    });
+
+    expect(webhooks.reads).toEqual([false]);
+
+    expect((await stores.messages.findById(
+      'acct_1',
+      'msg-1',
+    ))?.webhookIds).toEqual([
+      'wh-2',
+      'wh-1',
+    ]);
+  });
+
+  it.each([
+    [
+      'unknown',
+      'wh-9',
+    ],
+    [
+      'of another account',
+      'wh-other',
+    ],
+    [
+      'deleted',
+      'wh-deleted',
+    ],
+    [
+      'disabled',
+      'wh-disabled',
+    ],
+  ])('refuses an id that is %s with unknown_webhook at its position, writing nothing', async (
+    _case,
+    id,
+  ) => {
+    const {
+      submit,
+      webhooks,
+      stores,
+    } = setup();
+
+    await webhooks.add(
+      'wh-1',
+      'acct_1',
+    );
+
+    await webhooks.add(
+      'wh-other',
+      'acct_2',
+    );
+
+    await webhooks.add(
+      'wh-deleted',
+      'acct_1',
+      'deleted',
+    );
+
+    await webhooks.add(
+      'wh-disabled',
+      'acct_1',
+      'disabled',
+    );
+
+    const submission = submit({
+      submission: {
+        ...SMS,
+        webhookIds: [
+          'wh-1',
+          id,
+        ],
+      },
+    });
+
+    await expect(submission).rejects.toBeInstanceOf(UnknownWebhookError);
+
+    await expect(submission).rejects.toMatchObject({
+      code: 'unknown_webhook',
+      field: 'webhookIds/1',
+    });
+
+    expect(await stores.messages.list({
+      accountId: 'acct_1',
+      limit: 10,
+    })).toEqual([]);
+
+    expect(await stores.idempotency.find(
+      'acct_1',
+      'key-1',
+    )).toBeNull();
+  });
+
+  it('replays the same key and ids, and refuses the key with other ids', async () => {
+    const {
+      submit,
+      webhooks,
+    } = setup();
+
+    await webhooks.add(
+      'wh-1',
+      'acct_1',
+    );
+
+    await webhooks.add(
+      'wh-2',
+      'acct_1',
+    );
+
+    const withIds = {
+      ...SMS,
+      webhookIds: ['wh-1'],
+    };
+
+    const first = await submit({ submission: withIds });
+    const again = await submit({ submission: withIds });
+
+    expect(again).toEqual({
+      response: first.response,
+      replayed: true,
+    });
+
+    await expect(submit({
+      submission: {
+        ...SMS,
+        webhookIds: ['wh-2'],
+      },
+    })).rejects.toBeInstanceOf(IdempotencyKeyReusedError);
+
+    await expect(submit()).rejects.toBeInstanceOf(IdempotencyKeyReusedError);
+  });
+});
+
+describe('findUnknownWebhook', () => {
+  const webhook = (
+    id: string,
+    enabled: boolean,
+  ) => Webhook.create({
+    id,
+    accountId: 'acct_1',
+    url: 'https://hooks.example.com/a',
+    events: null,
+    enabled,
+    secret: 'whsec_test',
+    now: NOW,
+    allowLocalhost: false,
+  });
+
+  it('returns null when every id is an enabled webhook', () => {
+    expect(findUnknownWebhook(
+      [
+        'wh-2',
+        'wh-1',
+      ],
+      [
+        webhook(
+          'wh-1',
+          true,
+        ),
+        webhook(
+          'wh-2',
+          true,
+        ),
+      ],
+    )).toBeNull();
+  });
+
+  it('returns the first id that is missing or disabled, with its position', () => {
+    const live = [
+      webhook(
+        'wh-1',
+        true,
+      ),
+      webhook(
+        'wh-2',
+        false,
+      ),
+    ];
+
+    expect(findUnknownWebhook(
+      [
+        'wh-1',
+        'wh-2',
+        'wh-3',
+      ],
+      live,
+    )).toEqual({
+      id: 'wh-2',
+      index: 1,
+    });
+
+    expect(findUnknownWebhook(
+      ['wh-3'],
+      [],
+    )).toEqual({
+      id: 'wh-3',
+      index: 0,
+    });
+  });
+});
+
 describe('messageUseCases', () => {
   it('binds the lists to the repository', async () => {
     const unitOfWork = new InMemorySubmissionUnitOfWork();
@@ -417,6 +662,7 @@ describe('messageUseCases', () => {
       messages: unitOfWork.stores.messages,
       clock: new FakeClock(NOW),
       ids: sequentialIds('msg'),
+      webhooks: watchedWebhooks(unitOfWork).repository,
     });
 
     await useCases.submit({

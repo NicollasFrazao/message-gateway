@@ -114,6 +114,7 @@ export async function integrationApp(
   const optOuts = new PostgresOptOutRepository(pool);
   const cacheTtlMs = options.cacheTtlMs ?? 30_000;
   const unitOfWork = new PostgresSubmissionUnitOfWork(pool);
+  const webhooks = new PostgresWebhookRepository(pool);
   const redis = options.redis ?? testRedis();
 
   const app = buildApp({
@@ -150,12 +151,14 @@ export async function integrationApp(
       messages: new PostgresMessageRepository(pool),
       clock: options.clock ?? systemClock,
       ids: uuidIdGenerator,
+      webhooks,
     }),
     batches: messageBatchUseCases({
       unitOfWork,
       batches: new PostgresMessageBatchRepository(pool),
       clock: options.clock ?? systemClock,
       ids: uuidIdGenerator,
+      webhooks,
     }),
     providerCallbacks: providerCallbackUseCases({
       unitOfWork: new PostgresDeliveryUnitOfWork(pool),
@@ -174,7 +177,7 @@ export async function integrationApp(
       timestampToleranceSeconds: CALLBACK_TOLERANCE_SECONDS,
     }),
     webhooks: webhookUseCases({
-      webhooks: new PostgresWebhookRepository(pool),
+      webhooks,
       guard: options.guard ?? fakeDestinationGuard(),
       clock: options.clock ?? systemClock,
       ids: uuidIdGenerator,

@@ -396,3 +396,173 @@ describe('POST /v1/message-batches against PostgreSQL', () => {
     expect(unknown.statusCode).toBe(404);
   });
 });
+
+describe('POST /v1/message-batches with webhook_ids against PostgreSQL', () => {
+  /** Registers a webhook for the account of `authorization`, disabled when told so, and returns its id. */
+  async function registerWebhook(
+    authorization: string,
+    enabled = true,
+  ): Promise<string> {
+    const response = await subject.client.inject({
+      method: 'POST',
+      url: '/v1/webhooks',
+      headers: { authorization },
+      payload: {
+        url: 'https://hooks.example.com/batches',
+        enabled,
+      },
+    });
+
+    return response.json<{ id: string }>().id;
+  }
+
+  it('makes an item with an unusable id invalid at its pointer, and accepts the others with their ids', async () => {
+    const authorization = await newAuthorization('Batch Webhooks Ltd');
+    const live = await registerWebhook(authorization);
+
+    const disabled = await registerWebhook(
+      authorization,
+      false,
+    );
+
+    const query = vi.spyOn(
+      pg.Client.prototype,
+      'query',
+    );
+
+    const response = await post(
+      '/v1/message-batches',
+      authorization,
+      'batch-webhooks',
+      {
+        messages: [
+          sms(
+            '+5511900000001',
+            { webhook_ids: [live] },
+          ),
+          sms(
+            '+5511900000002',
+            {
+              webhook_ids: [
+                live,
+                disabled,
+              ],
+            },
+          ),
+          sms('+5511900000003'),
+        ],
+      },
+    );
+
+    const statements = query.mock.calls.map(([statement]) => (typeof statement === 'string' ? statement : ''));
+
+    const reads = statements.flatMap((
+      statement,
+      index,
+    ) => (statement.includes('FROM webhooks') ? [index] : []));
+
+    expect(reads).toHaveLength(1);
+    expect(reads[0]).toBeLessThan(statements.findIndex((statement) => statement.startsWith('BEGIN')));
+
+    expect(response.statusCode).toBe(201);
+
+    const body = response.json<BatchBody>();
+
+    expect(body).toMatchObject({
+      accepted_count: 2,
+      invalid_count: 1,
+    });
+
+    expect(body.results[1]).toMatchObject({
+      outcome: 'invalid',
+      message_id: null,
+      problem: {
+        code: 'unknown_webhook',
+        errors: [{ pointer: '/messages/1/webhook_ids/1' }],
+      },
+    });
+
+    const first = await read(
+      `/v1/messages/${String(body.results[0]?.message_id)}`,
+      authorization,
+    );
+
+    const third = await read(
+      `/v1/messages/${String(body.results[2]?.message_id)}`,
+      authorization,
+    );
+
+    expect(first.json()).toMatchObject({ webhook_ids: [live] });
+    expect(third.json()).toMatchObject({ webhook_ids: null });
+  });
+
+  it('reads no webhook when no item names one', async () => {
+    const authorization = await newAuthorization('Batch No Webhooks Ltd');
+
+    const query = vi.spyOn(
+      pg.Client.prototype,
+      'query',
+    );
+
+    const response = await post(
+      '/v1/message-batches',
+      authorization,
+      'batch-no-webhooks',
+      { messages: [sms('+5511900000004')] },
+    );
+
+    expect(response.statusCode).toBe(201);
+
+    expect(query.mock.calls.filter(([statement]) => typeof statement === 'string' && statement.includes('FROM webhooks'))).toEqual([]);
+  });
+
+  it('refuses an item with an empty, oversized or repeated list with 422 validation_failed', async () => {
+    const authorization = await newAuthorization('Batch Invalid Ids Ltd');
+
+    const response = await post(
+      '/v1/message-batches',
+      authorization,
+      'batch-invalid-ids',
+      {
+        messages: [
+          sms(
+            '+5511900000005',
+            { webhook_ids: [] },
+          ),
+          sms(
+            '+5511900000006',
+            {
+              webhook_ids: Array.from(
+                { length: 11 },
+                (
+                  _item,
+                  index,
+                ) => `wh-${index}`,
+              ),
+            },
+          ),
+          sms(
+            '+5511900000007',
+            {
+              webhook_ids: [
+                'wh-1',
+                'wh-1',
+              ],
+            },
+          ),
+        ],
+      },
+    );
+
+    expect(response.statusCode).toBe(422);
+
+    expect(response.json()).toMatchObject({
+      code: 'validation_failed',
+      errors: [
+        { pointer: '/messages/0/webhook_ids' },
+        { pointer: '/messages/1/webhook_ids' },
+        { pointer: '/messages/2/webhook_ids' },
+      ],
+    });
+  });
+});

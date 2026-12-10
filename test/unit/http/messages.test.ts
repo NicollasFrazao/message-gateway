@@ -307,6 +307,138 @@ describe('POST /v1/messages', () => {
   });
 });
 
+describe('POST /v1/messages with webhook_ids', () => {
+  /** Registers a webhook for the account of the good key; the in-memory ids are `wh-1`, `wh-2`, …. */
+  async function registerWebhook(app: ReturnType<typeof testApp>): Promise<string> {
+    const response = await app.inject({
+      method: 'POST',
+      url: '/v1/webhooks',
+      headers: AUTHORIZED,
+      payload: { url: 'https://hooks.example.com/a' },
+    });
+
+    return response.json<{ id: string }>().id;
+  }
+
+  it('echoes the ids in the 201 and in GET, and null without them', async () => {
+    const app = testApp();
+    const id = await registerWebhook(app);
+
+    const named = await app.inject({
+      method: 'POST',
+      url: '/v1/messages',
+      headers: {
+        ...AUTHORIZED,
+        'idempotency-key': 'named',
+      },
+      payload: {
+        ...SMS,
+        webhook_ids: [id],
+      },
+    });
+
+    expect(named.statusCode).toBe(201);
+    expect(named.json()).toMatchObject({ webhook_ids: [id] });
+
+    const read = await app.inject({
+      method: 'GET',
+      url: String(named.headers.location),
+      headers: AUTHORIZED,
+    });
+
+    expect(read.json()).toMatchObject({ webhook_ids: [id] });
+
+    const unnamed = await app.inject({
+      method: 'POST',
+      url: '/v1/messages',
+      headers: {
+        ...AUTHORIZED,
+        'idempotency-key': 'unnamed',
+      },
+      payload: SMS,
+    });
+
+    expect(unnamed.json()).toMatchObject({ webhook_ids: null });
+  });
+
+  it('answers 422 unknown_webhook pointing at the id', async () => {
+    const app = testApp();
+    const id = await registerWebhook(app);
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/v1/messages',
+      headers: {
+        ...AUTHORIZED,
+        'idempotency-key': 'unknown',
+      },
+      payload: {
+        ...SMS,
+        webhook_ids: [
+          id,
+          'wh-404',
+        ],
+      },
+    });
+
+    expect(response.statusCode).toBe(422);
+
+    expect(response.json()).toMatchObject({
+      code: 'unknown_webhook',
+      errors: [
+        {
+          pointer: '/webhook_ids/1',
+          detail: 'webhook wh-404 is not an enabled webhook of the account',
+        },
+      ],
+    });
+  });
+
+  it.each([
+    {
+      name: 'an empty list',
+      ids: [],
+    },
+    {
+      name: '11 ids',
+      ids: Array.from(
+        { length: 11 },
+        (
+          _item,
+          index,
+        ) => `wh-${index}`,
+      ),
+    },
+    {
+      name: 'a repeated id',
+      ids: [
+        'wh-1',
+        'wh-1',
+      ],
+    },
+  ])('refuses $name with 422 validation_failed at /webhook_ids', async ({ ids }) => {
+    const response = await testApp().inject({
+      method: 'POST',
+      url: '/v1/messages',
+      headers: {
+        ...AUTHORIZED,
+        'idempotency-key': 'invalid-ids',
+      },
+      payload: {
+        ...SMS,
+        webhook_ids: ids,
+      },
+    });
+
+    expect(response.statusCode).toBe(422);
+
+    expect(response.json()).toMatchObject({
+      code: 'validation_failed',
+      errors: [{ pointer: '/webhook_ids' }],
+    });
+  });
+});
+
 describe('GET /v1/messages/{id}', () => {
   it('answers the message with an ETag and 304, and 404 to another account', async () => {
     const app = twoAccountApp();

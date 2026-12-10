@@ -3,6 +3,7 @@ import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from
 import { z } from 'zod';
 import { ApplicationError, type ApplicationErrorCode } from '../application/errors.js';
 import { DomainError } from '../domain/errors.js';
+import { camelToSnake } from './case.js';
 import { BEARER_SCHEME, HttpHeader, HttpStatus, IN_FLIGHT_RETRY_AFTER_SECONDS, MediaType } from './http-constants.js';
 
 /** Where the `type` of every problem starts; the code completes it. */
@@ -82,6 +83,7 @@ const APPLICATION_ERROR_STATUS: Readonly<Record<ApplicationErrorCode, number>> =
   idempotency_key_in_flight: HttpStatus.conflict,
   idempotency_key_reused: HttpStatus.unprocessableContent,
   invalid_signature: HttpStatus.unauthorized,
+  unknown_webhook: HttpStatus.unprocessableContent,
   precondition_failed: HttpStatus.preconditionFailed,
   webhook_limit_reached: HttpStatus.unprocessableContent,
   webhook_url_not_allowed: HttpStatus.unprocessableContent,
@@ -113,6 +115,16 @@ function problemFor(error: unknown): HttpProblem {
       code: error.code,
       detail: error.message,
       ...(headers === undefined ? {} : { headers }),
+      ...(error.field === null
+        ? {}
+        : {
+            errors: [
+              {
+                pointer: `/${camelToSnake(error.field)}`,
+                detail: error.message,
+              },
+            ],
+          }),
     });
   }
 

@@ -7,6 +7,7 @@ import { InvalidIdempotencyKeyError, InvalidMessageBatchError } from '../../../s
 import { OptOut } from '../../../src/domain/opt-out.js';
 import { FakeClock, sequentialIds } from '../../support/fakes.js';
 import { InMemorySubmissionUnitOfWork } from '../../support/in-memory-submission.js';
+import { watchedWebhooks } from '../../support/submission-webhooks.js';
 
 const NOW = new Date('2026-12-08T10:00:00.000Z');
 
@@ -47,18 +48,21 @@ function respondBatch(batch: StoredMessageBatch): PreparedResponse {
 
 function setup() {
   const unitOfWork = new InMemorySubmissionUnitOfWork();
+  const webhooks = watchedWebhooks(unitOfWork);
 
   const dependencies = {
     unitOfWork,
     clock: new FakeClock(NOW),
     ids: sequentialIds('id'),
     batches: unitOfWork.stores.batches,
+    webhooks: webhooks.repository,
   };
 
   const useCases = messageBatchUseCases(dependencies);
 
   return {
     unitOfWork,
+    webhooks,
     stores: unitOfWork.stores,
     useCases,
     submit: (
@@ -371,5 +375,111 @@ describe('getBatch', () => {
       'acct_2',
       id,
     )).rejects.toThrow(ApplicationError);
+  });
+});
+
+describe('submitBatch with webhook ids', () => {
+  it('reads no webhook when no item names one', async () => {
+    const {
+      submit,
+      webhooks,
+    } = setup();
+
+    await submit([
+      { submission: sms() },
+      {
+        submission: {
+          ...sms(),
+          webhookIds: [],
+        },
+      },
+    ]);
+
+    expect(webhooks.reads).toEqual([]);
+  });
+
+  it('makes an item that names an unusable webhook invalid at that id, and accepts the others', async () => {
+    const {
+      submit,
+      webhooks,
+      stores,
+    } = setup();
+
+    await webhooks.add(
+      'wh-1',
+      ACCOUNT_ID,
+    );
+
+    await webhooks.add(
+      'wh-off',
+      ACCOUNT_ID,
+      'disabled',
+    );
+
+    const result = await submit([
+      {
+        submission: {
+          ...sms(),
+          webhookIds: ['wh-1'],
+        },
+      },
+      {
+        submission: {
+          ...sms(),
+          webhookIds: [
+            'wh-1',
+            'wh-off',
+          ],
+        },
+        idempotencyKey: 'item-key',
+      },
+      {
+        submission: {
+          ...sms(),
+          webhookIds: ['wh-9'],
+        },
+      },
+      { submission: sms() },
+    ]);
+
+    expect(webhooks.reads).toEqual([false]);
+
+    const batch = await storedBatch(
+      stores,
+      result.response,
+    );
+
+    expect(batch?.results).toEqual([
+      {
+        outcome: 'accepted',
+        messageId: 'id-2',
+      },
+      {
+        outcome: 'invalid',
+        code: 'unknown_webhook',
+        detail: 'webhook wh-off is not an enabled webhook of the account',
+        field: 'webhookIds/1',
+      },
+      {
+        outcome: 'invalid',
+        code: 'unknown_webhook',
+        detail: 'webhook wh-9 is not an enabled webhook of the account',
+        field: 'webhookIds/0',
+      },
+      {
+        outcome: 'accepted',
+        messageId: 'id-5',
+      },
+    ]);
+
+    expect((await stores.messages.findById(
+      ACCOUNT_ID,
+      'id-2',
+    ))?.webhookIds).toEqual(['wh-1']);
+
+    expect(await stores.idempotency.find(
+      ACCOUNT_ID,
+      'item-key',
+    )).toBeNull();
   });
 });

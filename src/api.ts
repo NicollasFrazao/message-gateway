@@ -42,6 +42,7 @@ const redis = createRedis(config.redis);
 const accounts = new PostgresAccountRepository(pool);
 const optOuts = new PostgresOptOutRepository(pool);
 const unitOfWork = new PostgresSubmissionUnitOfWork(pool);
+const webhooks = new PostgresWebhookRepository(pool);
 
 // Only development may register a webhook at http://localhost, which the guard then lets through.
 const allowLocalhost = config.nodeEnv === 'development';
@@ -83,12 +84,14 @@ const app = buildApp({
     messages: new PostgresMessageRepository(pool),
     clock: systemClock,
     ids: uuidIdGenerator,
+    webhooks,
   }),
   batches: messageBatchUseCases({
     unitOfWork,
     batches: new PostgresMessageBatchRepository(pool),
     clock: systemClock,
     ids: uuidIdGenerator,
+    webhooks,
   }),
   providerCallbacks: providerCallbackUseCases({
     unitOfWork: new PostgresDeliveryUnitOfWork(pool),
@@ -101,7 +104,7 @@ const app = buildApp({
     timestampToleranceSeconds: config.callbackTimestampToleranceSeconds,
   }),
   webhooks: webhookUseCases({
-    webhooks: new PostgresWebhookRepository(pool),
+    webhooks,
     guard: new DnsWebhookDestinationGuard({ allowLocalhostLoopback: allowLocalhost }),
     clock: systemClock,
     ids: uuidIdGenerator,
