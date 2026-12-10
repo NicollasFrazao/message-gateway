@@ -82,6 +82,9 @@ const APPLICATION_ERROR_STATUS: Readonly<Record<ApplicationErrorCode, number>> =
   idempotency_key_in_flight: HttpStatus.conflict,
   idempotency_key_reused: HttpStatus.unprocessableContent,
   invalid_signature: HttpStatus.unauthorized,
+  precondition_failed: HttpStatus.preconditionFailed,
+  webhook_limit_reached: HttpStatus.unprocessableContent,
+  webhook_url_not_allowed: HttpStatus.unprocessableContent,
 };
 
 /** The headers each application error code answers with, on top of the problem. */

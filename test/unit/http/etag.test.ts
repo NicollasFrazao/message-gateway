@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { ifNoneMatchMatches, weakEtag } from '../../../src/http/etag.js';
-import { AUTHORIZED, testApp } from '../../support/http.js';
+import { expectedVersionsOf, ifNoneMatchMatches, strongEtag, weakEtag } from '../../../src/http/etag.js';
+import { AUTHORIZED, TEST_VERSION, testApp } from '../../support/http.js';
 
 const sha256 = (text: string): Uint8Array => createHash('sha256').update(text).digest();
 
@@ -151,5 +151,179 @@ describe('conditional GET', () => {
 
     expect(response.statusCode).toBe(404);
     expect(response.headers.etag).toBeUndefined();
+  });
+});
+
+describe('strongEtag', () => {
+  it('is the version in quotes, without the weak prefix', () => {
+    expect(strongEtag(7)).toBe('"7"');
+  });
+});
+
+describe('expectedVersionsOf', () => {
+  it('refuses an absent header with a 428', () => {
+    expect(() => expectedVersionsOf(undefined)).toThrow(expect.objectContaining({
+      statusCode: 428,
+      code: 'precondition_required',
+    }));
+  });
+
+  it.each([
+    '*',
+    '"1", *',
+  ])('accepts any version for %s', (header) => {
+    expect(expectedVersionsOf(header)).toBe('any');
+  });
+
+  it('reads every version of a list, in its order', () => {
+    expect(expectedVersionsOf(' "4" ,"2","10"')).toEqual([
+      4,
+      2,
+      10,
+    ]);
+  });
+
+  it.each([
+    [
+      'a weak tag',
+      'W/"3"',
+    ],
+    [
+      'a non-numeric tag',
+      '"abc"',
+    ],
+    [
+      'a version without its quotes',
+      '3',
+    ],
+    [
+      'a version with a leading zero',
+      '"03"',
+    ],
+    [
+      'a version beyond the safe integers',
+      '"9007199254740993"',
+    ],
+  ])('leaves out %s, by the strong comparison', (
+    _case,
+    header,
+  ) => {
+    expect(expectedVersionsOf(header)).toEqual([]);
+    expect(expectedVersionsOf(`${header}, "5"`)).toEqual([5]);
+  });
+});
+
+describe('strong conditional responses', () => {
+  it('tags a 200 with the strong ETag its handler set', async () => {
+    const response = await testApp().inject({
+      method: 'GET',
+      url: '/v1/test/versioned',
+      headers: AUTHORIZED,
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.headers.etag).toBe(strongEtag(TEST_VERSION));
+  });
+
+  it.each([
+    strongEtag(TEST_VERSION),
+    `W/${strongEtag(TEST_VERSION)}`,
+    '*',
+  ])('answers 304 with no body to If-None-Match: %s', async (ifNoneMatch) => {
+    const response = await testApp().inject({
+      method: 'GET',
+      url: '/v1/test/versioned',
+      headers: {
+        ...AUTHORIZED,
+        'if-none-match': ifNoneMatch,
+      },
+    });
+
+    expect(response.statusCode).toBe(304);
+    expect(response.body).toBe('');
+    expect(response.headers.etag).toBe(strongEtag(TEST_VERSION));
+    expect(response.headers['content-type']).toBeUndefined();
+  });
+
+  it('answers 200 to an If-None-Match that holds another version', async () => {
+    const response = await testApp().inject({
+      method: 'GET',
+      url: '/v1/test/versioned',
+      headers: {
+        ...AUTHORIZED,
+        'if-none-match': strongEtag(TEST_VERSION - 1),
+      },
+    });
+
+    expect(response.statusCode).toBe(200);
+  });
+
+  it('never answers 304 to a write, even when its If-None-Match holds the new tag', async () => {
+    const response = await testApp().inject({
+      method: 'PATCH',
+      url: '/v1/test/versioned',
+      headers: {
+        ...AUTHORIZED,
+        'content-type': 'application/merge-patch+json',
+        'if-match': '*',
+        'if-none-match': strongEtag(TEST_VERSION + 1),
+      },
+      payload: '{}',
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.headers.etag).toBe(strongEtag(TEST_VERSION + 1));
+  });
+});
+
+describe('a write that requires If-Match', () => {
+  /** A Merge Patch of the test-only versioned resource, with these headers on top. */
+  async function patch(headers: Record<string, string>): Promise<{
+    statusCode: number;
+    code: unknown;
+  }> {
+    const response = await testApp().inject({
+      method: 'PATCH',
+      url: '/v1/test/versioned',
+      headers: {
+        ...AUTHORIZED,
+        'content-type': 'application/merge-patch+json',
+        ...headers,
+      },
+      payload: '{"display_name":"x"}',
+    });
+
+    return {
+      statusCode: response.statusCode,
+      code: response.statusCode === 200 ? undefined : response.json<{ code: unknown }>().code,
+    };
+  }
+
+  it('answers 428 precondition_required without If-Match', async () => {
+    expect(await patch({})).toEqual({
+      statusCode: 428,
+      code: 'precondition_required',
+    });
+  });
+
+  it.each([
+    strongEtag(TEST_VERSION - 1),
+    `W/${strongEtag(TEST_VERSION)}`,
+  ])('answers 412 precondition_failed to If-Match: %s', async (ifMatch) => {
+    expect(await patch({ 'if-match': ifMatch })).toEqual({
+      statusCode: 412,
+      code: 'precondition_failed',
+    });
+  });
+
+  it.each([
+    strongEtag(TEST_VERSION),
+    `"1", ${strongEtag(TEST_VERSION)}`,
+    '*',
+  ])('applies the change for If-Match: %s', async (ifMatch) => {
+    expect(await patch({ 'if-match': ifMatch })).toEqual({
+      statusCode: 200,
+      code: undefined,
+    });
   });
 });

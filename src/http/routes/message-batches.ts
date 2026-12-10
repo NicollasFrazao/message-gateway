@@ -9,7 +9,7 @@ import { camelToSnake } from '../case.js';
 import { HttpHeader, HttpStatus, MediaType } from '../http-constants.js';
 import type { RouteRegistry } from '../openapi.js';
 import { problemSchema, problemType } from '../problem.js';
-import { serializerFor } from '../validation.js';
+import { bodyMediaTypeCheck, serializerFor } from '../validation.js';
 import { batchItemSchema, idempotencyKeyHeader, messageResponse, requireIdempotencyKey, toSubmission } from './messages.js';
 
 const TAG = 'messages';
@@ -130,6 +130,7 @@ function registerSubmitRoute(
     method: 'POST',
     url: COLLECTION_URL,
     schema: { body: submitBodySchema },
+    preValidation: bodyMediaTypeCheck([MediaType.json]),
     handler: async (
       request,
       reply,

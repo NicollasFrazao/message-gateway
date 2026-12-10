@@ -3,7 +3,7 @@ import type { FastifyInstance, FastifyRequest, FastifySchema } from 'fastify';
 import { z } from 'zod';
 import { isBackpressuredRoute } from './backpressure.js';
 import { camelToSnake } from './case.js';
-import { conditionalResponses, type Digest } from './etag.js';
+import { conditionalResponses, strongConditionalResponses, type Digest } from './etag.js';
 import {
   API_PREFIX,
   BEARER_SCHEME,
@@ -14,9 +14,13 @@ import {
   RATE_LIMITER_UNAVAILABLE_RETRY_AFTER_SECONDS,
 } from './http-constants.js';
 import { problemSchema } from './problem.js';
+import { bodyMediaTypeCheck } from './validation.js';
 
 /** The methods a route may answer. */
 type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+
+/** A media type a request body may have. */
+type BodyMediaType = typeof MediaType.json | typeof MediaType.mergePatch;
 
 /** A JSON Schema, or any other part of the OpenAPI document, as plain data. */
 type JsonObject = Record<string, unknown>;
@@ -45,6 +49,7 @@ const TAGS = {
   'opt-outs': 'Recipients an account must no longer send to, per channel.',
   messages: 'Messages submitted for delivery, and where each one is in it.',
   providers: 'Status callbacks from the delivery providers, signed with each provider\'s secret.',
+  webhooks: 'Endpoints an account registers to be told, in signed requests, when its messages change status.',
   meta: 'About the API itself.',
 } as const;
 
@@ -79,6 +84,12 @@ const STATUSES_WITHOUT_RATE_LIMIT_HEADERS: ReadonlySet<number> = new Set([
   HttpStatus.notAcceptable,
   HttpStatus.serviceUnavailable,
 ]);
+
+/** What a route that requires `If-Match` may answer on top: a header that names another version, or none. */
+const PROBLEMS_OF_AN_IF_MATCH: readonly number[] = [
+  HttpStatus.preconditionFailed,
+  HttpStatus.preconditionRequired,
+];
 
 /** The headers that tell an account where its rate limit stands, on every response to an authenticated request. */
 const RATE_LIMIT_HEADERS: Readonly<Record<string, string>> = {
@@ -147,6 +158,20 @@ export interface RouteDocumentation {
    * @see {@link conditionalResponses}
    */
   isConditional?: boolean;
+  /**
+   * Whether a 200 or a 201 carries the strong `ETag` of the resource's version, which the handler sets
+   * (see `strongEtag`); a `GET` also answers 304 to an `If-None-Match` that holds it.
+   *
+   * @see {@link strongConditionalResponses}
+   */
+  strongEtag?: boolean;
+  /**
+   * Whether the route is a write that requires `If-Match`, which the handler reads with
+   * `expectedVersionsOf`: 428 without it, 412 when it names another version.
+   */
+  requiresIfMatch?: boolean;
+  /** The media types the body may have; only `application/json` when left out. Any other is a 415. */
+  bodyMediaTypes?: readonly BodyMediaType[];
   /** The problem statuses particular to this route, beyond those every route or every body may answer. */
   problems?: readonly number[];
   /**
@@ -412,6 +437,7 @@ function problemStatuses(
       : []),
     ...(route.body === undefined ? [] : PROBLEMS_OF_A_BODY),
     ...(route.query === undefined ? [] : [HttpStatus.unprocessableContent]),
+    ...(route.requiresIfMatch === true ? PROBLEMS_OF_AN_IF_MATCH : []),
     ...route.problems ?? [],
   ]);
 
@@ -421,15 +447,40 @@ function problemStatuses(
   ) => left - right);
 }
 
-/** Lists the header parameters of a route: those it lists, and `If-None-Match` when it is conditional. */
+/** Tells whether a route answers 304 to an `If-None-Match` that holds its current `ETag`. */
+function answersNotModified(route: RouteDocumentation): boolean {
+  return route.isConditional === true
+    || (
+      route.strongEtag === true
+      && route.method === 'GET'
+    );
+}
+
+/** Lists the media types a route's body may have. */
+function bodyMediaTypesOf(route: Pick<RouteDocumentation, 'bodyMediaTypes'>): readonly BodyMediaType[] {
+  return route.bodyMediaTypes ?? [MediaType.json];
+}
+
+/**
+ * Lists the header parameters of a route: those it lists, `If-None-Match` when it answers 304, and
+ * `If-Match` when it requires it.
+ */
 function headerParameters(route: RouteDocumentation): JsonObject[] {
   const requestHeaders: Record<string, RequestHeader> = {
     ...route.requestHeaders,
-    ...(route.isConditional === true
+    ...(answersNotModified(route)
       ? {
           'If-None-Match': {
             description: 'The `ETag` of a representation the client holds; a 304 with no body answers when it is still current.',
             required: false,
+          },
+        }
+      : {}),
+    ...(route.requiresIfMatch === true
+      ? {
+          'If-Match': {
+            description: 'The strong `ETag` of the version the change is based on, or `*` for any; 428 without it, 412 when the resource has another version. Weak tags never match.',
+            required: true,
           },
         }
       : {}),
@@ -445,6 +496,43 @@ function headerParameters(route: RouteDocumentation): JsonObject[] {
     description: header.description,
     schema: header.schema ?? { type: 'string' },
   }));
+}
+
+/** Builds the request body of an operation, its schema under each media type the route takes; none without a body. */
+function requestBodyOf(route: RouteDocumentation): JsonObject {
+  if (route.body === undefined) {
+    return {};
+  }
+
+  const schema = wireSchema(
+    route.body,
+    'input',
+  );
+
+  return {
+    requestBody: {
+      required: true,
+      content: Object.fromEntries(bodyMediaTypesOf(route).map((mediaType) => [
+        mediaType,
+        { schema },
+      ])),
+    },
+  };
+}
+
+/**
+ * Lists the `preValidation` hooks of a route: the check of its body's media type, then its own.
+ *
+ * @remarks
+ * The media type is checked first, so a body the route does not take is a 415 whatever else is wrong.
+ */
+function preValidationOf(spec: Pick<RouteSpec<z.ZodType, z.ZodType>, 'body' | 'bodyMediaTypes' | 'preValidation'>): { preValidation?: ((request: FastifyRequest) => Promise<void>)[] } {
+  const hooks = [
+    ...(spec.body === undefined ? [] : [bodyMediaTypeCheck(bodyMediaTypesOf(spec))]),
+    ...(spec.preValidation === undefined ? [] : [spec.preValidation]),
+  ];
+
+  return hooks.length === 0 ? {} : { preValidation: hooks };
 }
 
 /**
@@ -492,8 +580,8 @@ export class RouteRegistry {
       method: spec.method,
       url: spec.url,
       schema,
-      ...(spec.isConditional === true ? { onSend: conditionalResponses(this.#digest) } : {}),
-      ...(spec.preValidation === undefined ? {} : { preValidation: spec.preValidation }),
+      ...this.#onSend(spec),
+      ...preValidationOf(spec),
       handler: async (
         request,
         reply,
@@ -508,6 +596,14 @@ export class RouteRegistry {
         return reply.code(answer.status).headers(answer.headers ?? {}).send(answer.body);
       },
     });
+  }
+
+  #onSend(route: RouteDocumentation): { onSend?: ReturnType<typeof conditionalResponses> } {
+    if (route.strongEtag === true) {
+      return { onSend: strongConditionalResponses() };
+    }
+
+    return route.isConditional === true ? { onSend: conditionalResponses(this.#digest) } : {};
   }
 
   /** Documents a route registered with Fastify by other means, such as one that sends a prepared body. */
@@ -603,6 +699,7 @@ export class RouteRegistry {
     const headers = headersObject({
       ...route.headers,
       ...(route.isConditional === true ? { ETag: 'The weak entity tag of the body, to send back as `If-None-Match`.' } : {}),
+      ...(route.strongEtag === true ? { ETag: 'The strong entity tag of the resource\'s version, to send back as `If-Match` to change it, or as `If-None-Match` to revalidate it.' } : {}),
       ...(isAuthenticated ? RATE_LIMIT_HEADERS : {}),
     });
 
@@ -630,7 +727,7 @@ export class RouteRegistry {
       };
     }
 
-    if (route.isConditional === true) {
+    if (answersNotModified(route)) {
       responses[String(HttpStatus.notModified)] = {
         description: 'The representation the `If-None-Match` names is still current; no body.',
         headers: {
@@ -663,21 +760,7 @@ export class RouteRegistry {
       tags: [route.tag],
       security: isAuthenticated ? [{ [SECURITY_SCHEME]: [] }] : [],
       ...this.#parameters(route),
-      ...(route.body === undefined
-        ? {}
-        : {
-            requestBody: {
-              required: true,
-              content: {
-                [MediaType.json]: {
-                  schema: wireSchema(
-                    route.body,
-                    'input',
-                  ),
-                },
-              },
-            },
-          }),
+      ...requestBodyOf(route),
       responses,
     };
   }

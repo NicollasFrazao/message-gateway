@@ -11,7 +11,7 @@ import { HttpHeader, HttpStatus, MediaType } from '../http-constants.js';
 import type { RouteDocumentation, RouteRegistry } from '../openapi.js';
 import { encodeCursor, encodeEventCursor, eventPaginationQuery, nextPageLink, pageSchema, paginationQuery } from '../pagination.js';
 import { HttpProblem } from '../problem.js';
-import { serializerFor } from '../validation.js';
+import { bodyMediaTypeCheck, serializerFor } from '../validation.js';
 
 const TAG = 'messages';
 
@@ -440,6 +440,7 @@ function registerSubmitRoute(
     method: 'POST',
     url: COLLECTION_URL,
     schema: { body: submitBodySchema },
+    preValidation: bodyMediaTypeCheck([MediaType.json]),
     handler: async (
       request,
       reply,

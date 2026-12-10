@@ -125,6 +125,65 @@ describe('problem details', () => {
     );
   });
 
+  it.each([
+    'text/plain',
+    'application/json',
+  ])('415 for a %s body to a route that takes Merge Patch only', async (contentType) => {
+    expectProblem(
+      await testApp().inject({
+        method: 'PATCH',
+        url: '/v1/test/versioned',
+        headers: {
+          ...AUTHORIZED,
+          'content-type': contentType,
+          'if-match': '*',
+        },
+        payload: '{}',
+      }),
+      415,
+      'unsupported_media_type',
+    );
+  });
+
+  it('415 for a Merge Patch body to a route that takes JSON only', async () => {
+    expectProblem(
+      await testApp().inject(strict(
+        '{"display_name":"x"}',
+        { 'content-type': 'application/merge-patch+json' },
+      )),
+      415,
+      'unsupported_media_type',
+    );
+  });
+
+  it.each([
+    [
+      'precondition_failed',
+      412,
+    ],
+    [
+      'webhook_limit_reached',
+      422,
+    ],
+    [
+      'webhook_url_not_allowed',
+      422,
+    ],
+  ])('the application error %s answers %i', async (
+    code,
+    status,
+  ) => {
+    expectProblem(
+      await testApp().inject({
+        method: 'GET',
+        url: `/v1/test/application-errors/${code}`,
+        headers: AUTHORIZED,
+      }),
+      status,
+      code,
+    );
+  });
+
   it('400 for JSON that does not parse', async () => {
     expectProblem(
       await testApp().inject(strict(
@@ -262,6 +321,45 @@ describe('a valid request through the conventions', () => {
       display_name: 'Acme',
       item_total: 5,
     });
+  });
+
+  it('accepts a Merge Patch body, parsed as JSON and kept as it was sent', async () => {
+    const payload = '{ "display_name" : "x" }';
+
+    const response = await testApp().inject({
+      method: 'PATCH',
+      url: '/v1/test/versioned',
+      headers: {
+        ...AUTHORIZED,
+        'content-type': 'application/merge-patch+json; charset=utf-8',
+        'if-match': '*',
+      },
+      payload,
+    });
+
+    expect(response.statusCode).toBe(200);
+
+    expect(response.json()).toEqual({
+      version: 4,
+      raw_body: payload,
+    });
+  });
+
+  it('400 for a Merge Patch body that does not parse', async () => {
+    expectProblem(
+      await testApp().inject({
+        method: 'PATCH',
+        url: '/v1/test/versioned',
+        headers: {
+          ...AUTHORIZED,
+          'content-type': 'application/merge-patch+json',
+          'if-match': '*',
+        },
+        payload: '{"display_name":',
+      }),
+      400,
+      'malformed_request',
+    );
   });
 
   it('accepts JSON with a charset', async () => {
