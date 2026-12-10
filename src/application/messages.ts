@@ -18,6 +18,7 @@ import type {
   SubmissionUnitOfWork,
   WebhookRepository,
 } from './ports.js';
+import { writeWebhookDeliveries, type WebhookFanOutDependencies } from './webhook-fan-out.js';
 
 /** Why a message to an opted-out recipient is rejected, as its `rejected` event records it. */
 const OPTED_OUT_REASON = 'opted_out';
@@ -27,8 +28,14 @@ export type MessageSubmission = MessageDraft extends infer Draft
   ? (Draft extends MessageDraft ? Omit<Draft, 'id' | 'accountId'> : never)
   : never;
 
-/** What submitting a message needs. */
-export interface SubmitMessageDependencies {
+/**
+ * What submitting a message needs.
+ *
+ * @remarks
+ * `ids` also names the status events and the webhook deliveries they owe, and `metrics` and
+ * `onWebhookSkipped` hear of each named webhook that is skipped.
+ */
+export interface SubmitMessageDependencies extends WebhookFanOutDependencies {
   unitOfWork: SubmissionUnitOfWork;
   clock: Clock;
   ids: IdGenerator;
@@ -137,9 +144,10 @@ export function storedMessageOf(
 
 /**
  * Rejects the message when its recipient opted out, queues it otherwise, and stores it with its
- * outbox entry when it is queued.
+ * outbox entry when it is queued and the deliveries its events owe its webhooks.
  */
 async function decideAndStore(
+  dependencies: WebhookFanOutDependencies,
   scope: SubmissionScope,
   message: Message,
 ): Promise<void> {
@@ -168,6 +176,13 @@ async function decideAndStore(
       availableAt: message.scheduledAt ?? now,
     });
   }
+
+  await writeWebhookDeliveries(
+    dependencies,
+    scope,
+    [message],
+    now,
+  );
 }
 
 /**
@@ -177,8 +192,9 @@ async function decideAndStore(
  * Everything that needs no database runs first: the key, the message rules and the fingerprint. Then
  * one transaction takes the key (without waiting), looks for an earlier request under it, decides
  * between `queued` and `rejected` (an opted-out recipient), and writes the message with its events,
- * its outbox entry when queued, and the key with the response `respond` serialized, so a retry after
- * the commit gets the same bytes and a crash before it leaves nothing behind. See ADR 0005.
+ * its outbox entry when queued, the deliveries its `accepted` and `queued` or `rejected` events owe its
+ * webhooks, and the key with the response `respond` serialized, so a retry after the commit gets the
+ * same bytes and a crash before it leaves nothing behind. See ADR 0005 and ADR 0017.
  *
  * When the message names webhooks, the account's webhooks are read once, before the transaction, and
  * each named id must be one of its enabled ones (ADR 0017). Because this runs before the idempotency
@@ -253,6 +269,7 @@ export async function submitMessage(
     }
 
     await decideAndStore(
+      dependencies,
       scope,
       message,
     );

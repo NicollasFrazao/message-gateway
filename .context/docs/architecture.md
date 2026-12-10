@@ -99,7 +99,7 @@ through ports.
 | `opt-outs.ts` | The opt-out use cases: create (idempotent), get, list, delete |
 | `webhooks.ts` | The webhook use cases, bound in `webhookUseCases`: `createWebhook` (domain rules, then the `WebhookDestinationGuard`, then `create` under the limit of 10; answers the new `whsec_` secret), `getWebhook`, `listWebhooks` (reads `limit + 1`), `updateWebhook` (a changed `url` asks the guard again; no change writes nothing), `deleteWebhook` and `rotateWebhookSecret`. Each write takes a `VersionPrecondition` (`any`, or the versions `If-Match` listed): another version is `precondition_failed`, a write the repository refuses is `not_found` when the webhook is gone and `precondition_failed` otherwise |
 | `message-representation.ts` | `messageRepresentation(source)`, the API's camelCase representation of a message without its events, which the HTTP routes answer with; `representationSourceOf(message)` projects a domain message on it; `webhookPayload({ eventId, eventType, at, message })` → `{ id, event, created_at, data: { message } }`, the message in the API's snake_case, free-form maps untouched. A unit test pins it equal to `GET /v1/messages/{id}` without `events` |
-| `webhook-fan-out.ts` | `webhookReceivers(message, eventType, accountWebhooks)` → `{ receivers, skipped }` ([ADR 0017](adr/0017-messages-may-name-their-webhooks-routing-filtered-at-each-event.md)): with named `webhookIds`, only those, in order, each filtered by its `events`, a deleted one skipped as `deleted` and a disabled one as `disabled`; without, every enabled webhook of the account subscribed to the type |
+| `webhook-fan-out.ts` | `webhookReceivers(message, eventType, accountWebhooks)` → `{ receivers, skipped }` ([ADR 0017](adr/0017-messages-may-name-their-webhooks-routing-filtered-at-each-event.md)): with named `webhookIds`, only those, in order, each filtered by its `events`, a deleted one skipped as `deleted` and a disabled one as `disabled`; without, every enabled webhook of the account subscribed to the type. `writeWebhookDeliveries(dependencies, scope, messages, now)` is the fan-out every use case that records a status event calls in that event's transaction, after the messages are saved: one `liveOf` of the messages' accounts, then, for each new event of each message, one event id from `ids` and one `NewWebhookDelivery` per receiver, all written with one `addMany`; nothing is read or written when no message has a new event. Each skipped webhook is counted as `webhook_skipped` on `Metrics` and handed to `onWebhookSkipped`, which the composition roots log at debug level. Its `WebhookFanOutDependencies` (`ids`, `metrics`, `onWebhookSkipped`) are part of the dependencies of `submitMessage`, `submitBatch`, `deliverMessages` and `receiveProviderCallback` |
 | `messages.ts` | `submitMessage` (idempotent submission in one transaction, [ADR 0005](adr/0005-idempotency-stored-with-the-response.md); when the message names `webhookIds`, the account's webhooks are read once through `SubmitMessageDependencies.webhooks`, before the transaction, and checked by the pure `findUnknownWebhook`, [ADR 0017](adr/0017-messages-may-name-their-webhooks-routing-filtered-at-each-event.md)), `getMessage`, `listMessageEvents` and `listMessages` (each reads `limit + 1` rows), bound in `messageUseCases` |
 | `maintenance.ts` | `runMaintenance`, under `runExclusively` (`busy` when another instance holds it): the partitions of the current UTC month and the three after it, with the `blocked` ones apart; the partitions before the `retentionMonths` most recent months dropped, with the `kept` ones apart; the idempotency keys older than 24 hours expired. `monthsFrom(now, count)` and `oldestRetainedMonth(now, retentionMonths)`, pure `YYYY-MM` arithmetic; `maintenanceWarnings(outcome)`, the lines to log at `warn` |
 | `deliver-message.ts` | `deliverMessages(dependencies, deliveries)`, the drain's batch handler, one verdict per delivery in the batch's order, in three phases ([ADR 0015](adr/0015-claimed-batches-with-grouped-delivery-writes.md)): one transaction loads the batch (`loadMany`), prepares each delivery and saves the messages that changed (`saveMany`); the provider calls run at once with no transaction open; one transaction reloads the attempted messages, applies each answer and saves them. Redelivery of a `sent` or final message is an `ack` with no provider call; a `queued` one reads the breakers of its route plan (`BreakerStore.read`, once per channel and batch) and starts an attempt (`nextProvider`) committed as `sending` before the call; a `sending` one, left so by a crash, makes the same attempt again with the same idempotency key `messageId:attempt`; the result goes through `decideAfterAttempt` (`sent` → `ack`, retry → `queued` and `retry_later` at the backoff, give-up → `failed` with `permanent_error`, `attempts_exhausted` or `expired`); expiry is `MESSAGE_TTL_SECONDS` after `scheduled_at ?? created_at`; a message another consumer took over between the phases is left alone. Each call's outcome is recorded on its provider's breaker (see [Circuit breakers](#circuit-breakers)); when every breaker is open, no attempt is started and the verdict is `retry_later` at the earliest cooldown end. Each call holds a slot of its provider's bulkhead; a provider at its limit leaves the message as it was and the verdict is `release` after `bulkheadRetryDelayMs` (see [Bulkheads](#bulkheads)). A delivery that fails on its own (a provider that throws or is not configured, a channel without a route plan, an answer that does not apply) is reported to `onDeliveryFailed` and gets `retry_later` after `failureRetryDelayMs`, alone; a store failure in either transaction throws, and the queue retries the whole batch |
@@ -140,7 +140,9 @@ The conventions every route inherits are in [api-conventions.md](api-conventions
   `CALLBACK_TIMESTAMP_TOLERANCE_SECONDS`), the webhooks (a `PostgresWebhookRepository`, shared
   with the message and batch use cases, which check the webhook ids a submission names, a
   `DnsWebhookDestinationGuard` and `http://localhost` allowed only when `NODE_ENV` is `development`,
-  `cryptoKeyGenerator` for the secrets) and the `database` and `redis` probes, hands
+  `cryptoKeyGenerator` for the secrets), the fan-out of the status events of the submissions and
+  the callbacks (`uuidIdGenerator`, the `InProcessMetrics` the rate limits count on, and a webhook
+  skipped logged at `debug`) and the `database` and `redis` probes, hands
   them to `buildApp`, and listens on `PORT`. The HTTP layer never imports the pool or `node:crypto`: it
   receives functions and objects that implement the application's ports.
 - `src/create-account.ts` is the entry point of `npm run account:create -- --name <name>`: it parses
@@ -166,7 +168,8 @@ The conventions every route inherits are in [api-conventions.md](api-conventions
   Redis client (`CIRCUIT_BREAKER_*`), the `Bulkheads` of `PROVIDER_<NAME>_CONCURRENCY` with 200 ms
   before a turned-away message is due again, the system clock, the retry policy (`RETRY_*`) and
   `MESSAGE_TTL_SECONDS`; a breaker store that does not answer is logged at `warn`, and a delivery
-  that fails on its own at `error`, its row due again after 5 s. Incidents are logged (`lost_lease` at `warn`, the others at
+  that fails on its own at `error`, its row due again after 5 s; a webhook skipped by the fan-out
+  is counted on its `InProcessMetrics` and logged at `debug`, as in the API. Incidents are logged (`lost_lease` at `warn`, the others at
   `error`). It also runs `runMaintenance` at startup and every hour (a tick is skipped while a run is
   in flight, and only one instance of the fleet runs at a time) and logs each `maintenanceWarnings`
   line at `warn`. On `SIGINT` / `SIGTERM` it aborts the drain, which stops claiming, waits up to
@@ -238,9 +241,21 @@ interface SubmissionUnitOfWork {
   keeps the webhooks read from being deleted until the transaction ends, so a delete that follows
   sees the deliveries it wrote. Both are in `src/infrastructure/postgres-webhook-deliveries.ts`; the
   in-memory units of work read an `InMemoryWebhookRepository` and stage the deliveries until the run
-  resolves. Both contracts prove the reader, the writer and the rollback. No use case writes
-  deliveries yet: the fan-out of each status event, with the pure `webhookReceivers` of
-  `webhook-fan-out.ts` and the payload of `message-representation.ts`, comes next (#111).
+  resolves. Both contracts prove the reader, the writer and the rollback.
+- Every transaction that records a status event writes its deliveries through `writeWebhookDeliveries`
+  (`webhook-fan-out.ts`), in that transaction, after the messages and their events: `submitMessage`
+  and `submitBatch` (the `accepted` event, then `queued` or `rejected`), both transactions of
+  `deliverMessages` (`sending`, then `sent`, `queued` for a retry or `failed`) and
+  `receiveProviderCallback` (`delivered` or `failed`). An event and its deliveries commit or roll
+  back together. Each transaction adds at most **two statements**, whatever the number of its
+  messages, events and receivers: the `liveOf` read and the `addMany` write, and none when no message
+  moved. `delivery.postgres.test.ts` counts them for a claimed batch of 1 and of 50, and
+  `webhook-fan-out.postgres.test.ts` for a submitted batch of 1 and of 20 (ADR 0015).
+- `PostgresWebhookRepository.delete` soft-deletes the webhook and cancels its `pending` deliveries
+  (`status = 'cancelled'`, `reason = 'webhook_deleted'`) in one `runInTransaction`, the cancel only
+  when the delete matched. The `UPDATE webhooks` waits for the fan-outs holding the row `FOR SHARE`,
+  so the cancel also sees the deliveries they committed, and a later fan-out no longer finds the
+  webhook; a delivery already settled keeps its status.
 
 ## Rate limits
 
@@ -475,7 +490,7 @@ submission path, the idempotency keys and the maintenance lock through PgBouncer
 | `idempotency_keys` | `005_messages.sql`, `006_message_batches.sql` | `account_id` → `accounts`, `namespace` (`message` or `batch`, default `message`, since 006), `key` (1 to 255), `resource_id` (the message or batch the key created; nullable, 1 to 128, since 006), `fingerprint`, `response_status` (100 to 599), `response_headers` (jsonb object), `response_body` (text, the exact bytes), `created_at` (indexed); primary key (`account_id`, `namespace`, `key`) |
 | `message_batches` | `006_message_batches.sql` | `id` (1 to 128), `account_id` → `accounts`, `item_count` (1 to 1000), `accepted_count`, `replayed_count`, `rejected_count`, `invalid_count` (each ≥ 0, adding up to `item_count`), `results` (a jsonb array of `item_count` results), `created_at`; primary key (`id`, `created_at`), indexed by (`account_id`, `created_at`, `id`) |
 | `webhooks` | `013_webhooks.sql` | `id` (1 to 128, primary key), `account_id` → `accounts`, `url` (1 to 2048, normalised), `events` (a non-empty `text[]`, or null for every event type), `enabled`, `secret`, `previous_secret` and `previous_secret_expires_at` (both set or both null: the overlap of a rotation), `version` ≥ 1 (the fence of conditional writes), `created_at`, `updated_at`, `deleted_at` (soft delete); indexed by (`account_id`, `created_at`, `id`) `WHERE deleted_at IS NULL`, which serves the list, the count under the limit of 10 live webhooks per account and the lookup by account. `PostgresWebhookRepository` takes a per-account `pg_advisory_xact_lock` before counting and inserting, so concurrent creates never pass the limit; a transaction lock, as a session lock would leak behind PgBouncer in transaction mode |
-| `webhook_deliveries` | `015_webhook_deliveries.sql` | One row per status event and receiving webhook: `id` (1 to 128, primary key), `account_id`, `webhook_id` → `webhooks`, `event_id` (1 to 128, the same for every webhook of one event), `event_type` (`message.*`), `message_id` and `message_created_at` **without a foreign key** to the partitioned `messages`, so a month's partition can still be dropped, `payload` (`jsonb`, the snake_case body), `attempts` ≥ 0, `available_at`, `status` (`pending`, `delivered`, `failed` or `cancelled`, default `pending`), `last_status_code`, `reason`, `locked_until` and `claim_token` (both set or both null, as on the outbox since `010`), `created_at`, `updated_at`; indexed by (`available_at`) `WHERE status = 'pending'`, the dispatcher's drain, and by (`webhook_id`, `created_at`, `id`). Not partitioned and outside the retention yet (TD-16) |
+| `webhook_deliveries` | `015_webhook_deliveries.sql` | One row per status event and receiving webhook, written by the fan-out in the event's transaction, and its `pending` rows set to `cancelled` with the reason `webhook_deleted` when its webhook is deleted: `id` (1 to 128, primary key), `account_id`, `webhook_id` → `webhooks`, `event_id` (1 to 128, the same for every webhook of one event), `event_type` (`message.*`), `message_id` and `message_created_at` **without a foreign key** to the partitioned `messages`, so a month's partition can still be dropped, `payload` (`jsonb`, the snake_case body), `attempts` ≥ 0, `available_at`, `status` (`pending`, `delivered`, `failed` or `cancelled`, default `pending`), `last_status_code`, `reason`, `locked_until` and `claim_token` (both set or both null, as on the outbox since `010`), `created_at`, `updated_at`; indexed by (`available_at`) `WHERE status = 'pending'`, the dispatcher's drain, and by (`webhook_id`, `created_at`, `id`). Not partitioned and outside the retention yet (TD-16) |
 
 `accounts` and `api_keys` are small, so they keep a plain primary key and are not partitioned.
 `messages` and `message_events` are partitioned by month (below). `outbox` and `message_batches`
@@ -515,8 +530,9 @@ over a `LeaseStore` (`claim`, `settle`).
   are delivered again once the lease ends: a `sent` or final message is acknowledged without a call,
   and no event is written twice.
 - **Statements per batch**, whatever its size N: the claim, at most two `UPDATE messages` and two
-  `INSERT INTO message_events` (one of each per delivery transaction), and the two settle statements
-  above ([ADR 0015](adr/0015-claimed-batches-with-grouped-delivery-writes.md)).
+  `INSERT INTO message_events` (one of each per delivery transaction), at most two reads of the live
+  webhooks and two `INSERT INTO webhook_deliveries` (one of each per delivery transaction in which a
+  message moved), and the two settle statements above ([ADR 0015](adr/0015-claimed-batches-with-grouped-delivery-writes.md)).
 - No statement spans another, so the drain is safe through PgBouncer in transaction mode and holds
   a pool connection only while a statement runs.
 - `PostgresQueueStats`, and so the backpressure, counts only the due rows no live lease holds.

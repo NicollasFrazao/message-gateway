@@ -10,7 +10,7 @@ import { createRoutePlan } from '../../src/domain/routing.js';
 import { createRedis } from '../../src/infrastructure/redis.js';
 import { RedisBreakerStore } from '../../src/infrastructure/redis-breaker-store.js';
 import { breakerStoreContract } from '../contract/breaker-store.contract.js';
-import { FakeClock } from '../support/fakes.js';
+import { FakeClock, testWebhookFanOut } from '../support/fakes.js';
 import { InMemoryDeliveryUnitOfWork } from '../support/in-memory-delivery.js';
 import { ACCEPTED_AT, newMessage } from '../support/messages.js';
 import { ScriptedProvider } from '../support/scripted-provider.js';
@@ -122,6 +122,7 @@ describe('RedisBreakerStore', () => {
         random: () => 0,
         failureRetryDelayMs: FAILURE_RETRY_DELAY_MS,
         onDeliveryFailed: () => undefined,
+        ...testWebhookFanOut(),
       };
 
       return {

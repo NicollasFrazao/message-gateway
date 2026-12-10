@@ -27,7 +27,7 @@ import { PostgresWebhookRepository } from '../../../src/infrastructure/postgres-
 import { pingRedis } from '../../../src/infrastructure/redis.js';
 import { RedisRateLimiter } from '../../../src/infrastructure/redis-rate-limiter.js';
 import { systemClock } from '../../../src/infrastructure/system-clock.js';
-import { fakeDestinationGuard } from '../../support/fakes.js';
+import { fakeDestinationGuard, testWebhookFanOut } from '../../support/fakes.js';
 import { testRedis } from '../helpers.js';
 import { ConformantClient } from './openapi-conformance.js';
 
@@ -117,6 +117,11 @@ export async function integrationApp(
   const webhooks = new PostgresWebhookRepository(pool);
   const redis = options.redis ?? testRedis();
 
+  const webhookFanOut = {
+    ...testWebhookFanOut(),
+    ids: uuidIdGenerator,
+  };
+
   const app = buildApp({
     authenticator: new Authenticator({
       apiKeys,
@@ -150,6 +155,7 @@ export async function integrationApp(
       unitOfWork,
       messages: new PostgresMessageRepository(pool),
       clock: options.clock ?? systemClock,
+      ...webhookFanOut,
       ids: uuidIdGenerator,
       webhooks,
     }),
@@ -157,6 +163,7 @@ export async function integrationApp(
       unitOfWork,
       batches: new PostgresMessageBatchRepository(pool),
       clock: options.clock ?? systemClock,
+      ...webhookFanOut,
       ids: uuidIdGenerator,
       webhooks,
     }),
@@ -175,6 +182,7 @@ export async function integrationApp(
         ],
       ]),
       timestampToleranceSeconds: CALLBACK_TOLERANCE_SECONDS,
+      ...webhookFanOut,
     }),
     webhooks: webhookUseCases({
       webhooks,

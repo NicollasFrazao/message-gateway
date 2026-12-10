@@ -18,7 +18,7 @@ import type { RouteRegistry } from '../../src/http/openapi.js';
 import type { Probe } from '../../src/http/routes/health.js';
 import { rawBodyOf } from '../../src/http/validation.js';
 import { hmacCallbackSignatures } from '../../src/infrastructure/hmac-callback-signatures.js';
-import { fakeDestinationGuard, FakeClock, predictableKeys, sequentialIds } from './fakes.js';
+import { FakeClock, fakeDestinationGuard, predictableKeys, sequentialIds, testWebhookFanOut } from './fakes.js';
 import { InMemoryDeliveryUnitOfWork } from './in-memory-delivery.js';
 import { InMemoryRateLimiter } from './in-memory-rate-limiter.js';
 import { InMemoryOptOutRepository, InMemoryWebhookRepository } from './in-memory-repositories.js';
@@ -323,6 +323,7 @@ export function testApp(options: TestAppOptions = {}): FastifyInstance {
       unitOfWork,
       messages: unitOfWork.stores.messages,
       clock: new FakeClock(),
+      ...testWebhookFanOut(),
       ids: sequentialIds('msg'),
       webhooks,
     }),
@@ -330,6 +331,7 @@ export function testApp(options: TestAppOptions = {}): FastifyInstance {
       unitOfWork,
       batches: unitOfWork.stores.batches,
       clock: new FakeClock(),
+      ...testWebhookFanOut(),
       ids: sequentialIds('batch'),
       webhooks,
     }),
@@ -348,6 +350,7 @@ export function testApp(options: TestAppOptions = {}): FastifyInstance {
         ],
       ]),
       timestampToleranceSeconds: 300,
+      ...testWebhookFanOut('callback'),
     }),
     webhooks: webhookUseCases({
       webhooks,

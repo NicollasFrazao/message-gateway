@@ -263,8 +263,12 @@ export interface WebhookRepository {
   ): Promise<boolean>;
 
   /**
-   * Deletes the account's webhook, if it is still live and at the expected version, and moves it to
-   * the next version.
+   * Deletes the account's webhook, if it is still live and at the expected version, moves it to the
+   * next version, and cancels its `pending` deliveries with the reason `webhook_deleted`, all at once.
+   *
+   * @remarks
+   * A delivery a status event wrote for the webhook before the delete is cancelled by it; an event
+   * after the delete no longer finds the webhook among the live ones.
    *
    * @returns `false` when the webhook is gone, already deleted, of another account or at another version.
    */

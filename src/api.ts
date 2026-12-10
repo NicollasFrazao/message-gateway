@@ -8,6 +8,7 @@ import { messageBatchUseCases } from './application/message-batches.js';
 import { messageUseCases } from './application/messages.js';
 import { optOutUseCases } from './application/opt-outs.js';
 import { providerCallbackUseCases } from './application/provider-callbacks.js';
+import type { WebhookSkip } from './application/webhook-fan-out.js';
 import { webhookUseCases } from './application/webhooks.js';
 import { loadConfig } from './config.js';
 import { buildApp } from './http/app.js';
@@ -43,6 +44,20 @@ const accounts = new PostgresAccountRepository(pool);
 const optOuts = new PostgresOptOutRepository(pool);
 const unitOfWork = new PostgresSubmissionUnitOfWork(pool);
 const webhooks = new PostgresWebhookRepository(pool);
+const metrics = new InProcessMetrics();
+
+// What the status events of the API's transactions need to write the deliveries they owe their
+// webhooks. A skipped webhook is expected after a disable or a delete, so it is only logged at debug.
+const webhookFanOut = {
+  ids: uuidIdGenerator,
+  metrics,
+  onWebhookSkipped: (skip: WebhookSkip) => {
+    console.debug(
+      'api webhook skipped',
+      skip,
+    );
+  },
+};
 
 // Only development may register a webhook at http://localhost, which the guard then lets through.
 const allowLocalhost = config.nodeEnv === 'development';
@@ -58,7 +73,7 @@ const app = buildApp({
   authenticator,
   rateLimits: {
     limiter: new RedisRateLimiter(redis),
-    metrics: new InProcessMetrics(),
+    metrics,
     ipPolicy: config.ipRateLimit,
     failClosed: config.rateLimitFailClosed,
   },
@@ -80,6 +95,7 @@ const app = buildApp({
     ids: uuidIdGenerator,
   }),
   messages: messageUseCases({
+    ...webhookFanOut,
     unitOfWork,
     messages: new PostgresMessageRepository(pool),
     clock: systemClock,
@@ -87,6 +103,7 @@ const app = buildApp({
     webhooks,
   }),
   batches: messageBatchUseCases({
+    ...webhookFanOut,
     unitOfWork,
     batches: new PostgresMessageBatchRepository(pool),
     clock: systemClock,
@@ -94,6 +111,7 @@ const app = buildApp({
     webhooks,
   }),
   providerCallbacks: providerCallbackUseCases({
+    ...webhookFanOut,
     unitOfWork: new PostgresDeliveryUnitOfWork(pool),
     signatures: hmacCallbackSignatures,
     clock: systemClock,
