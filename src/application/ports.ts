@@ -7,6 +7,7 @@ import type { Message, MessageEvent, MessageStatus } from '../domain/message.js'
 import type { OptOut } from '../domain/opt-out.js';
 import type { ProviderResult } from '../domain/retry-policy.js';
 import type { RoutePlan } from '../domain/routing.js';
+import type { Webhook } from '../domain/webhook.js';
 
 /** Where accounts are stored. */
 export interface AccountRepository {
@@ -183,6 +184,91 @@ export interface OptOutRepository {
     accountId: string,
     candidates: readonly OptOutCandidate[],
   ): Promise<OptOutCandidate[]>;
+}
+
+/** Where a page of webhooks resumes: just after the webhook created at `createdAt` with this id. */
+export interface WebhookCursor {
+  readonly createdAt: Date;
+  readonly id: string;
+}
+
+/** Which webhooks of an account to list, in (`createdAt`, `id`) order. */
+export interface WebhookListQuery {
+  readonly accountId: string;
+  /** Only the webhooks after this one; from the first when left out. */
+  readonly after?: WebhookCursor;
+  /** The most webhooks returned. */
+  readonly limit: number;
+}
+
+/** What {@link WebhookRepository.delete} removes, and the version it must still be at. */
+export interface WebhookDeletion {
+  readonly accountId: string;
+  readonly id: string;
+  /** The version the webhook must have for the delete to happen. */
+  readonly expectedVersion: number;
+  /** When the webhook is deleted. */
+  readonly now: Date;
+}
+
+/** Whether {@link WebhookRepository.create} stored the webhook, or the account already had the most it may. */
+export type WebhookCreation = 'created' | 'limit_reached';
+
+/**
+ * Where webhooks are stored.
+ *
+ * @remarks
+ * Every read and write takes the account id, so an account never reaches another account's webhooks,
+ * even with a valid id. A deleted webhook is kept, but no method finds it again. Writes are fenced by
+ * `version`: one that finds another version changes nothing and answers `false`.
+ */
+export interface WebhookRepository {
+  /**
+   * Stores a new webhook unless its account already has `max` live ones.
+   *
+   * @remarks
+   * The count and the insert are serialised per account, so concurrent creates never pass `max`.
+   *
+   * @param webhook - The webhook to store.
+   * @param max - The most live webhooks the account may have.
+   *
+   * @throws Whatever the store throws when the account does not exist or the id is taken.
+   */
+  create(
+    webhook: Webhook,
+    max: number,
+  ): Promise<WebhookCreation>;
+
+  /** Finds the account's live webhook with this id, or `null` when it has none. */
+  findById(
+    accountId: string,
+    id: string,
+  ): Promise<Webhook | null>;
+
+  /** Lists at most `limit` live webhooks of the account, in (`createdAt`, `id`) order. */
+  list(query: WebhookListQuery): Promise<Webhook[]>;
+
+  /**
+   * Writes every mutable field of `webhook` over the stored one, if that one is still live and at
+   * `expectedVersion`.
+   *
+   * @param webhook - The webhook as it is to be stored, with its new version.
+   * @param expectedVersion - The version the stored webhook must have.
+   *
+   * @returns `false` when the webhook is gone, deleted, of another account or at another version.
+   */
+  update(
+    webhook: Webhook,
+    expectedVersion: number,
+  ): Promise<boolean>;
+
+  /**
+   * Deletes the account's webhook, if it is still live and at the expected version, and moves it to
+   * the next version.
+   *
+   * @returns `false` when the webhook is gone, already deleted, of another account or at another version.
+   */
+  delete(deletion: WebhookDeletion): Promise<boolean>;
 }
 
 /** A channel and a normalised recipient, which an opt-out may cover. */

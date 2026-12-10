@@ -12,9 +12,15 @@ import { outboxContract } from '../contract/outbox.contract.js';
 import { queueStatsContract } from '../contract/queue-stats.contract.js';
 import { rateLimiterContract } from '../contract/rate-limiter.contract.js';
 import { submissionUnitOfWorkContract } from '../contract/submission-unit-of-work.contract.js';
+import { webhookRepositoryContract } from '../contract/webhook-repository.contract.js';
 import { FakeClock } from '../support/fakes.js';
 import { InMemoryDeliveryUnitOfWork } from '../support/in-memory-delivery.js';
-import { InMemoryAccountRepository, InMemoryApiKeyRepository, InMemoryOptOutRepository } from '../support/in-memory-repositories.js';
+import {
+  InMemoryAccountRepository,
+  InMemoryApiKeyRepository,
+  InMemoryOptOutRepository,
+  InMemoryWebhookRepository,
+} from '../support/in-memory-repositories.js';
 import {
   InMemoryIdempotencyStore,
   InMemoryMessageBatchRepository,
@@ -59,6 +65,15 @@ describe('OptOutRepository in memory', () => {
   it.each(optOutRepositoryContract)('$name', async ({ check }) => {
     await check({
       optOuts: new InMemoryOptOutRepository(),
+      existingAccount,
+    });
+  });
+});
+
+describe('WebhookRepository in memory', () => {
+  it.each(webhookRepositoryContract)('$name', async ({ check }) => {
+    await check({
+      webhooks: new InMemoryWebhookRepository(),
       existingAccount,
     });
   });

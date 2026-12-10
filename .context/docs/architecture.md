@@ -349,6 +349,7 @@ schema. Every invalid variable is reported at once and stops the process at star
 | `MIGRATION_DATABASE_URL` | `DATABASE_URL` when that is set, else `postgres://gateway:gateway@localhost:5432/gateway` (PostgreSQL of the docker compose) | a `postgres://` or `postgresql://` URL; `npm run migrate` connects here, and it must reach PostgreSQL directly, never PgBouncer in transaction mode |
 | `API_DATABASE_POOL_SIZE` | `10` | integer ≥ 1; the most connections one API replica opens |
 | `WORKER_DATABASE_POOL_SIZE` | `3` | integer ≥ 2; the most connections one worker opens: maintenance holds one for its lock and works on another |
+| `NODE_ENV` | `production` | `development`, `test` or `production`; only `development` allows a webhook URL of `http://localhost`, every other environment takes `https` alone |
 | `PORT` | `3000` | integer, 1 to 65535 |
 | `LOG_LEVEL` | `info` | `trace`, `debug`, `info`, `warn`, `error`, `fatal` or `silent` |
 | `API_KEY_CACHE_TTL_SECONDS` | `30` | integer ≥ 0; how long an API key lookup is reused, `0` turns the cache off |
@@ -454,12 +455,13 @@ submission path, the idempotency keys and the maintenance lock through PgBouncer
 | `outbox` | `005_messages.sql`, `010_outbox_claims.sql` | (`message_id`, `message_created_at`) → `messages` and primary key, `partition_key` (the account id, 1 to 128), `available_at` (indexed), `attempts` ≥ 0 (the deliveries tried), `locked_until` (the lease) and `claim_token` (uuid, the fencing token), both set or both null (`outbox_claim_complete`), since 010 |
 | `idempotency_keys` | `005_messages.sql`, `006_message_batches.sql` | `account_id` → `accounts`, `namespace` (`message` or `batch`, default `message`, since 006), `key` (1 to 255), `resource_id` (the message or batch the key created; nullable, 1 to 128, since 006), `fingerprint`, `response_status` (100 to 599), `response_headers` (jsonb object), `response_body` (text, the exact bytes), `created_at` (indexed); primary key (`account_id`, `namespace`, `key`) |
 | `message_batches` | `006_message_batches.sql` | `id` (1 to 128), `account_id` → `accounts`, `item_count` (1 to 1000), `accepted_count`, `replayed_count`, `rejected_count`, `invalid_count` (each ≥ 0, adding up to `item_count`), `results` (a jsonb array of `item_count` results), `created_at`; primary key (`id`, `created_at`), indexed by (`account_id`, `created_at`, `id`) |
+| `webhooks` | `013_webhooks.sql` | `id` (1 to 128, primary key), `account_id` → `accounts`, `url` (1 to 2048, normalised), `events` (a non-empty `text[]`, or null for every event type), `enabled`, `secret`, `previous_secret` and `previous_secret_expires_at` (both set or both null: the overlap of a rotation), `version` ≥ 1 (the fence of conditional writes), `created_at`, `updated_at`, `deleted_at` (soft delete); indexed by (`account_id`, `created_at`, `id`) `WHERE deleted_at IS NULL`, which serves the list, the count under the limit of 10 live webhooks per account and the lookup by account. `PostgresWebhookRepository` takes a per-account `pg_advisory_xact_lock` before counting and inserting, so concurrent creates never pass the limit; a transaction lock, as a session lock would leak behind PgBouncer in transaction mode |
 
 `accounts` and `api_keys` are small, so they keep a plain primary key and are not partitioned.
 `messages` and `message_events` are partitioned by month (below). `outbox` and `message_batches`
 keep the message's `created_at` in their primary key, but are not partitioned: the outbox is a
 queue, and `message_batches` is TD-12. `opt_outs` and `idempotency_keys` are state that expires row
-by row, so they stay plain tables ([ADR 0011](adr/0011-monthly-partitions-and-retention-by-dropping-partitions.md)).
+by row, so they stay plain tables; `webhooks` holds at most 10 live rows per account, so it stays one too ([ADR 0011](adr/0011-monthly-partitions-and-retention-by-dropping-partitions.md)).
 Ids are server-generated UUIDs stored as `text`.
 
 ### Outbox claims

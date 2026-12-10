@@ -56,6 +56,7 @@ process with the variable's name.
 | `CIRCUIT_BREAKER_FAILURE_THRESHOLD`, `CIRCUIT_BREAKER_WINDOW_MS`, `CIRCUIT_BREAKER_COOLDOWN_MS` | `5`, `30000`, `30000` | integers ≥ 1: the failures within the window that open a provider's breaker, shared by every worker in Redis, and how long it stays open before a probe |
 | `PROVIDER_<NAME>_CALLBACK_SECRET` | unset | at least 32 characters, the same in the API and the worker: the secret a provider signs its status callbacks with; without one, the provider does not call back and the API refuses callbacks in its name |
 | `CALLBACK_BASE_URL` | `http://localhost:<PORT>` | an `http://` or `https://` URL, read by the worker: the API its simulated providers call back |
+| `NODE_ENV` | `production` | `development`, `test` or `production`; only `development` lets a webhook point at `http://localhost` |
 | `PORT` | `3000` | an integer from 1 to 65535 |
 | `LOG_LEVEL` | `info` | `trace`, `debug`, `info`, `warn`, `error`, `fatal`, `silent` |
 | `API_KEY_CACHE_TTL_SECONDS` | `30` | an integer ≥ 0: how long an API key lookup is cached (`0` turns it off), and so how long a revoked key keeps working |
