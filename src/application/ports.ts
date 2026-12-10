@@ -299,6 +299,8 @@ export interface MessageSummary {
   readonly scheduledAt: Date | null;
   /** When the message was accepted. */
   readonly createdAt: Date;
+  /** The webhooks the message named, or `null` when it named none and every webhook of the account receives its events. */
+  readonly webhookIds: readonly string[] | null;
 }
 
 /** A message as stored, with its events: the read model the API answers a single message with. */

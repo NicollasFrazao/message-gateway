@@ -1,6 +1,6 @@
 # 0016. Webhooks as a resource, per-message routing and signatures shared with the dispatcher
 
-- Status: accepted
+- Status: accepted, amended by [0017](0017-messages-may-name-their-webhooks-routing-filtered-at-each-event.md)
 - Date: 2026-12-10
 
 ## Context
@@ -86,6 +86,10 @@ Registration option 3, routing option 2, signature option 3.
   `webhook_url_not_allowed`, on a create and on a `PATCH` that changes `url`.
 
 ### Per-message routing, at dispatch
+
+> Amended by [ADR 0017](0017-messages-may-name-their-webhooks-routing-filtered-at-each-event.md): a
+> message may name up to 10 of its account's webhooks, and its events then go only to those, still
+> filtered by `events` and liveness at each event.
 
 When a message reaches a status, its event goes to every webhook of the message's account that is
 **enabled** and whose `events` is `null` or holds `message.<status>`, as they stand when the event is

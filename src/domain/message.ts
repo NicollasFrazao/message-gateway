@@ -35,6 +35,15 @@ export const METADATA_LIMITS = {
 /** The longest message id or account id. */
 export const IDENTIFIER_MAX_LENGTH = 128;
 
+/**
+ * The most webhooks a message may name.
+ *
+ * @remarks
+ * Equal to `WEBHOOKS_PER_ACCOUNT_MAX` of `webhook.ts`, and not imported from it, since `webhook.ts`
+ * imports this module and the import would be a cycle. Migration 014 repeats it in a CHECK.
+ */
+export const MESSAGE_WEBHOOK_IDS_MAX = 10;
+
 /** The longest id a provider may give a message it accepted. */
 export const PROVIDER_MESSAGE_ID_MAX_LENGTH = 256;
 
@@ -114,6 +123,8 @@ interface MessageEnvelopeInput {
   accountId: string;
   scheduledAt?: Date;
   metadata?: Readonly<Record<string, unknown>>;
+  /** The webhooks that receive the message's events; left out, every webhook of the account does. */
+  webhookIds?: readonly string[];
 }
 
 /** A message as submitted: the envelope, plus a recipient and content that match the channel. */
@@ -134,6 +145,7 @@ interface MessageProperties {
   content: MessageContent;
   scheduledAt: Date | null;
   metadata: Readonly<Record<string, string>>;
+  webhookIds: readonly string[] | null;
 }
 
 /**
@@ -149,6 +161,8 @@ export interface MessageSnapshot {
   readonly content: MessageContent;
   readonly scheduledAt: Date | null;
   readonly metadata: Readonly<Record<string, string>>;
+  /** The webhooks the message named, or `null` when it named none. */
+  readonly webhookIds: readonly string[] | null;
   /** When the message was accepted, which is part of its key. */
   readonly acceptedAt: Date;
   readonly status: MessageStatus;
@@ -186,6 +200,34 @@ function requireIdentifier(
   }
 
   return value;
+}
+
+/**
+ * Checks the webhook ids a draft names: 1 to {@link MESSAGE_WEBHOOK_IDS_MAX} of them, none repeated,
+ * each a valid id. Left out, it is `null`.
+ *
+ * @throws {@link InvalidMessageError} When the list is empty, too long, repeats an id or holds an invalid one.
+ */
+function parseWebhookIds(ids: readonly string[] | undefined): readonly string[] | null {
+  if (ids === undefined) {
+    return null;
+  }
+
+  if (
+    ids.length === 0
+    || ids.length > MESSAGE_WEBHOOK_IDS_MAX
+  ) {
+    throw new InvalidMessageError(`webhookIds holds 1 to ${MESSAGE_WEBHOOK_IDS_MAX} ids`);
+  }
+
+  if (new Set(ids).size !== ids.length) {
+    throw new InvalidMessageError('webhookIds does not repeat an id');
+  }
+
+  return Object.freeze(ids.map((id) => requireIdentifier(
+    'webhook id',
+    id,
+  )));
 }
 
 /**
@@ -238,6 +280,9 @@ export class Message {
 
   readonly metadata: Readonly<Record<string, string>>;
 
+  /** The webhooks that receive the message's events, or `null` when every webhook of the account does. */
+  readonly webhookIds: readonly string[] | null;
+
   /** When the message was accepted, which is when it was created. */
   readonly acceptedAt: Date;
 
@@ -265,6 +310,7 @@ export class Message {
     this.content = properties.content;
     this.scheduledAt = properties.scheduledAt;
     this.metadata = properties.metadata;
+    this.webhookIds = properties.webhookIds;
     this.acceptedAt = acceptedAt;
 
     if (restored === undefined) {
@@ -285,7 +331,7 @@ export class Message {
   /**
    * Validates a draft and creates the message, `accepted` at `now`.
    *
-   * @throws {@link InvalidMessageError} When the id, the account, the schedule or the metadata is invalid.
+   * @throws {@link InvalidMessageError} When the id, the account, the schedule, the metadata or the webhook ids are invalid.
    * @throws {@link InvalidRecipientError} When the recipient does not parse for the channel.
    * @throws {@link InvalidContentError} When the content does not fit the channel's rules.
    */
@@ -318,6 +364,7 @@ export class Message {
           METADATA_LIMITS,
           (reason) => new InvalidMessageError(reason),
         ),
+        webhookIds: parseWebhookIds(draft.webhookIds),
       },
       now,
     );
@@ -328,7 +375,7 @@ export class Message {
    * guarding the state machine.
    *
    * @remarks
-   * The content is trusted as stored, since it was validated when the message was created; the
+   * The content and the webhook ids are trusted as stored, since it was validated when the message was created; the
    * recipient is parsed again for its channel, which leaves a normalised one unchanged. A restored
    * message has no events until it moves: {@link Message.events} then holds only the new ones.
    *
@@ -355,6 +402,7 @@ export class Message {
         content: snapshot.content,
         scheduledAt: snapshot.scheduledAt,
         metadata: snapshot.metadata,
+        webhookIds: snapshot.webhookIds === null ? null : Object.freeze([...snapshot.webhookIds]),
       },
       snapshot.acceptedAt,
       {

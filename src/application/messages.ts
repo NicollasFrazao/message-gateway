@@ -73,6 +73,7 @@ export function storedMessageOf(
     attempts: message.attempts,
     scheduledAt: message.scheduledAt,
     createdAt: message.acceptedAt,
+    webhookIds: message.webhookIds,
     events: message.events,
   };
 }

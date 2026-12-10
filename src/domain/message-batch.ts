@@ -5,7 +5,7 @@ import { IDENTIFIER_MAX_LENGTH } from './message.js';
 export const BATCH_MAX_ITEMS = 1000;
 
 /** The part of a batch item an invalid result points at, in camelCase; `null` for the item as a whole. */
-export type BatchItemField = 'recipient' | 'content' | 'idempotencyKey';
+export type BatchItemField = 'recipient' | 'content' | 'idempotencyKey' | `webhookIds/${number}`;
 
 /**
  * What became of one item of a batch.

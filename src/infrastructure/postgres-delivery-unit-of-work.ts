@@ -11,7 +11,7 @@ import { runInTransaction } from './transaction.js';
  */
 const LOAD_SQL = `
   SELECT id, account_id, channel, recipient, content, metadata, status, attempts, last_provider,
-         provider_message_id, scheduled_at, created_at
+         provider_message_id, scheduled_at, created_at, webhook_ids
     FROM messages
    WHERE id = $1 AND created_at = $2
      FOR UPDATE`;
@@ -23,7 +23,7 @@ const LOAD_SQL = `
  */
 const LOAD_MANY_SQL = `
   SELECT id, account_id, channel, recipient, content, metadata, status, attempts, last_provider,
-         provider_message_id, scheduled_at, created_at
+         provider_message_id, scheduled_at, created_at, webhook_ids
     FROM messages
    WHERE (id, created_at) IN (SELECT * FROM unnest($1::text[], $2::timestamptz[]))
    ORDER BY id, created_at
@@ -35,7 +35,7 @@ const LOAD_MANY_SQL = `
  */
 const LOAD_BY_PROVIDER_MESSAGE_SQL = `
   SELECT id, account_id, channel, recipient, content, metadata, status, attempts, last_provider,
-         provider_message_id, scheduled_at, created_at
+         provider_message_id, scheduled_at, created_at, webhook_ids
     FROM messages
    WHERE last_provider = $1 AND provider_message_id = $2
    ORDER BY created_at DESC
@@ -105,6 +105,7 @@ interface MessageRow {
   provider_message_id: string | null;
   scheduled_at: Date | null;
   created_at: Date;
+  webhook_ids: string[] | null;
 }
 
 /** Rebuilds the message of a row. */
@@ -117,6 +118,7 @@ function restore(row: MessageRow): Message {
     content: row.content,
     scheduledAt: row.scheduled_at,
     metadata: row.metadata,
+    webhookIds: row.webhook_ids,
     acceptedAt: row.created_at,
     status: row.status,
     attempts: row.attempts,

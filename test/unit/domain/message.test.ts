@@ -7,6 +7,7 @@ import {
 } from '../../../src/domain/errors.js';
 import {
   IDENTIFIER_MAX_LENGTH,
+  MESSAGE_WEBHOOK_IDS_MAX,
   METADATA_LIMITS,
   Message,
   PROVIDER_MESSAGE_ID_MAX_LENGTH,
@@ -14,6 +15,7 @@ import {
   type MessageStatus,
 } from '../../../src/domain/message.js';
 import { DeviceToken, EmailAddress, PhoneNumber } from '../../../src/domain/recipient.js';
+import { WEBHOOKS_PER_ACCOUNT_MAX } from '../../../src/domain/webhook.js';
 
 const NOW = new Date('2026-12-06T10:00:00.000Z');
 
@@ -228,6 +230,94 @@ describe('Message.create', () => {
       },
       NOW,
     ).id).toHaveLength(128);
+  });
+});
+
+describe('Message.create with webhook ids', () => {
+  const idsOf = (count: number): string[] => Array.from(
+    { length: count },
+    (
+      _item,
+      index,
+    ) => `wh_${index}`,
+  );
+
+  const createWith = (webhookIds: readonly string[] | undefined): Message => Message.create(
+    webhookIds === undefined ? smsDraft : {
+      ...smsDraft,
+      webhookIds,
+    },
+    NOW,
+  );
+
+  it('is null when the draft names no webhook', () => {
+    expect(createWith(undefined).webhookIds).toBeNull();
+  });
+
+  it('keeps 1 to 10 ids, in the order given, frozen', () => {
+    expect(createWith(['wh_1']).webhookIds).toEqual(['wh_1']);
+
+    const message = createWith([
+      'wh_b',
+      'wh_a',
+    ]);
+
+    expect(message.webhookIds).toEqual([
+      'wh_b',
+      'wh_a',
+    ]);
+
+    expect(Object.isFrozen(message.webhookIds)).toBe(true);
+    expect(createWith(idsOf(10)).webhookIds).toHaveLength(10);
+  });
+
+  it('does not share the array the draft gave', () => {
+    const ids = ['wh_1'];
+    const message = createWith(ids);
+
+    ids.push('wh_2');
+
+    expect(message.webhookIds).toEqual(['wh_1']);
+  });
+
+  it.each([
+    [
+      'an empty list',
+      [],
+    ],
+    [
+      '11 ids',
+      idsOf(11),
+    ],
+    [
+      'a repeated id',
+      [
+        'wh_1',
+        'wh_2',
+        'wh_1',
+      ],
+    ],
+    [
+      'an empty id',
+      [''],
+    ],
+    [
+      'an id with surrounding whitespace',
+      [' wh_1'],
+    ],
+    [
+      'an id over the maximum length',
+      ['a'.repeat(IDENTIFIER_MAX_LENGTH + 1)],
+    ],
+  ])('refuses %s', (
+    _case,
+    webhookIds,
+  ) => {
+    expect(() => createWith(webhookIds)).toThrow(InvalidMessageError);
+  });
+
+  it('allows as many ids as an account may have webhooks', () => {
+    expect(MESSAGE_WEBHOOK_IDS_MAX).toBe(WEBHOOKS_PER_ACCOUNT_MAX);
   });
 });
 
@@ -565,6 +655,7 @@ describe('Message.restore', () => {
     attempts: 2,
     lastProvider: 'sms_backup',
     providerMessageId: null,
+    webhookIds: null,
   } as const;
 
   it('rebuilds the message with its status, attempts and last provider, and no events', () => {
@@ -584,6 +675,28 @@ describe('Message.restore', () => {
     });
 
     expect(message.recipient).toEqual(PhoneNumber.parse('+5511987654321'));
+    expect(message.webhookIds).toBeNull();
+  });
+
+  it('keeps the stored webhook ids, in a frozen copy', () => {
+    const webhookIds = [
+      'wh_b',
+      'wh_a',
+    ];
+
+    const message = Message.restore({
+      ...snapshot,
+      webhookIds,
+    });
+
+    webhookIds.push('wh_c');
+
+    expect(message.webhookIds).toEqual([
+      'wh_b',
+      'wh_a',
+    ]);
+
+    expect(Object.isFrozen(message.webhookIds)).toBe(true);
   });
 
   it('keeps guarding the state machine, and records only the moves after the restore', () => {

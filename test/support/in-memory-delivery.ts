@@ -30,6 +30,7 @@ function snapshotOf(message: Message): MessageSnapshot {
     content: message.content,
     scheduledAt: message.scheduledAt,
     metadata: message.metadata,
+    webhookIds: message.webhookIds,
     acceptedAt: message.acceptedAt,
     status: message.status,
     attempts: message.attempts,

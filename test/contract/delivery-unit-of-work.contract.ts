@@ -529,4 +529,68 @@ export const deliveryUnitOfWorkContract: readonly ContractCase<DeliveryUnitOfWor
       expect(await events(keyOf(message))).toEqual(message.events);
     },
   },
+  {
+    name: 'restores the webhook ids of a message, or null, through every load',
+    check: async ({
+      unitOfWork,
+      accountId,
+      add,
+    }) => {
+      const webhookIds = [
+        'wh_b',
+        'wh_a',
+      ];
+
+      const providerMessageId = `pm-${randomUUID()}`;
+
+      const named = newMessage(
+        accountId,
+        { draft: { webhookIds } },
+      );
+
+      const unnamed = newMessage(accountId);
+
+      await add(named);
+      await add(unnamed);
+
+      await unitOfWork.run(async (scope) => {
+        const stored = await scope.load(keyOf(named));
+
+        stored?.startAttempt(
+          LATER,
+          'sms_primary',
+        );
+
+        stored?.markSent(
+          LATEST,
+          providerMessageId,
+        );
+
+        if (stored !== null) {
+          await scope.save(stored);
+        }
+      });
+
+      const loaded = await unitOfWork.run(async (scope) => scope.load(keyOf(named)));
+
+      const loadedMany = await unitOfWork.run(async (scope) => scope.loadMany([
+        keyOf(named),
+        keyOf(unnamed),
+      ]));
+
+      const byProvider = await unitOfWork.run(async (scope) => scope.loadByProviderMessage({
+        provider: 'sms_primary',
+        providerMessageId,
+      }));
+
+      expect(loaded?.webhookIds).toEqual(webhookIds);
+
+      expect(loadedMany.map((message) => message?.webhookIds)).toEqual([
+        webhookIds,
+        null,
+      ]);
+
+      expect(byProvider?.webhookIds).toEqual(webhookIds);
+    },
+  },
 ];
