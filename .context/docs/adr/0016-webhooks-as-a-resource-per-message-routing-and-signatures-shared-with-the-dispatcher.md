@@ -41,12 +41,16 @@ verifies them.
 
 1. **A scheme of their own** for webhooks.
 2. **The scheme of the provider callbacks** ([ADR 0014](0014-provider-callbacks-signed-with-hmac-over-the-timestamp-and-raw-body.md)):
-   HMAC-SHA256 over `${timestamp}.${rawBody}`, written `sha256=<hex>`, through the one
-   `CallbackSignatures` port and its `node:crypto` adapter.
+   HMAC-SHA256 over `${timestamp}.${rawBody}`, sent as two headers, `X-Callback-Timestamp` and
+   `X-Callback-Signature: sha256=<hex>`, through the one `CallbackSignatures` port.
+3. **The request format of [sqs-webhook-dispatcher](https://github.com/NicollasFrazao/sqs-webhook-dispatcher)**,
+   another service of this portfolio: the same HMAC-SHA256 over `<t>.<raw body>`, in one header,
+   `X-Webhook-Signature: t=<unix seconds>,v1=<hex>`, with one more `v1=` entry per extra valid
+   secret, next to `X-Webhook-Id`, `X-Webhook-Event` and `X-Webhook-Attempt`.
 
 ## Decision
 
-Registration option 3, routing option 2, signature option 2.
+Registration option 3, routing option 2, signature option 3.
 
 ### Webhooks as a resource
 
@@ -94,12 +98,29 @@ is, makes a disable or a delete take effect at once, and bounds the fan-out at 1
 
 ### Signatures shared with the dispatcher
 
-A webhook delivery is signed as a provider callback is: HMAC-SHA256 of `${timestamp}.${rawBody}`,
-in hex, through the same `CallbackSignatures` port (`hmacCallbackSignatures`). During the overlap of a
-rotation the delivery carries **one signature per valid secret** (`Webhook.secretsAt(now)`, the
-current one first), so a receiver verifies with whichever it holds. A receiver refuses a timestamp
-too far from its clock, as the gateway does for providers. One implementation means one place to get
-the constant-time comparison and the encoding right, and one recipe for clients to follow.
+A webhook delivery carries the headers of sqs-webhook-dispatcher (#6):
+
+```
+X-Webhook-Id: <event id>            the same on every attempt and every webhook, to deduplicate
+X-Webhook-Event: <event type>       message.<status>
+X-Webhook-Attempt: <n>              from 1
+X-Webhook-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<raw body>">[,v1=<hex>]
+```
+
+During the overlap of a rotation the header carries **one `v1` entry per valid secret**
+(`Webhook.secretsAt(now)`, the current one first), so a receiver verifies with whichever it holds.
+A receiver refuses a `t` too far from its clock. The gateway exports the dispatcher's verifier
+contract, `verify(secret, rawBody, header, { toleranceSeconds, nowSeconds })`, so one receiver works
+for both services.
+
+**Why it differs from ADR 0014.** The HMAC is the same: SHA-256 over `<timestamp>.<raw body>`,
+compared in constant time. Only the framing differs. The provider callbacks imitate what a provider
+sends to the gateway, a timestamp header and a `sha256=` signature header, and the gateway is the
+only party that verifies them. Webhooks are what the gateway sends to its clients, and a client that
+already receives the dispatcher's events should not need a second verifier. The `t=,v1=` form also
+carries several signatures in one header, which a rotation needs and `sha256=<hex>` cannot express.
+So the webhooks sign through a port of their own, `WebhookSignatures`, built in the delivery phase
+(#90), and `CallbackSignatures` stays as ADR 0014 left it.
 
 ## Consequences
 
@@ -112,7 +133,8 @@ the constant-time comparison and the encoding right, and one recipe for clients 
   `webhooks` table is reading every client's signing secret; see [security.md](../security.md).
 - Routing at dispatch means the set of receivers of a message's events may change while it is in
   flight. That is the intent; a client that needs a fixed set does not change its webhooks meanwhile.
-- The signing scheme cannot change for webhooks without changing it for the provider callbacks too,
-  or splitting the port again.
+- Two framings of one HMAC live side by side: `CallbackSignatures` for the provider callbacks
+  (ADR 0014) and `WebhookSignatures` for the webhooks. Each can change without the other. The
+  webhooks' can change only together with sqs-webhook-dispatcher, since receivers are shared.
 - What is decided here for the dispatcher (routing at dispatch, the guard before each delivery, one
   signature per valid secret) is implemented with it, in the webhook delivery phase.
