@@ -268,8 +268,9 @@ Where it can fail, and what follows:
 The target design, recorded here so each phase fits into it; the details land with the phases
 (umbrella issue #1). The submission half, the rate limits, the backpressure and the drain with its
 retries and expiry, the circuit breakers with the failover they drive, and the bulkheads per
-provider, exist (above); the status
-webhooks do not yet.
+provider, exist (above); webhooks can be registered at `/v1/webhooks`
+([ADR 0016](adr/0016-webhooks-as-a-resource-per-message-routing-and-signatures-shared-with-the-dispatcher.md)),
+but status webhooks are not delivered yet.
 
 ```
 POST (submit a message, Idempotency-Key)

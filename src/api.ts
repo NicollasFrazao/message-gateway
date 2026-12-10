@@ -1,6 +1,6 @@
 // Composition root of the API process: reads the configuration, opens the
 // pool and the Redis client, wires the repositories, the authenticator, the rate limits, the
-// backpressure, the provider callbacks and the probes into the HTTP app, and listens. The HTTP layer reaches the infrastructure only
+// backpressure, the provider callbacks, the webhooks and the probes into the HTTP app, and listens. The HTTP layer reaches the infrastructure only
 // through what this file hands it.
 import { Authenticator } from './application/authenticate.js';
 import { getAccount } from './application/get-account.js';
@@ -8,10 +8,12 @@ import { messageBatchUseCases } from './application/message-batches.js';
 import { messageUseCases } from './application/messages.js';
 import { optOutUseCases } from './application/opt-outs.js';
 import { providerCallbackUseCases } from './application/provider-callbacks.js';
+import { webhookUseCases } from './application/webhooks.js';
 import { loadConfig } from './config.js';
 import { buildApp } from './http/app.js';
 import { cryptoKeyGenerator, uuidIdGenerator } from './infrastructure/crypto-key-generator.js';
 import { createPool, pingDatabase } from './infrastructure/database.js';
+import { DnsWebhookDestinationGuard } from './infrastructure/dns-webhook-destination-guard.js';
 import { hmacCallbackSignatures } from './infrastructure/hmac-callback-signatures.js';
 import { PostgresAccountRepository } from './infrastructure/postgres-account-repository.js';
 import { PostgresApiKeyRepository } from './infrastructure/postgres-api-key-repository.js';
@@ -22,6 +24,7 @@ import { PostgresOptOutRepository } from './infrastructure/postgres-opt-out-repo
 import { PostgresQueueStats } from './infrastructure/postgres-queue-stats.js';
 import { InProcessMetrics } from './infrastructure/in-process-metrics.js';
 import { PostgresSubmissionUnitOfWork } from './infrastructure/postgres-submission-unit-of-work.js';
+import { PostgresWebhookRepository } from './infrastructure/postgres-webhook-repository.js';
 import { createRedis, pingRedis } from './infrastructure/redis.js';
 import { RedisRateLimiter } from './infrastructure/redis-rate-limiter.js';
 import { systemClock } from './infrastructure/system-clock.js';
@@ -39,6 +42,9 @@ const redis = createRedis(config.redis);
 const accounts = new PostgresAccountRepository(pool);
 const optOuts = new PostgresOptOutRepository(pool);
 const unitOfWork = new PostgresSubmissionUnitOfWork(pool);
+
+// Only development may register a webhook at http://localhost, which the guard then lets through.
+const allowLocalhost = config.nodeEnv === 'development';
 
 const authenticator = new Authenticator({
   apiKeys: new PostgresApiKeyRepository(pool),
@@ -93,6 +99,14 @@ const app = buildApp({
       provider.callbackSecret,
     ])),
     timestampToleranceSeconds: config.callbackTimestampToleranceSeconds,
+  }),
+  webhooks: webhookUseCases({
+    webhooks: new PostgresWebhookRepository(pool),
+    guard: new DnsWebhookDestinationGuard({ allowLocalhostLoopback: allowLocalhost }),
+    clock: systemClock,
+    ids: uuidIdGenerator,
+    keys: cryptoKeyGenerator,
+    urlRules: { allowLocalhost },
   }),
   digest: (text) => cryptoKeyGenerator.sha256(text),
   probes: {

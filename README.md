@@ -8,7 +8,8 @@ limits, and signed status webhooks.
 Work in progress; the plan is in the [issues](https://github.com/NicollasFrazao/message-gateway/issues).
 Today the service has its foundation and the HTTP baseline: accounts with API keys, Bearer
 authentication, problem details, request ids, snake_case JSON, strict validation, an OpenAPI 3.1
-document, liveness and readiness checks, opt-outs, and idempotent message submission that stores
+document, liveness and readiness checks, opt-outs, webhook registration (the endpoints status events
+will be posted to, each with its signing secret), and idempotent message submission that stores
 each message with its outbox record in one transaction. The worker drains the outbox through
 simulated providers, with retries, expiry and a graceful shutdown.
 
@@ -83,6 +84,12 @@ example), are in [architecture.md](.context/docs/architecture.md#configuration).
 | `GET` | `/v1/messages/{id}/events` | Bearer | the message's status history, oldest first, paginated (`limit`, `cursor`), with `ETag`; `404` for another account's |
 | `POST` | `/v1/message-batches` | Bearer | submits 1 to 1000 messages, each with an optional key of its own; needs `Idempotency-Key`: `201` with `Location` and each item's outcome (`accepted`, `rejected`, `replayed` or `invalid` with problem details), never `207` |
 | `GET` | `/v1/message-batches/{id}` | Bearer | one batch with the outcome of each item, with `ETag`; `404` for another account's; its messages are `GET /v1/messages?batch_id=` |
+| `POST` | `/v1/webhooks` | Bearer | registers a webhook (`url`, `events`, `enabled`): `201` with its signing `secret`, shown only here; at most 10 per account; `422` for a URL that reaches a private or reserved address |
+| `GET` | `/v1/webhooks` | Bearer | the account's webhooks, paginated, without their secrets, with `ETag` |
+| `GET` | `/v1/webhooks/{id}` | Bearer | one webhook, without its secret, with its strong `ETag`; `404` for another account's |
+| `PATCH` | `/v1/webhooks/{id}` | Bearer | a JSON Merge Patch; needs `If-Match`: `200`, `412` for a stale `ETag`, `428` without one |
+| `DELETE` | `/v1/webhooks/{id}` | Bearer | `204`, then `404` |
+| `POST` | `/v1/webhooks/{id}/secret-rotations` | Bearer | `200` with a new `secret`; the old one keeps signing for 24 hours |
 
 `GET /health` was replaced by `/health/live` and `/health/ready`. Errors are
 `application/problem+json` with a stable `code` and the `request_id`; bodies are snake_case JSON. The

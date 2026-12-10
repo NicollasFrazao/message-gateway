@@ -8,7 +8,8 @@ import { messageBatchUseCases } from '../../../src/application/message-batches.j
 import { messageUseCases } from '../../../src/application/messages.js';
 import { optOutUseCases } from '../../../src/application/opt-outs.js';
 import { providerCallbackUseCases } from '../../../src/application/provider-callbacks.js';
-import type { Clock, Metrics, QueueStats, RateLimiter } from '../../../src/application/ports.js';
+import type { Clock, Metrics, QueueStats, RateLimiter, WebhookDestinationGuard } from '../../../src/application/ports.js';
+import { webhookUseCases } from '../../../src/application/webhooks.js';
 import type { RateLimit } from '../../../src/domain/account.js';
 import { buildApp, type AppDependencies } from '../../../src/http/app.js';
 import { cryptoKeyGenerator, uuidIdGenerator } from '../../../src/infrastructure/crypto-key-generator.js';
@@ -22,9 +23,11 @@ import { PostgresMessageRepository } from '../../../src/infrastructure/postgres-
 import { PostgresOptOutRepository } from '../../../src/infrastructure/postgres-opt-out-repository.js';
 import { PostgresQueueStats } from '../../../src/infrastructure/postgres-queue-stats.js';
 import { PostgresSubmissionUnitOfWork } from '../../../src/infrastructure/postgres-submission-unit-of-work.js';
+import { PostgresWebhookRepository } from '../../../src/infrastructure/postgres-webhook-repository.js';
 import { pingRedis } from '../../../src/infrastructure/redis.js';
 import { RedisRateLimiter } from '../../../src/infrastructure/redis-rate-limiter.js';
 import { systemClock } from '../../../src/infrastructure/system-clock.js';
+import { fakeDestinationGuard } from '../../support/fakes.js';
 import { testRedis } from '../helpers.js';
 import { ConformantClient } from './openapi-conformance.js';
 
@@ -80,6 +83,8 @@ interface IntegrationAppOptions {
    * reaches when left out.
    */
   maxQueueLagSeconds?: number;
+  /** Tells whether a webhook URL may be called; one that allows every host, without resolving it, when left out. */
+  guard?: WebhookDestinationGuard;
 }
 
 /**
@@ -167,6 +172,14 @@ export async function integrationApp(
         ],
       ]),
       timestampToleranceSeconds: CALLBACK_TOLERANCE_SECONDS,
+    }),
+    webhooks: webhookUseCases({
+      webhooks: new PostgresWebhookRepository(pool),
+      guard: options.guard ?? fakeDestinationGuard(),
+      clock: options.clock ?? systemClock,
+      ids: uuidIdGenerator,
+      keys: cryptoKeyGenerator,
+      urlRules: { allowLocalhost: false },
     }),
     digest: (text) => cryptoKeyGenerator.sha256(text),
     probes: {
