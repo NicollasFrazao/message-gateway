@@ -7,7 +7,7 @@ import type { Message, MessageEvent, MessageStatus } from '../domain/message.js'
 import type { OptOut } from '../domain/opt-out.js';
 import type { ProviderResult } from '../domain/retry-policy.js';
 import type { RoutePlan } from '../domain/routing.js';
-import type { Webhook } from '../domain/webhook.js';
+import type { Webhook, WebhookEventType } from '../domain/webhook.js';
 
 /** Where accounts are stored. */
 export interface AccountRepository {
@@ -544,6 +544,80 @@ export interface MessageBatchRepository {
   ): Promise<StoredMessageBatch | null>;
 }
 
+/**
+ * A message as a webhook delivery carries it: the API's representation of a message, without its
+ * events, in snake_case.
+ *
+ * @remarks
+ * Equal to the body of `GET /v1/messages/{id}` without `events`. `metadata` and push `data` are the
+ * client's free-form maps and keep their keys as the client wrote them.
+ */
+export interface WebhookMessage {
+  readonly id: string;
+  readonly status: MessageStatus;
+  readonly channel: Channel;
+  readonly recipient: string;
+  readonly content: MessageSummary['content'];
+  readonly metadata: Readonly<Record<string, string>>;
+  readonly scheduled_at: string | null;
+  readonly attempts: number;
+  readonly created_at: string;
+  readonly webhook_ids: string[] | null;
+}
+
+/** The body a webhook delivery posts, in snake_case: which event, when it happened, and the message. */
+export interface WebhookPayload {
+  /** The event id, the same for every webhook that receives the event. */
+  readonly id: string;
+  readonly event: WebhookEventType;
+  /** When the status changed, as an ISO 8601 string. */
+  readonly created_at: string;
+  readonly data: { readonly message: WebhookMessage };
+}
+
+/** Where a webhook delivery stands: owed, done, given up, or called off by the webhook's delete. */
+export type WebhookDeliveryStatus = 'pending' | 'delivered' | 'failed' | 'cancelled';
+
+/** A delivery a status event owes one webhook; it is stored `pending`, with no attempt yet. */
+export interface NewWebhookDelivery {
+  readonly id: string;
+  readonly accountId: string;
+  readonly webhookId: string;
+  /** The id of the status event, the same for every webhook that receives it. */
+  readonly eventId: string;
+  readonly eventType: WebhookEventType;
+  readonly messageId: string;
+  /** The creation time of the message, which is part of its key. */
+  readonly messageCreatedAt: Date;
+  readonly payload: WebhookPayload;
+  /** When the delivery becomes due. */
+  readonly availableAt: Date;
+  readonly createdAt: Date;
+}
+
+/** Reads, inside a transaction, the webhooks a status event may be delivered to. */
+export interface LiveWebhookReader {
+  /**
+   * Returns every live webhook of these accounts, disabled ones included, deleted ones left out, in one
+   * read; nothing is read for an empty list.
+   *
+   * @remarks
+   * The webhooks read stay locked against a concurrent delete until the transaction ends, so a delete
+   * that follows sees the deliveries this transaction writes for them.
+   */
+  liveOf(accountIds: readonly string[]): Promise<Webhook[]>;
+}
+
+/** Writes, inside a transaction, the deliveries the status events owe their webhooks. */
+export interface WebhookDeliveryWriter {
+  /**
+   * Stores every delivery with one write, whatever their number; nothing is written for an empty list.
+   *
+   * @throws Whatever the store throws when a delivery id is taken or a webhook does not exist.
+   */
+  addMany(deliveries: readonly NewWebhookDelivery[]): Promise<void>;
+}
+
 /** The repositories a submission uses, all bound to one transaction. */
 export interface SubmissionScope {
   readonly messages: MessageRepository;
@@ -551,6 +625,10 @@ export interface SubmissionScope {
   readonly outbox: Outbox;
   readonly optOuts: OptOutRepository;
   readonly batches: MessageBatchRepository;
+  /** The live webhooks of the accounts, for the receivers of the events the submission records. */
+  readonly webhooks: LiveWebhookReader;
+  /** The deliveries the events the submission records owe their webhooks. */
+  readonly webhookDeliveries: WebhookDeliveryWriter;
 }
 
 /**
@@ -643,6 +721,12 @@ export interface DeliveryScope {
    * @throws Whatever the store throws.
    */
   saveMany(messages: readonly Message[]): Promise<void>;
+
+  /** The live webhooks of the accounts, for the receivers of the events the delivery records. */
+  readonly webhooks: LiveWebhookReader;
+
+  /** The deliveries the events the delivery records owe their webhooks. */
+  readonly webhookDeliveries: WebhookDeliveryWriter;
 }
 
 /**

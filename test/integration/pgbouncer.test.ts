@@ -10,11 +10,12 @@ import { PostgresIdempotencyStore } from '../../src/infrastructure/postgres-idem
 import { PostgresMessageRepository } from '../../src/infrastructure/postgres-message-repository.js';
 import { PostgresOptOutRepository } from '../../src/infrastructure/postgres-opt-out-repository.js';
 import { PostgresSubmissionUnitOfWork } from '../../src/infrastructure/postgres-submission-unit-of-work.js';
+import { PostgresWebhookRepository } from '../../src/infrastructure/postgres-webhook-repository.js';
 import { idempotencyStoreContract } from '../contract/idempotency-store.contract.js';
 import { messageQueueContract } from '../contract/message-queue.contract.js';
 import { submissionUnitOfWorkContract } from '../contract/submission-unit-of-work.contract.js';
 import { FakeClock } from '../support/fakes.js';
-import { createScratchDatabase, pgbouncerPool, testPool } from './helpers.js';
+import { committedDeliveries, createScratchDatabase, pgbouncerPool, testPool } from './helpers.js';
 import { integrationApp, type IntegrationApp } from './http/setup.js';
 import { postgresQueueFixture } from './message-queue-fixture.js';
 
@@ -111,6 +112,11 @@ describe.skipIf(pgbouncerUrl === '')('through PgBouncer in transaction mode', ()
         idempotency: new PostgresIdempotencyStore(bouncer),
         optOuts: new PostgresOptOutRepository(bouncer),
         entriesOf,
+        webhooks: new PostgresWebhookRepository(direct),
+        deliveries: async (messageId) => committedDeliveries(
+          direct,
+          messageId,
+        ),
       });
     });
   });

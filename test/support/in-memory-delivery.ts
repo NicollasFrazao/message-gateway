@@ -1,5 +1,7 @@
 import type { DeliveryScope, DeliveryUnitOfWork, MessageKey } from '../../src/application/ports.js';
 import { Message, type MessageEvent, type MessageSnapshot } from '../../src/domain/message.js';
+import { InMemoryWebhookRepository } from './in-memory-repositories.js';
+import { InMemoryWebhookDeliveries } from './in-memory-webhook-deliveries.js';
 
 /** A message as the in-memory store keeps it: what `restore` needs, and every event, oldest first. */
 export interface DeliveryRecord {
@@ -39,6 +41,12 @@ function snapshotOf(message: Message): MessageSnapshot {
   };
 }
 
+/** The webhook stores a delivery unit of work reads and commits into; each is new when left out. */
+export interface InMemoryDeliveryWebhookStores {
+  readonly webhooks?: InMemoryWebhookRepository;
+  readonly webhookDeliveries?: InMemoryWebhookDeliveries;
+}
+
 /**
  * Messages in a `Map`, changed only by runs that resolve: a run's saves are staged and applied when
  * it resolves, and dropped when it throws. Runs take turns, as the row lock makes deliveries of one
@@ -48,10 +56,21 @@ export class InMemoryDeliveryUnitOfWork implements DeliveryUnitOfWork {
   /** Every stored message, by id and creation time. */
   readonly records = new Map<string, DeliveryRecord>();
 
+  /** The webhooks the scope reads the live ones of. */
+  readonly webhooks: InMemoryWebhookRepository;
+
+  /** The deliveries committed runs wrote. */
+  readonly webhookDeliveries: InMemoryWebhookDeliveries;
+
   /** How many runs committed. */
   commits = 0;
 
   #turn: Promise<unknown> = Promise.resolve();
+
+  constructor(stores: InMemoryDeliveryWebhookStores = {}) {
+    this.webhooks = stores.webhooks ?? new InMemoryWebhookRepository();
+    this.webhookDeliveries = stores.webhookDeliveries ?? new InMemoryWebhookDeliveries();
+  }
 
   /** Stores a new message, with every event it recorded. */
   add(message: Message): void {
@@ -80,6 +99,7 @@ export class InMemoryDeliveryUnitOfWork implements DeliveryUnitOfWork {
 
   async #runNow<Result>(work: (scope: DeliveryScope) => Promise<Result>): Promise<Result> {
     const staged = new Map<string, DeliveryRecord>();
+    const stagedDeliveries = new InMemoryWebhookDeliveries();
     const saved = new WeakMap<Message, number>();
 
     const read = (key: string): DeliveryRecord | undefined => staged.get(key) ?? this.records.get(key);
@@ -149,6 +169,18 @@ export class InMemoryDeliveryUnitOfWork implements DeliveryUnitOfWork {
 
         resolve();
       }),
+      webhooks: { liveOf: (accountIds) => this.webhooks.liveOf(accountIds) },
+      webhookDeliveries: {
+        addMany: async (deliveries) => {
+          const stored = new Set(this.webhookDeliveries.rows.map((row) => row.id));
+
+          if (deliveries.some((delivery) => stored.has(delivery.id))) {
+            throw new Error('duplicate webhook delivery id');
+          }
+
+          await stagedDeliveries.addMany(deliveries);
+        },
+      },
     };
 
     const result = await work(scope);
@@ -163,6 +195,7 @@ export class InMemoryDeliveryUnitOfWork implements DeliveryUnitOfWork {
       );
     }
 
+    this.webhookDeliveries.rows.push(...stagedDeliveries.rows);
     this.commits += 1;
 
     return result;

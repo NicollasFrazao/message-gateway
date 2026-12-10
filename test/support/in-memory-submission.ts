@@ -19,7 +19,8 @@ import type {
 } from '../../src/application/ports.js';
 import type { MessageBatch } from '../../src/domain/message-batch.js';
 import type { Message } from '../../src/domain/message.js';
-import { InMemoryOptOutRepository } from './in-memory-repositories.js';
+import { InMemoryOptOutRepository, InMemoryWebhookRepository } from './in-memory-repositories.js';
+import { InMemoryWebhookDeliveries } from './in-memory-webhook-deliveries.js';
 
 /** The key of a message, as the table's primary key makes it: id and creation time. */
 function messageKey(
@@ -464,6 +465,9 @@ export interface InMemorySubmissionStores {
   outbox: InMemoryOutbox;
   optOuts: OptOutRepository;
   batches: InMemoryMessageBatchRepository;
+  /** The webhooks the scope reads the live ones of. */
+  webhooks: InMemoryWebhookRepository;
+  webhookDeliveries: InMemoryWebhookDeliveries;
 }
 
 /**
@@ -487,6 +491,8 @@ export class InMemorySubmissionUnitOfWork implements SubmissionUnitOfWork {
       outbox: stores.outbox ?? new InMemoryOutbox(),
       optOuts: stores.optOuts ?? new InMemoryOptOutRepository(),
       batches: stores.batches ?? new InMemoryMessageBatchRepository(),
+      webhooks: stores.webhooks ?? new InMemoryWebhookRepository(),
+      webhookDeliveries: stores.webhookDeliveries ?? new InMemoryWebhookDeliveries(),
     };
   }
 
@@ -499,6 +505,7 @@ export class InMemorySubmissionUnitOfWork implements SubmissionUnitOfWork {
       idempotency: new InMemoryIdempotencyStore(),
       outbox: new InMemoryOutbox(),
       batches: new InMemoryMessageBatchRepository(),
+      webhookDeliveries: new InMemoryWebhookDeliveries(),
     };
 
     const { stores } = this;
@@ -633,6 +640,18 @@ export class InMemorySubmissionUnitOfWork implements SubmissionUnitOfWork {
           id,
         ),
       },
+      webhooks: { liveOf: (accountIds) => stores.webhooks.liveOf(accountIds) },
+      webhookDeliveries: {
+        addMany: async (deliveries) => {
+          const stored = new Set(stores.webhookDeliveries.rows.map((row) => row.id));
+
+          if (deliveries.some((delivery) => stored.has(delivery.id))) {
+            throw new Error('duplicate webhook delivery id');
+          }
+
+          await staged.webhookDeliveries.addMany(deliveries);
+        },
+      },
     };
 
     try {
@@ -653,6 +672,7 @@ export class InMemorySubmissionUnitOfWork implements SubmissionUnitOfWork {
       }
 
       stores.outbox.entries.push(...staged.outbox.entries);
+      stores.webhookDeliveries.rows.push(...staged.webhookDeliveries.rows);
 
       for (const [
         key,

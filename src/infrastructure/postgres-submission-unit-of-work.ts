@@ -5,6 +5,7 @@ import { PostgresMessageBatchRepository } from './postgres-message-batch-reposit
 import { PostgresMessageRepository } from './postgres-message-repository.js';
 import { PostgresOptOutRepository } from './postgres-opt-out-repository.js';
 import { PostgresOutbox } from './postgres-outbox.js';
+import { PostgresLiveWebhookReader, PostgresWebhookDeliveryWriter } from './postgres-webhook-deliveries.js';
 import { runInTransaction } from './transaction.js';
 
 /**
@@ -33,6 +34,8 @@ export class PostgresSubmissionUnitOfWork implements SubmissionUnitOfWork {
         outbox: new PostgresOutbox(client),
         optOuts: new PostgresOptOutRepository(client),
         batches: new PostgresMessageBatchRepository(client),
+        webhooks: new PostgresLiveWebhookReader(client),
+        webhookDeliveries: new PostgresWebhookDeliveryWriter(client),
       }),
     );
   }

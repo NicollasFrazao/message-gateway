@@ -1,7 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ApplicationError } from '../../../src/application/errors.js';
+import { representationSourceOf, webhookPayload } from '../../../src/application/message-representation.js';
 import { AUTHORIZED, GOOD_KEY, testApp, UNLIMITED } from '../../support/http.js';
-import { InMemorySubmissionUnitOfWork } from '../../support/in-memory-submission.js';
+import { InMemoryMessageRepository, InMemorySubmissionUnitOfWork } from '../../support/in-memory-submission.js';
 
 const OTHER_KEY = `mgw_${'O'.repeat(43)}`;
 
@@ -481,5 +482,117 @@ describe('GET /v1/messages/{id}', () => {
     });
 
     expect(theirs.statusCode).toBe(404);
+  });
+});
+
+describe('the webhook payload of a message', () => {
+  /** Registers a webhook for the account of the good key and gives its id. */
+  async function registerWebhook(app: ReturnType<typeof testApp>): Promise<string> {
+    const response = await app.inject({
+      method: 'POST',
+      url: '/v1/webhooks',
+      headers: AUTHORIZED,
+      payload: { url: 'https://hooks.example.com/pinned' },
+    });
+
+    return response.json<{ id: string }>().id;
+  }
+
+  it.each([
+    [
+      'an e-mail without HTML, named webhooks',
+      {
+        channel: 'email',
+        recipient: 'Jane@Example.com',
+        content: {
+          subject: 'Hello',
+          text: 'Hi',
+        },
+        metadata: { orderId: 'A-1' },
+      },
+      true,
+    ],
+    [
+      'a scheduled SMS with camelCase metadata',
+      {
+        ...SMS,
+        scheduled_at: '2026-12-08T09:30:00-03:00',
+      },
+      false,
+    ],
+    [
+      'a push with camelCase data keys',
+      {
+        channel: 'push',
+        recipient: 'd'.repeat(64),
+        content: {
+          title: 'Hi',
+          body: 'There',
+          data: {
+            deepLink: 'app://orders/1',
+            snake_key: 'kept',
+          },
+        },
+      },
+      false,
+    ],
+  ])('carries %s exactly as GET /v1/messages/{id} answers it, without events', async (
+    _name,
+    payload,
+    namesWebhook,
+  ) => {
+    const inserted = vi.spyOn(
+      InMemoryMessageRepository.prototype,
+      'insert',
+    );
+
+    const app = testApp();
+    const webhookIds = namesWebhook ? [await registerWebhook(app)] : undefined;
+
+    const created = await app.inject({
+      method: 'POST',
+      url: '/v1/messages',
+      headers: {
+        ...AUTHORIZED,
+        'idempotency-key': 'pinned',
+      },
+      payload: {
+        ...payload,
+        webhook_ids: webhookIds,
+      },
+    });
+
+    expect(created.statusCode).toBe(201);
+
+    const read = await app.inject({
+      method: 'GET',
+      url: String(created.headers.location),
+      headers: AUTHORIZED,
+    });
+
+    const {
+      events,
+      ...representation
+    } = read.json<Record<string, unknown>>();
+
+    const [message] = inserted.mock.calls.at(-1) ?? [];
+
+    inserted.mockRestore();
+
+    expect(events).toBeInstanceOf(Array);
+
+    if (message === undefined) {
+      throw new Error('no message was inserted');
+    }
+
+    const body = webhookPayload({
+      eventId: 'evt-1',
+      eventType: 'message.queued',
+      at: new Date('2026-12-07T10:00:00.000Z'),
+      message: representationSourceOf(message),
+    });
+
+    expect(JSON.parse(JSON.stringify(body.data.message))).toEqual(representation);
+    expect(representation).toMatchObject({ webhook_ids: webhookIds ?? null });
   });
 });

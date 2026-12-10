@@ -10,12 +10,18 @@ import type {
 import { OptOut } from '../../src/domain/opt-out.js';
 import { ACCEPTED_AT, newMessage, preparedResponse } from '../support/messages.js';
 import type { ContractCase } from './contract-case.js';
+import {
+  checkCommittedDeliveries,
+  checkLiveOf,
+  deliveriesTo,
+  storeWebhook,
+  type WebhookScopeFixture,
+  writeInOneStatement,
+} from './webhook-scope.js';
 
 /** What the contract needs from each adapter's test file. */
-export interface SubmissionUnitOfWorkFixture {
+export interface SubmissionUnitOfWorkFixture extends WebhookScopeFixture {
   unitOfWork: SubmissionUnitOfWork;
-  /** Makes an account the rows can belong to, and gives its id. */
-  existingAccount: () => Promise<string>;
   /** Reads what committed, outside any transaction. */
   messages: MessageRepository;
   /** Reads what committed, outside any transaction. */
@@ -242,6 +248,89 @@ export const submissionUnitOfWorkContract: readonly ContractCase<SubmissionUnitO
         accountId,
         'held',
       ))).toBe(true);
+    },
+  },
+  {
+    name: 'reads the live webhooks of the accounts, disabled ones included, deleted ones and other accounts left out',
+    check: async (fixture) => {
+      await checkLiveOf(
+        fixture,
+        async (work) => fixture.unitOfWork.run(work),
+      );
+    },
+  },
+  {
+    name: 'writes many webhook deliveries with one statement, committed with the message',
+    check: async (fixture) => {
+      const accountId = await fixture.existingAccount();
+      const message = newMessage(accountId);
+
+      const webhooks = [
+        await storeWebhook(
+          fixture.webhooks,
+          accountId,
+        ),
+        await storeWebhook(
+          fixture.webhooks,
+          accountId,
+        ),
+        await storeWebhook(
+          fixture.webhooks,
+          accountId,
+        ),
+      ];
+
+      const deliveries = deliveriesTo(
+        message,
+        webhooks,
+      );
+
+      await fixture.unitOfWork.run(async (scope) => {
+        await scope.messages.insert(message);
+
+        await writeInOneStatement(
+          fixture,
+          scope,
+          deliveries,
+        );
+      });
+
+      await checkCommittedDeliveries(
+        fixture,
+        message,
+        deliveries,
+      );
+    },
+  },
+  {
+    name: 'leaves no webhook delivery when the work throws',
+    check: async (fixture) => {
+      const accountId = await fixture.existingAccount();
+      const message = newMessage(accountId);
+      const failure = new Error('the event could not be recorded');
+
+      const webhook = await storeWebhook(
+        fixture.webhooks,
+        accountId,
+      );
+
+      await expect(fixture.unitOfWork.run(async (scope) => {
+        await scope.messages.insert(message);
+
+        await scope.webhookDeliveries.addMany(deliveriesTo(
+          message,
+          [webhook],
+        ));
+
+        throw failure;
+      })).rejects.toBe(failure);
+
+      expect(await fixture.messages.findById(
+        accountId,
+        message.id,
+      )).toBeNull();
+
+      expect(await fixture.deliveries(message.id)).toEqual([]);
     },
   },
 ];

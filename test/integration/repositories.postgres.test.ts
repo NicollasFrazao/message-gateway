@@ -26,7 +26,7 @@ import { submissionUnitOfWorkContract } from '../contract/submission-unit-of-wor
 import { webhookRepositoryContract } from '../contract/webhook-repository.contract.js';
 import { FakeClock } from '../support/fakes.js';
 import { newMessage } from '../support/messages.js';
-import { testPool } from './helpers.js';
+import { committedDeliveries, recording, testPool, writesDeliveries } from './helpers.js';
 
 const pool = testPool();
 
@@ -152,13 +152,28 @@ describe('Outbox in PostgreSQL', () => {
 
 describe('SubmissionUnitOfWork in PostgreSQL', () => {
   it.each(submissionUnitOfWorkContract)('$name', async ({ check }) => {
+    let deliveryStatements = 0;
+
+    const recorded = recording(
+      pool,
+      (statement) => {
+        deliveryStatements += writesDeliveries(statement) ? 1 : 0;
+      },
+    );
+
     await check({
-      unitOfWork: new PostgresSubmissionUnitOfWork(pool),
+      unitOfWork: new PostgresSubmissionUnitOfWork(recorded),
       existingAccount,
       messages: new PostgresMessageRepository(pool),
       idempotency: new PostgresIdempotencyStore(pool),
       optOuts: new PostgresOptOutRepository(pool),
       entriesOf,
+      webhooks: new PostgresWebhookRepository(pool),
+      deliveries: async (messageId) => committedDeliveries(
+        pool,
+        messageId,
+      ),
+      deliveryStatements: () => deliveryStatements,
     });
   });
 });
@@ -218,9 +233,25 @@ describe('DeliveryUnitOfWork in PostgreSQL', () => {
   it.each(deliveryUnitOfWorkContract)('$name', async ({ check }) => {
     const messages = new PostgresMessageRepository(pool);
 
+    let deliveryStatements = 0;
+
+    const recorded = recording(
+      pool,
+      (statement) => {
+        deliveryStatements += writesDeliveries(statement) ? 1 : 0;
+      },
+    );
+
     await check({
-      unitOfWork: new PostgresDeliveryUnitOfWork(pool),
+      unitOfWork: new PostgresDeliveryUnitOfWork(recorded),
       accountId: await existingAccount(),
+      existingAccount,
+      webhooks: new PostgresWebhookRepository(pool),
+      deliveries: async (messageId) => committedDeliveries(
+        pool,
+        messageId,
+      ),
+      deliveryStatements: () => deliveryStatements,
       add: (message) => messages.insert(message),
       events: async (key) => {
         const { rows } = await pool.query<MessageEvent>(
