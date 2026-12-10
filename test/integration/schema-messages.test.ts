@@ -48,6 +48,7 @@ interface MessageColumns {
   status?: string;
   attempts?: number;
   providerMessageId?: string | null;
+  webhookIds?: string[] | null;
   createdAt?: Date;
 }
 
@@ -56,8 +57,8 @@ async function insertMessage(columns: MessageColumns = {}): Promise<string> {
   const id = columns.id ?? `msg-${randomUUID()}`;
 
   await pool.query(
-    `INSERT INTO messages (id, account_id, batch_id, channel, recipient, content, metadata, status, attempts, created_at, provider_message_id)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+    `INSERT INTO messages (id, account_id, batch_id, channel, recipient, content, metadata, status, attempts, created_at, provider_message_id, webhook_ids)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
     [
       id,
       columns.accountId ?? await insertAccount(),
@@ -70,6 +71,7 @@ async function insertMessage(columns: MessageColumns = {}): Promise<string> {
       columns.attempts ?? 0,
       columns.createdAt ?? CREATED_AT,
       columns.providerMessageId ?? null,
+      columns.webhookIds ?? null,
     ],
   );
 
@@ -287,6 +289,43 @@ describe('messages constraints', () => {
       status: 'sent',
       providerMessageId: 'p'.repeat(256),
     })).resolves.toEqual(expect.any(String));
+  });
+
+  it('has a nullable webhook_ids text[] that holds 1 to 10 ids', async () => {
+    const { rows: [column] } = await pool.query<{
+      data_type: string;
+      udt_name: string;
+      is_nullable: string;
+    }>(
+      "SELECT data_type, udt_name, is_nullable FROM information_schema.columns WHERE table_name = 'messages' AND column_name = 'webhook_ids'",
+    );
+
+    expect(column).toEqual({
+      data_type: 'ARRAY',
+      udt_name: '_text',
+      is_nullable: 'YES',
+    });
+
+    const tenIds = Array.from(
+      { length: 10 },
+      (
+        _item,
+        index,
+      ) => `wh_${index}`,
+    );
+
+    await expect(insertMessage({ webhookIds: null })).resolves.toEqual(expect.any(String));
+    await expect(insertMessage({ webhookIds: ['wh_1'] })).resolves.toEqual(expect.any(String));
+    await expect(insertMessage({ webhookIds: tenIds })).resolves.toEqual(expect.any(String));
+
+    await expect(violatedConstraint(insertMessage({ webhookIds: [] }))).resolves.toBe('messages_webhook_ids_cardinality');
+
+    await expect(violatedConstraint(insertMessage({
+      webhookIds: [
+        ...tenIds,
+        'wh_10',
+      ],
+    }))).resolves.toBe('messages_webhook_ids_cardinality');
   });
 
   it.each([

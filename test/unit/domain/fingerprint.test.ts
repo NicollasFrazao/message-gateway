@@ -183,6 +183,40 @@ describe('messageFingerprint', () => {
 
     expect(first).not.toBe(second);
   });
+
+  it('hashes a message without webhook ids as it did before they existed', () => {
+    // Computed before webhook ids were added: keys stored then must keep matching.
+    expect(fingerprintOf(smsDraft)).toBe('d35c0383de5e9ec00051d127f65419f6');
+  });
+
+  it('differs when webhook ids are named, and with their order', () => {
+    const named = fingerprintOf({
+      ...smsDraft,
+      webhookIds: [
+        'wh_a',
+        'wh_b',
+      ],
+    });
+
+    const reordered = fingerprintOf({
+      ...smsDraft,
+      webhookIds: [
+        'wh_b',
+        'wh_a',
+      ],
+    });
+
+    expect(named).not.toBe(fingerprintOf(smsDraft));
+    expect(reordered).not.toBe(named);
+
+    expect(fingerprintOf({
+      ...smsDraft,
+      webhookIds: [
+        'wh_a',
+        'wh_b',
+      ],
+    })).toBe(named);
+  });
 });
 
 describe('batchFingerprint', () => {

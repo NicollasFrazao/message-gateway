@@ -98,6 +98,7 @@ export const messageRepositoryContract: readonly ContractCase<MessageRepositoryF
         attempts: 0,
         scheduledAt: null,
         createdAt: ACCEPTED_AT,
+        webhookIds: null,
         events: [
           {
             type: 'accepted',
@@ -368,6 +369,7 @@ export const messageRepositoryContract: readonly ContractCase<MessageRepositoryF
         attempts: 0,
         scheduledAt: null,
         createdAt: ACCEPTED_AT,
+        webhookIds: null,
       });
 
       expect(await listedIds(
@@ -567,6 +569,115 @@ export const messageRepositoryContract: readonly ContractCase<MessageRepositoryF
         )],
         null,
       )).rejects.toThrow();
+    },
+  },
+  {
+    name: 'keeps the webhook ids of a message, in order, and null when it names none',
+    check: async ({
+      messages,
+      existingAccount,
+    }) => {
+      const accountId = await existingAccount();
+
+      const named = newMessage(
+        accountId,
+        {
+          draft: {
+            webhookIds: [
+              'wh_b',
+              'wh_a',
+            ],
+          },
+        },
+      );
+
+      const unnamed = newMessage(accountId);
+
+      await messages.insert(named);
+      await messages.insert(unnamed);
+
+      expect(await messages.findById(
+        accountId,
+        named.id,
+      )).toMatchObject({
+        webhookIds: [
+          'wh_b',
+          'wh_a',
+        ],
+      });
+
+      expect(await messages.findById(
+        accountId,
+        unnamed.id,
+      )).toMatchObject({ webhookIds: null });
+
+      const listed = await messages.list({
+        accountId,
+        limit: 10,
+      });
+
+      expect(listed.find((message) => message.id === named.id)?.webhookIds).toEqual([
+        'wh_b',
+        'wh_a',
+      ]);
+
+      expect(listed.find((message) => message.id === unnamed.id)?.webhookIds).toBeNull();
+    },
+  },
+  {
+    name: 'keeps the webhook ids of each message of a batch, null and lists of different lengths mixed',
+    check: async ({
+      messages,
+      existingAccount,
+    }) => {
+      const accountId = await existingAccount();
+      const batchId = `batch-${randomUUID()}`;
+
+      const tenIds = Array.from(
+        { length: 10 },
+        (
+          _item,
+          index,
+        ) => `wh_${index}`,
+      );
+
+      const batch = [
+        newMessage(
+          accountId,
+          { draft: { webhookIds: ['wh_only'] } },
+        ),
+        newMessage(accountId),
+        newMessage(
+          accountId,
+          { draft: { webhookIds: tenIds } },
+        ),
+        newMessage(
+          accountId,
+          {
+            draft: {
+              webhookIds: [
+                'wh "quoted", {braced}',
+                'wh_z',
+              ],
+            },
+          },
+        ),
+      ];
+
+      await messages.insertMany(
+        batch,
+        batchId,
+      );
+
+      for (const message of batch) {
+        expect(await messages.findById(
+          accountId,
+          message.id,
+        )).toMatchObject({
+          batchId,
+          webhookIds: message.webhookIds,
+        });
+      }
     },
   },
 ];

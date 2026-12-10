@@ -59,6 +59,7 @@ function storedMessageOf(
     attempts: message.attempts,
     scheduledAt: message.scheduledAt,
     createdAt: message.acceptedAt,
+    webhookIds: message.webhookIds,
     events: message.events,
   };
 }
@@ -118,6 +119,7 @@ function summaryOf(message: StoredMessage): MessageSummary {
     attempts: message.attempts,
     scheduledAt: message.scheduledAt,
     createdAt: message.createdAt,
+    webhookIds: message.webhookIds,
   };
 }
 

@@ -70,7 +70,7 @@ function fnv1a128(text: string): string {
 }
 
 /**
- * Computes a stable hash of what a submission asked for: channel, recipient, content, schedule and metadata.
+ * Computes a stable hash of what a submission asked for: channel, recipient, content, schedule, metadata and webhooks.
  *
  * @remarks
  * It is computed from the validated message, so it sees the normalised values: a phone number
@@ -81,6 +81,10 @@ function fnv1a128(text: string): string {
  * FNV-1a is not a cryptographic hash. It does not need to be: two fingerprints are only ever
  * compared under one account's idempotency key, so a forged collision could only confuse the
  * account that forged it, and an accidental one at 128 bits does not happen.
+ *
+ * The webhook ids count only when the message names them, so a submission without them hashes as it
+ * did before they existed, and the keys stored then keep matching. Their order counts: `[a, b]` and
+ * `[b, a]` are different requests.
  */
 export function messageFingerprint(message: Message): string {
   return fnv1a128(canonicalJson({
@@ -89,6 +93,7 @@ export function messageFingerprint(message: Message): string {
     content: { ...message.content },
     scheduledAt: message.scheduledAt?.toISOString() ?? null,
     metadata: message.metadata,
+    ...(message.webhookIds === null ? {} : { webhookIds: message.webhookIds }),
   }));
 }
 
