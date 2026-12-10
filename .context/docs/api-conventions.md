@@ -37,12 +37,12 @@ and every route inherits them by registering through the route registry (`RouteR
 | `GET` | `/v1/messages/{id}/events` | Bearer | a page of the message's events, oldest first; `404` for an unknown id or another account's |
 | `POST` | `/v1/message-batches` | Bearer | `201` with the outcome of each of 1 to 1000 messages and `Location`, never `207`; needs `Idempotency-Key` (see [Message batches](#message-batches)) |
 | `GET` | `/v1/message-batches/{id}` | Bearer | one batch of the account, with the outcome of each item; `404` for an unknown id or another account's |
-| `POST` | `/v1/webhooks` | Bearer | `201` with the new webhook, its strong `ETag` and its signing `secret`, shown only here; `422` past 10 webhooks or for a URL the guard refuses (see [Webhooks](#webhooks)) |
+| `POST` | `/v1/webhooks` | Bearer | `201` with the new webhook, `Location`, its strong `ETag` and its signing `secret`, shown only here; `422` past 10 webhooks or for a URL the guard refuses (see [Webhooks](#webhooks)) |
 | `GET` | `/v1/webhooks` | Bearer | a page of the account's webhooks, oldest first, without their secrets |
 | `GET` | `/v1/webhooks/{id}` | Bearer | one webhook of the account, without its secret, with its strong `ETag`; `404` for an unknown id or another account's |
 | `PATCH` | `/v1/webhooks/{id}` | Bearer | a JSON Merge Patch of `url`, `events`, `enabled`; needs `If-Match`: `200`, `412` for another version, `428` without it |
-| `DELETE` | `/v1/webhooks/{id}` | Bearer | `204`; `If-Match` honoured when sent (`412`); `404` for an unknown id or another account's |
-| `POST` | `/v1/webhooks/{id}/secret-rotations` | Bearer | `200` with the webhook and its new `secret`; the replaced one signs for 24 more hours |
+| `DELETE` | `/v1/webhooks/{id}` | Bearer | `204`; needs `If-Match`: `412` for another version, `428` without it; `404` for an unknown id or another account's |
+| `POST` | `/v1/webhooks/{id}/secret-rotations` | Bearer | `201` with the webhook and its new `secret`; the replaced one signs for 24 more hours |
 | `POST` | `/v1/providers/{provider}/callbacks` | signature | `204`; a provider reports a sent message `delivered` or `failed` (see [Provider callbacks](#provider-callbacks)) |
 
 ## Authentication
@@ -186,9 +186,10 @@ A resource with a `version` that every change raises (a webhook) is tagged inste
   is not among them is **412** `precondition_failed`.
 - The document lists `If-Match` as a required header parameter, and the 412 and the 428, on every
   route with `requiresIfMatch`.
-- Today: every webhook route but the list (which keeps its weak `ETag`); `PATCH /v1/webhooks/{id}`
-  requires `If-Match`, while `DELETE /v1/webhooks/{id}` and its secret rotations honour it when sent
-  and list it as an optional header with the 412.
+- Today: every webhook route but the list (which keeps its weak `ETag`); `PATCH` and `DELETE
+  /v1/webhooks/{id}` require `If-Match`, since a delete based on a version the client never saw is as
+  much a lost update as a patch, while the secret rotations honour it when sent and list it as an
+  optional header with the 412.
 
 ## Opt-outs
 
@@ -219,8 +220,8 @@ Delivering them is the dispatcher's, in a later phase; these routes register and
   `message.<status>` (`message.delivered`, `message.failed`, ...) or `null` for every event type,
   those added later included; `previous_secret_expires_at` is when the secret the last rotation
   replaced stops signing, `null` without one.
-- `POST /v1/webhooks` takes `{"url", "events"?, "enabled"?}` and answers **201**, with the strong
-  `ETag` `"1"` and `secret` (`whsec_...`). The secret is answered **only** by the create and by a
+- `POST /v1/webhooks` takes `{"url", "events"?, "enabled"?}` and answers **201**, with
+  `Location: /v1/webhooks/{id}`, the strong `ETag` `"1"` and `secret` (`whsec_...`). The secret is answered **only** by the create and by a
   rotation; `GET` and the list never return it.
 - `url` is `https` (or `http://localhost` when `NODE_ENV=development`), without user info or a
   fragment, at most 2048 characters: otherwise a 422 `invalid_webhook_url`. Its host must not be or
@@ -233,9 +234,10 @@ Delivering them is the dispatcher's, in a later phase; these routes register and
   with any of `url`, `events` and `enabled`; `"events": null` sets every event type. It requires
   `If-Match` (see [Strong ETags and `If-Match`](#strong-etags-and-if-match)) and answers **200** with
   the next version and its `ETag`; a patch that changes nothing answers the same version.
-- `DELETE /v1/webhooks/{id}` answers **204**; deleting again is a 404.
-- `POST /v1/webhooks/{id}/secret-rotations`, without a body, answers **200** with the webhook, its new
-  `secret` and the next version. The replaced secret still signs deliveries for 24 hours.
+- `DELETE /v1/webhooks/{id}` requires `If-Match`, as `PATCH` does, and answers **204**; deleting
+  again is a 404.
+- `POST /v1/webhooks/{id}/secret-rotations`, without a body, answers **201**, since it creates a
+  rotation, with the webhook, its new `secret` and the next version. The replaced secret still signs deliveries for 24 hours.
 - Another account's webhook id is a **404** on every route, as an id that does not exist.
 
 ## Messages

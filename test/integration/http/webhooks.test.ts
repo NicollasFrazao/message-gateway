@@ -78,7 +78,7 @@ async function createdWebhook(headers: Headers): Promise<WebhookBody> {
 }
 
 describe('POST /v1/webhooks against PostgreSQL', () => {
-  it('answers 201 with the webhook, its strong ETag and its secret, which no read answers again', async () => {
+  it('answers 201 with the webhook, its Location, its strong ETag and its secret, which no read answers again', async () => {
     const headers = await newAccountHeaders('Create Ltd');
 
     const response = await postWebhook(
@@ -96,6 +96,8 @@ describe('POST /v1/webhooks against PostgreSQL', () => {
     expect(response.headers.etag).toBe('"1"');
 
     const body = response.json<WebhookBody>();
+
+    expect(response.headers.location).toBe(`/v1/webhooks/${body.id}`);
 
     expect(body).toMatchObject({
       url: 'https://hooks.example.com/a',
@@ -213,7 +215,10 @@ describe('POST /v1/webhooks against PostgreSQL', () => {
     const deleted = await subject.client.inject({
       method: 'DELETE',
       url: `/v1/webhooks/${webhooks[0]?.id ?? ''}`,
-      headers,
+      headers: {
+        ...headers,
+        'if-match': '*',
+      },
     });
 
     expect(deleted.statusCode).toBe(204);
@@ -337,10 +342,19 @@ describe('PATCH /v1/webhooks/{id} against PostgreSQL', () => {
 });
 
 describe('DELETE /v1/webhooks/{id} against PostgreSQL', () => {
-  it('answers 412 with a stale If-Match, then 204, then 404', async () => {
+  it('answers 428 without If-Match, 412 with a stale one, then 204, then 404', async () => {
     const headers = await newAccountHeaders('Delete Ltd');
     const webhook = await createdWebhook(headers);
     const url = `/v1/webhooks/${webhook.id}`;
+
+    const missing = await subject.client.inject({
+      method: 'DELETE',
+      url,
+      headers,
+    });
+
+    expect(missing.statusCode).toBe(428);
+    expect(missing.json()).toMatchObject({ code: 'precondition_required' });
 
     const stale = await subject.client.inject({
       method: 'DELETE',
@@ -352,6 +366,7 @@ describe('DELETE /v1/webhooks/{id} against PostgreSQL', () => {
     });
 
     expect(stale.statusCode).toBe(412);
+    expect(stale.json()).toMatchObject({ code: 'precondition_failed' });
 
     const deleted = await subject.client.inject({
       method: 'DELETE',
@@ -367,7 +382,10 @@ describe('DELETE /v1/webhooks/{id} against PostgreSQL', () => {
     const again = await subject.client.inject({
       method: 'DELETE',
       url,
-      headers,
+      headers: {
+        ...headers,
+        'if-match': '*',
+      },
     });
 
     expect(again.statusCode).toBe(404);
@@ -383,7 +401,7 @@ describe('DELETE /v1/webhooks/{id} against PostgreSQL', () => {
 });
 
 describe('POST /v1/webhooks/{id}/secret-rotations against PostgreSQL', () => {
-  it('answers 200 with a new secret, the next version and when the old secret stops signing', async () => {
+  it('answers 201 with a new secret, the next version and when the old secret stops signing', async () => {
     const headers = await newAccountHeaders('Rotate Ltd');
     const webhook = await createdWebhook(headers);
 
@@ -393,7 +411,7 @@ describe('POST /v1/webhooks/{id}/secret-rotations against PostgreSQL', () => {
       headers,
     });
 
-    expect(response.statusCode).toBe(200);
+    expect(response.statusCode).toBe(201);
     expect(response.headers.etag).toBe('"2"');
 
     const rotated = response.json<WebhookBody>();
@@ -440,7 +458,10 @@ describe('another account\'s webhook', () => {
       await subject.client.inject({
         method: 'DELETE',
         url,
-        headers: intruder,
+        headers: {
+          ...intruder,
+          'if-match': '*',
+        },
       }),
       await subject.client.inject({
         method: 'POST',

@@ -67,7 +67,7 @@ const itemParamsSchema = z.strictObject({ id: z.string().describe('The id of the
 
 const listQuerySchema = z.strictObject(paginationQuery);
 
-/** The optional `If-Match` of a delete or a rotation. */
+/** The optional `If-Match` of a rotation. */
 const OPTIONAL_IF_MATCH = {
   'If-Match': {
     description: 'The strong `ETag` of the version the request is based on, or `*`; 412 when the webhook has another version. Any version when left out.',
@@ -95,6 +95,11 @@ function toRevealedBody(revealed: RevealedWebhook): z.input<typeof revealedWebho
     ...toBody(revealed.webhook),
     secret: revealed.secret,
   };
+}
+
+/** The URL of a webhook, as its `Location` holds it. */
+function itemLocation(webhook: Webhook): string {
+  return `${COLLECTION_URL}/${encodeURIComponent(webhook.id)}`;
 }
 
 /** The strong `ETag` of a webhook, as a header. */
@@ -126,6 +131,7 @@ function registerCollectionRoutes(
       body: createBodySchema,
       result: revealedWebhookSchema,
       statuses: { [HttpStatus.created]: 'The webhook, with the secret its deliveries are signed with.' },
+      headers: { Location: 'The URL of the webhook.' },
       strongEtag: true,
       handler: async ({
         request,
@@ -141,7 +147,10 @@ function registerCollectionRoutes(
         return {
           status: HttpStatus.created,
           body: toRevealedBody(revealed),
-          headers: etagHeader(revealed.webhook),
+          headers: {
+            ...etagHeader(revealed.webhook),
+            [HttpHeader.location]: itemLocation(revealed.webhook),
+          },
         };
       },
     },
@@ -288,20 +297,19 @@ function registerDeleteAndRotationRoutes(
       summary: 'Delete a webhook, which frees its slot',
       tag: TAG,
       params: itemParamsSchema,
-      requestHeaders: OPTIONAL_IF_MATCH,
       statuses: { [HttpStatus.noContent]: 'The webhook is deleted.' },
-      problems: [
-        HttpStatus.notFound,
-        HttpStatus.preconditionFailed,
-      ],
+      problems: [HttpStatus.notFound],
+      requiresIfMatch: true,
       handler: async ({
         request,
         params,
       }) => {
+        const expected = expectedVersionsOf(request.headers[HttpHeader.ifMatch]);
+
         await operations.delete({
           accountId: authenticatedAccountId(request),
           id: params.id,
-          expected: optionalPrecondition(request),
+          expected,
         });
 
         return {
@@ -323,7 +331,7 @@ function registerDeleteAndRotationRoutes(
       params: itemParamsSchema,
       requestHeaders: OPTIONAL_IF_MATCH,
       result: revealedWebhookSchema,
-      statuses: { [HttpStatus.ok]: 'The webhook, with its new secret.' },
+      statuses: { [HttpStatus.created]: 'The rotation: the webhook, with its new secret.' },
       problems: [
         HttpStatus.notFound,
         HttpStatus.preconditionFailed,
@@ -340,7 +348,7 @@ function registerDeleteAndRotationRoutes(
         });
 
         return {
-          status: HttpStatus.ok,
+          status: HttpStatus.created,
           body: toRevealedBody(revealed),
           headers: etagHeader(revealed.webhook),
         };
@@ -356,8 +364,8 @@ function registerDeleteAndRotationRoutes(
  * @remarks
  * Every route acts for the account the API key authenticated as; another account's webhook is a 404,
  * as an id that does not exist. The signing secret is answered by a create and a rotation only. Writes
- * are fenced by the strong `ETag` of the webhook's version: `PATCH` requires `If-Match`, a delete and
- * a rotation honour it when sent.
+ * are fenced by the strong `ETag` of the webhook's version: `PATCH` and `DELETE` require `If-Match`, a
+ * rotation honours it when sent. A create and a rotation answer 201, a create with its `Location`.
  *
  * @param app - Where the routes are registered.
  * @param routes - Where they are documented.

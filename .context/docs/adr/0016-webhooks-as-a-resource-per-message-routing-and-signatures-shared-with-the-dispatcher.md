@@ -52,7 +52,7 @@ Registration option 3, routing option 2, signature option 2.
 
 - `POST /v1/webhooks` registers a webhook: `url`, `events` (a non-empty list of `message.<status>`,
   or `null` for every event type, those added later included) and `enabled` (`true` by default).
-  The answer is a **201** that carries the signing secret, `whsec_` and 32 random bytes in base64url.
+  The answer is a **201** with `Location: /v1/webhooks/{id}` that carries the signing secret, `whsec_` and 32 random bytes in base64url.
   It is shown **only** there and in the answer of a rotation: `GET` and the list never return it, as
   the API key is shown only by `account:create`.
 - `GET /v1/webhooks` (paginated, oldest first) and `GET /v1/webhooks/{id}` read them without the
@@ -61,13 +61,15 @@ Registration option 3, routing option 2, signature option 2.
   of `url`, `events` and `enabled`; `events: null` is "every event type", which is exactly what a
   Merge Patch `null` means for a member. `If-Match` is **required**: 428 without it, 412 when the
   webhook has another version. A patch that changes nothing writes nothing and keeps the version.
-- `DELETE /v1/webhooks/{id}` soft-deletes the webhook and frees its slot. `If-Match` is honoured when
-  sent (412 on another version), not required: a delete has no lost update to guard against beyond
-  deleting a webhook the client has not seen changed.
-- `POST /v1/webhooks/{id}/secret-rotations` gives the webhook a new secret and answers it. The
+- `DELETE /v1/webhooks/{id}` soft-deletes the webhook and frees its slot. `If-Match` is **required**,
+  as on a `PATCH`: 428 without it, 412 when the webhook has another version. A delete is as much a
+  lost update as a patch: deleting a webhook the client has not seen changed (re-pointed at another
+  `url`, re-enabled) discards a change someone else made, so it is fenced the same way (#101).
+- `POST /v1/webhooks/{id}/secret-rotations` gives the webhook a new secret and answers it with a
+  **201**, since it creates a rotation, as a create of a webhook does. The
   replaced secret keeps signing for **24 hours** (`SECRET_ROTATION_OVERLAP_MS`), so a receiver can
   deploy the new one without losing a delivery. Only one previous secret is kept. `If-Match` is
-  honoured as on a delete.
+  honoured when sent (412 on another version), not required.
 - Every webhook carries a `version`, raised by every write and fenced in the `UPDATE` itself. Its
   strong `ETag`, `"<version>"`, is on every answer that returns the webhook.
 - An account has at most **10** live webhooks (`WEBHOOKS_PER_ACCOUNT_MAX`); the eleventh is a 422
