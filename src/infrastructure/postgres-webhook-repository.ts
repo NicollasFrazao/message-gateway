@@ -9,7 +9,7 @@ import { Webhook, type WebhookEventType } from '../domain/webhook.js';
 import { runInTransaction } from './transaction.js';
 
 /** A row of `webhooks`, as `pg` returns it. */
-interface WebhookRow {
+export interface WebhookRow {
   id: string;
   account_id: string;
   url: string;
@@ -23,7 +23,8 @@ interface WebhookRow {
   updated_at: Date;
 }
 
-const COLUMNS = `id, account_id, url, events, enabled, secret, previous_secret,
+/** The columns of `webhooks` that {@link toWebhook} reads, in the order the insert writes them. */
+export const WEBHOOK_COLUMNS = `id, account_id, url, events, enabled, secret, previous_secret,
   previous_secret_expires_at, version, created_at, updated_at`;
 
 /**
@@ -39,10 +40,14 @@ const LOCK_ACCOUNT = "SELECT pg_advisory_xact_lock(hashtextextended('webhooks:' 
 
 const COUNT_LIVE = 'SELECT count(*)::int AS live FROM webhooks WHERE account_id = $1 AND deleted_at IS NULL';
 
-const INSERT = `INSERT INTO webhooks (${COLUMNS}) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`;
+const INSERT = `INSERT INTO webhooks (${WEBHOOK_COLUMNS}) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`;
 
-/** Maps a row to the webhook it holds, validated again through the domain. */
-function toWebhook(row: WebhookRow): Webhook {
+/**
+ * Maps a row to the webhook it holds, validated again through the domain.
+ *
+ * @throws Whatever {@link Webhook.restore} throws when the stored webhook no longer parses.
+ */
+export function toWebhook(row: WebhookRow): Webhook {
   return Webhook.restore({
     id: row.id,
     accountId: row.account_id,
@@ -121,7 +126,7 @@ export class PostgresWebhookRepository implements WebhookRepository {
     id: string,
   ): Promise<Webhook | null> {
     const { rows: [row] } = await this.#pool.query<WebhookRow>(
-      `SELECT ${COLUMNS} FROM webhooks WHERE id = $1 AND account_id = $2 AND deleted_at IS NULL`,
+      `SELECT ${WEBHOOK_COLUMNS} FROM webhooks WHERE id = $1 AND account_id = $2 AND deleted_at IS NULL`,
       [
         id,
         accountId,
@@ -135,7 +140,7 @@ export class PostgresWebhookRepository implements WebhookRepository {
   async list(query: WebhookListQuery): Promise<Webhook[]> {
     // A missing cursor is a NULL parameter that turns its condition off, so one statement serves both.
     const { rows } = await this.#pool.query<WebhookRow>(
-      `SELECT ${COLUMNS} FROM webhooks
+      `SELECT ${WEBHOOK_COLUMNS} FROM webhooks
        WHERE account_id = $1
          AND deleted_at IS NULL
          AND ($2::timestamptz IS NULL OR (created_at, id) > ($2, $3::text))

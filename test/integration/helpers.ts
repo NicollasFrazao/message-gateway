@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Redis } from 'ioredis';
 import type pg from 'pg';
 import { inject } from 'vitest';
+import type { WebhookDeliveryStatus, WebhookPayload } from '../../src/application/ports.js';
 import { loadConfig } from '../../src/config.js';
 import { createPool } from '../../src/infrastructure/database.js';
 import { createRedis } from '../../src/infrastructure/redis.js';
@@ -172,4 +173,35 @@ export function recording<Target extends object>(
       },
     },
   );
+}
+
+/** A committed webhook delivery, as the scope contracts read it back. */
+interface CommittedDeliveryRow {
+  id: string;
+  webhookId: string;
+  eventId: string;
+  status: WebhookDeliveryStatus;
+  attempts: number;
+  payload: WebhookPayload;
+}
+
+/** Reads the committed webhook deliveries of a message with raw SQL, in id order, as no port reads them. */
+export async function committedDeliveries(
+  target: Pick<pg.Pool, 'query'>,
+  messageId: string,
+): Promise<CommittedDeliveryRow[]> {
+  const { rows } = await target.query<CommittedDeliveryRow>(
+    `SELECT id, webhook_id AS "webhookId", event_id AS "eventId", status, attempts, payload
+       FROM webhook_deliveries
+      WHERE message_id = $1
+      ORDER BY id COLLATE "C"`,
+    [messageId],
+  );
+
+  return rows;
+}
+
+/** Whether a recorded statement writes webhook deliveries. */
+export function writesDeliveries(statement: Statement): boolean {
+  return /^\s*INSERT INTO webhook_deliveries/u.test(statement.text);
 }

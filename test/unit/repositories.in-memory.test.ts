@@ -30,9 +30,32 @@ import {
 } from '../support/in-memory-submission.js';
 import { InMemoryQueueStats } from '../support/in-memory-queue-stats.js';
 import { InMemoryRateLimiter } from '../support/in-memory-rate-limiter.js';
+import type { InMemoryWebhookDeliveries } from '../support/in-memory-webhook-deliveries.js';
+import type { CommittedWebhookDelivery } from '../contract/webhook-scope.js';
 
 /** A new account id; in memory, nothing needs to exist for a row to belong to it. */
 const existingAccount = (): Promise<string> => Promise.resolve(`acct-${randomUUID()}`);
+
+/** The committed deliveries of a message in the store, in id order, as the contracts read them back. */
+function committedDeliveries(
+  store: InMemoryWebhookDeliveries,
+  messageId: string,
+): Promise<CommittedWebhookDelivery[]> {
+  return Promise.resolve(store.rows
+    .filter((row) => row.messageId === messageId)
+    .map((row) => ({
+      id: row.id,
+      webhookId: row.webhookId,
+      eventId: row.eventId,
+      status: row.status,
+      attempts: row.attempts,
+      payload: row.payload,
+    }))
+    .toSorted((
+      left,
+      right,
+    ) => (left.id < right.id ? -1 : 1)));
+}
 
 describe('AccountRepository in memory', () => {
   it.each(accountRepositoryContract)('$name', async ({ check }) => {
@@ -131,6 +154,11 @@ describe('SubmissionUnitOfWork in memory', () => {
       idempotency: stores.idempotency,
       optOuts: stores.optOuts,
       entriesOf: (messageId) => Promise.resolve(stores.outbox.entries.filter((entry) => entry.messageId === messageId)),
+      webhooks: stores.webhooks,
+      deliveries: (messageId) => committedDeliveries(
+        stores.webhookDeliveries,
+        messageId,
+      ),
     });
   });
 });
@@ -180,6 +208,12 @@ describe('DeliveryUnitOfWork in memory', () => {
     await check({
       unitOfWork,
       accountId: await existingAccount(),
+      existingAccount,
+      webhooks: unitOfWork.webhooks,
+      deliveries: (messageId) => committedDeliveries(
+        unitOfWork.webhookDeliveries,
+        messageId,
+      ),
       add: (message) => {
         unitOfWork.add(message);
 

@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
+import { messageRepresentation } from '../../application/message-representation.js';
 import type { MessageSubmission, MessageUseCases } from '../../application/messages.js';
 import type { MessageSummary, PreparedResponse, StoredMessage } from '../../application/ports.js';
 import type { MessageEvent } from '../../domain/message.js';
@@ -208,18 +209,7 @@ function toEventBody(event: MessageEvent): z.input<typeof eventSchema> {
 
 /** Maps a message, without its events, to the body the list answers with, in camelCase. */
 function toSummaryBody(message: MessageSummary): z.input<typeof messageSummarySchema> {
-  return {
-    id: message.id,
-    status: message.status,
-    channel: message.channel,
-    recipient: message.recipient,
-    content: message.content,
-    metadata: message.metadata,
-    scheduledAt: message.scheduledAt?.toISOString() ?? null,
-    attempts: message.attempts,
-    createdAt: message.createdAt.toISOString(),
-    webhookIds: message.webhookIds === null ? null : [...message.webhookIds],
-  };
+  return messageRepresentation(message);
 }
 
 /** Maps a message to the body the routes answer with, in camelCase. */

@@ -368,6 +368,14 @@ export class InMemoryWebhookRepository implements WebhookRepository {
     return Promise.resolve(true);
   }
 
+  /** The live webhooks of these accounts, disabled ones included, as `LiveWebhookReader.liveOf` reads them. */
+  liveOf(accountIds: readonly string[]): Promise<Webhook[]> {
+    return Promise.resolve(this.records
+      .filter((record) => record.deletedAt === null
+        && accountIds.includes(record.webhook.accountId))
+      .map((record) => record.webhook));
+  }
+
   /** The live record of the account's webhook with this id. */
   #find(
     accountId: string,

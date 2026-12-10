@@ -3,6 +3,7 @@ import type { DeliveryScope, DeliveryUnitOfWork, MessageKey, ProviderMessageKey 
 import type { Channel } from '../domain/channel.js';
 import { Message, type MessageSnapshot, type MessageStatus } from '../domain/message.js';
 import type { Queryable } from './database.js';
+import { PostgresLiveWebhookReader, PostgresWebhookDeliveryWriter } from './postgres-webhook-deliveries.js';
 import { runInTransaction } from './transaction.js';
 
 /**
@@ -142,8 +143,14 @@ class PostgresDeliveryScope implements DeliveryScope {
   // How many of each message's events are stored, so a second save appends only the newer ones.
   readonly #savedEvents = new WeakMap<Message, number>();
 
+  readonly webhooks: PostgresLiveWebhookReader;
+
+  readonly webhookDeliveries: PostgresWebhookDeliveryWriter;
+
   constructor(client: Queryable) {
     this.#client = client;
+    this.webhooks = new PostgresLiveWebhookReader(client);
+    this.webhookDeliveries = new PostgresWebhookDeliveryWriter(client);
   }
 
   async load(key: MessageKey): Promise<Message | null> {
