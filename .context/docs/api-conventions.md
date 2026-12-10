@@ -108,7 +108,11 @@ refused. The lag is read at most about once a second; when it cannot be read, th
 | Case | Answer |
 | --- | --- |
 | A body with a `Content-Type` other than `application/json` (parameters such as `charset` allowed) | **415** `unsupported_media_type` |
-| A JSON body that does not parse | **400** `malformed_request` |
+| A body with a media type the route does not list in `bodyMediaTypes` (`application/json` when left out), such as JSON to a route that takes `application/merge-patch+json` only | **415** `unsupported_media_type` |
+| A JSON or Merge Patch body that does not parse | **400** `malformed_request` |
+
+`application/merge-patch+json` (RFC 7396) shares the JSON parser: the same limit, the same 400, and
+the raw body kept for `rawBodyOf`.
 | An `Accept` header with none of `application/json`, `application/problem+json`, `application/*`, `*/*` | **406** `not_acceptable` |
 | No `Accept` header | accepted |
 
@@ -159,6 +163,21 @@ client receives, so any change to the resource, or to which items a page holds, 
 - The document lists `If-None-Match` as an optional header parameter of every conditional route.
 - Today: `GET /v1/opt-outs`, `GET /v1/opt-outs/{id}`, `GET /v1/messages`, `GET /v1/messages/{id}`,
   `GET /v1/messages/{id}/events` and `GET /v1/message-batches/{id}`.
+
+### Strong ETags and `If-Match`
+
+A resource with a `version` that every change raises (a webhook) is tagged instead with a **strong
+`ETag`**, `"<version>"` (`strongEtag`), set by the handler on a route with `strongEtag`:
+
+- A `GET` with `strongEtag` answers **304** with no body to an `If-None-Match` that holds the tag
+  (`strongConditionalResponses`; still the weak comparison, as RFC 9110 prescribes for it). A write
+  never answers 304.
+- A write with `requiresIfMatch` reads `If-Match` with `expectedVersionsOf`: absent is **428**
+  `precondition_required`; `*` accepts any version; otherwise the versions it lists, by the **strong
+  comparison**, so a weak tag or a tag that holds no version never matches. A resource whose version
+  is not among them is **412** `precondition_failed`.
+- The document lists `If-Match` as a required header parameter, and the 412 and the 428, on every
+  route with `requiresIfMatch`.
 
 ## Opt-outs
 
@@ -348,9 +367,13 @@ not-found handler:
 | 406 | `not_acceptable` | the client does not accept JSON |
 | 409 | `idempotency_key_in_flight` | another request with the same idempotency key is running (with `Retry-After: 1`) |
 | 413 | `payload_too_large` | the body is over Fastify's limit |
-| 415 | `unsupported_media_type` | the body is not `application/json` |
+| 412 | `precondition_failed` | the resource's version is not one the `If-Match` names |
+| 415 | `unsupported_media_type` | the body is not `application/json`, or not a media type the route lists |
 | 422 | `validation_failed` or a domain code | the request does not match its schema, or breaks a domain rule (such as `invalid_idempotency_key`) |
 | 422 | `idempotency_key_reused` | an idempotency key used again for a different request |
+| 422 | `webhook_limit_reached` | the account already has as many live webhooks as it may |
+| 422 | `webhook_url_not_allowed` | a webhook URL that resolves to a private or reserved address |
+| 428 | `precondition_required` | a write that requires `If-Match` sent without it |
 | 429 | `rate_limited` | the client IP or the account is over its rate limit (with `Retry-After`; see [Rate limits](#rate-limits)) |
 | 500 | `internal_error` | anything unexpected; the body says nothing about the cause, the log has it |
 | 503 | `rate_limiter_unavailable` | the rate limiter does not answer and `RATE_LIMIT_FAIL_CLOSED` is set (with `Retry-After: 1`) |
@@ -361,10 +384,11 @@ not-found handler:
 - `errors[]` is present only when there are field errors (422).
 - Application errors (`ApplicationError` in `src/application/errors.ts`) carry a `code` that maps to a
   status: `unauthenticated` → 401, `invalid_signature` → 401, `not_found` → 404, `idempotency_key_in_flight` → 409 (with
-  `Retry-After`), `idempotency_key_reused` → 422.
+  `Retry-After`), `idempotency_key_reused` → 422, `precondition_failed` → 412,
+  `webhook_limit_reached` → 422, `webhook_url_not_allowed` → 422.
 
 Successes are 200, **201** when a request created the resource, **204** when there is no body
-(`DELETE`), and **304** for a conditional `GET` whose tag still matches.
+(`DELETE`), and **304** for a conditional `GET`, or one with a strong `ETag`, whose tag still matches.
 
 ## Request id
 
@@ -388,8 +412,11 @@ Successes are 200, **201** when a request created the resource, **204** when the
   the provider callback's 401 documents none.
 - Request headers are parameters `in: header`: those a route lists in `requestHeaders`
   (`Idempotency-Key`, required, 1 to 255 characters; `X-Callback-Timestamp` and
-  `X-Callback-Signature`, required, on the provider callback) and `If-None-Match` on conditional
-  routes.
+  `X-Callback-Signature`, required, on the provider callback), `If-None-Match` on conditional
+  routes and on a `GET` with a strong `ETag`, and `If-Match`, required, on a route with
+  `requiresIfMatch`.
+- A request body is documented under each media type of the route's `bodyMediaTypes`
+  (`application/json` when left out).
 - `npm run lint:openapi` dumps the document (`scripts/openapi-dump.ts`) and lints it with Redocly's
   recommended rules; it is part of `npm run gate`.
 - Every HTTP integration test calls through `ConformantClient`
@@ -400,12 +427,14 @@ Successes are 200, **201** when a request created the resource, **204** when the
 
 1. Write the request and response schemas in camelCase with `z.strictObject`.
 2. Register it with `routes.add(app, { method, url, operationId, summary, tag, params?, query?,
-   body?, result?, statuses, headers?, isConditional?, problems?, problemHeaders?, preValidation?,
-   handler })` in a module under
+   body?, result?, statuses, headers?, isConditional?, strongEtag?, requiresIfMatch?, bodyMediaTypes?,
+   problems?, problemHeaders?, preValidation?, handler })` in a module under
    `src/http/routes/`, called from `buildApp`. `params` and `query` are strict `z.strictObject`s and are
    documented as OpenAPI parameters; leave `result` out for a route that answers no body (204);
    `headers` documents the response headers, `requestHeaders` the request headers it reads;
-   `isConditional` adds the `ETag`, `If-None-Match` and the 304. A free-form map in a schema is
+   `isConditional` adds the `ETag`, `If-None-Match` and the 304; `strongEtag` documents the strong
+   `ETag` the handler sets (and, on a `GET`, `If-None-Match` and the 304); `requiresIfMatch` adds
+   `If-Match`, the 412 and the 428; `bodyMediaTypes` lists the body's media types. A free-form map in a schema is
    wrapped in `freeFormMap`.
 3. The handler receives the validated camelCase `body`, `params` and `query`, and returns
    `{ status, body, headers? }` with a status listed in `statuses` (`body: undefined` without a

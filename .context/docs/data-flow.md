@@ -20,7 +20,9 @@ HTTP request
                                -> 429 + Retry-After, before any key lookup
   -> onRequest: auth           same routes: Bearer key -> Authenticator (SHA-256, TTL cache,
                                api_keys JOIN accounts) -> account id and rate limit, or 401
-  -> body parser               application/json only -> 415; bad JSON -> 400
+  -> body parser               application/json or application/merge-patch+json -> 415
+                               otherwise; bad JSON -> 400 (a type the route does not list:
+                               415 in its own preValidation, after the app's)
   -> preValidation: account    cost 1, or one per batch message -> account:<id> with the account's
                                rate limit -> 429 + Retry-After
                                (limiter down: pass and warn, or 503 when RATE_LIMIT_FAIL_CLOSED)

@@ -156,9 +156,54 @@ function acceptsJson(accept: string | undefined): boolean {
     .some((range) => ACCEPTABLE_MEDIA_RANGES.has((range.split(';')[0] ?? '').trim().toLowerCase()));
 }
 
+/** The media types a request body may have: JSON, and JSON Merge Patch (RFC 7396) for the routes that list it. */
+const BODY_MEDIA_TYPES: readonly string[] = [
+  MediaType.json,
+  MediaType.mergePatch,
+];
+
+/** Returns the media type of a `Content-Type` header without its parameters, in lower case; `undefined` when absent. */
+function mediaTypeOf(contentType: string | undefined): string | undefined {
+  return contentType?.split(';')[0]?.trim().toLowerCase();
+}
+
 /**
- * Accepts only `application/json` bodies (415 otherwise) and only clients that accept JSON (406
- * otherwise), and keeps each body as it was sent (see {@link rawBodyOf}).
+ * Builds a hook that refuses with a 415 a request whose body has a media type the route does not list,
+ * such as JSON sent to a route that takes Merge Patch only.
+ *
+ * @remarks
+ * Every body media type is parsed for every route, as Fastify keeps one parser per media type; this
+ * is what keeps a route to the types its documentation lists. A request without `Content-Type` has no
+ * body and passes, to be refused by the body's schema.
+ *
+ * @param mediaTypes - The media types the route accepts, such as `application/merge-patch+json`.
+ */
+export function bodyMediaTypeCheck(mediaTypes: readonly string[]): (request: FastifyRequest) => Promise<void> {
+  return async (request) => {
+    const mediaType = mediaTypeOf(request.headers[HttpHeader.contentType]);
+
+    if (
+      mediaType === undefined
+      || mediaTypes.includes(mediaType)
+    ) {
+      return Promise.resolve();
+    }
+
+    return Promise.reject(new HttpProblem({
+      status: HttpStatus.unsupportedMediaType,
+      code: 'unsupported_media_type',
+      detail: `this route takes ${mediaTypes.join(' or ')} bodies, not ${mediaType}`,
+    }));
+  };
+}
+
+/**
+ * Accepts only `application/json` and `application/merge-patch+json` bodies (415 otherwise) and only
+ * clients that accept JSON (406 otherwise), and keeps each body as it was sent (see {@link rawBodyOf}).
+ *
+ * @remarks
+ * Both media types share one parser, so a Merge Patch body is parsed, limited and kept exactly as a
+ * JSON one; which route takes which type is checked by {@link bodyMediaTypeCheck}.
  */
 export function installContentNegotiation(app: FastifyInstance): void {
   app.removeAllContentTypeParsers();
@@ -169,7 +214,7 @@ export function installContentNegotiation(app: FastifyInstance): void {
   );
 
   app.addContentTypeParser(
-    MediaType.json,
+    [...BODY_MEDIA_TYPES],
     { parseAs: 'string' },
     (
       request,

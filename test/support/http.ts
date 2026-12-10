@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { afterEach } from 'vitest';
 import { z } from 'zod';
-import { ApplicationError } from '../../src/application/errors.js';
+import { ApplicationError, type ApplicationErrorCode } from '../../src/application/errors.js';
 import { messageBatchUseCases } from '../../src/application/message-batches.js';
 import { messageUseCases } from '../../src/application/messages.js';
 import { optOutUseCases } from '../../src/application/opt-outs.js';
@@ -11,8 +11,11 @@ import type { Clock, Metrics, QueueStats, RateLimiter } from '../../src/applicat
 import { Account, type RateLimit } from '../../src/domain/account.js';
 import { InvalidRecipientError } from '../../src/domain/errors.js';
 import { buildApp, type AppDependencies } from '../../src/http/app.js';
+import { expectedVersionsOf, strongEtag } from '../../src/http/etag.js';
+import { MediaType } from '../../src/http/http-constants.js';
 import type { RouteRegistry } from '../../src/http/openapi.js';
 import type { Probe } from '../../src/http/routes/health.js';
+import { rawBodyOf } from '../../src/http/validation.js';
 import { hmacCallbackSignatures } from '../../src/infrastructure/hmac-callback-signatures.js';
 import { FakeClock, sequentialIds } from './fakes.js';
 import { InMemoryDeliveryUnitOfWork } from './in-memory-delivery.js';
@@ -44,6 +47,97 @@ export const UNSIGNED_PROVIDER = 'sms_backup';
 /** `Authorization` for {@link GOOD_KEY}. */
 export const AUTHORIZED = { authorization: `Bearer ${GOOD_KEY}` };
 
+/** The version of the resource behind the test-only versioned routes. */
+export const TEST_VERSION = 3;
+
+/**
+ * Test-only routes of a versioned resource, as the webhooks have: a `GET` with its strong `ETag`, and a
+ * Merge Patch that requires `If-Match` and echoes the raw body it was sent.
+ */
+function mountVersionedTestRoutes(
+  app: FastifyInstance,
+  routes: RouteRegistry,
+): void {
+  routes.add(
+    app,
+    {
+      method: 'GET',
+      url: '/v1/test/versioned',
+      operationId: 'testReadVersioned',
+      summary: 'Reads a versioned resource',
+      tag: 'webhooks',
+      strongEtag: true,
+      result: z.strictObject({ version: z.int() }),
+      statuses: { 200: 'The resource.' },
+      handler: async () => Promise.resolve({
+        status: 200,
+        body: { version: TEST_VERSION },
+        headers: { etag: strongEtag(TEST_VERSION) },
+      }),
+    },
+  );
+
+  routes.add(
+    app,
+    {
+      method: 'PATCH',
+      url: '/v1/test/versioned',
+      operationId: 'testUpdateVersioned',
+      summary: 'Changes a versioned resource',
+      tag: 'webhooks',
+      strongEtag: true,
+      requiresIfMatch: true,
+      bodyMediaTypes: [MediaType.mergePatch],
+      body: z.strictObject({ displayName: z.string().optional() }),
+      result: z.strictObject({
+        version: z.int(),
+        rawBody: z.string().nullable(),
+      }),
+      statuses: { 200: 'The resource, changed.' },
+      handler: async ({ request }) => {
+        const expected = expectedVersionsOf(request.headers['if-match']);
+
+        if (
+          expected !== 'any'
+          && !expected.includes(TEST_VERSION)
+        ) {
+          throw new ApplicationError(
+            'precondition_failed',
+            'the resource has another version',
+          );
+        }
+
+        return Promise.resolve({
+          status: 200,
+          body: {
+            version: TEST_VERSION + 1,
+            rawBody: rawBodyOf(request) ?? null,
+          },
+          headers: { etag: strongEtag(TEST_VERSION + 1) },
+        });
+      },
+    },
+  );
+
+  routes.add(
+    app,
+    {
+      method: 'GET',
+      url: '/v1/test/application-errors/:code',
+      operationId: 'testApplicationError',
+      summary: 'Refuses with the application error of a code',
+      tag: 'meta',
+      params: z.strictObject({ code: z.string() }),
+      result: z.strictObject({}),
+      statuses: { 200: 'Never.' },
+      handler: async ({ params }) => Promise.reject(new ApplicationError(
+        params.code as ApplicationErrorCode,
+        'refused',
+      )),
+    },
+  );
+}
+
 /**
  * Test-only routes that exercise the conventions every route inherits: a strict body, a domain
  * refusal, an unexpected error, and a response with a field its schema does not list.
@@ -52,6 +146,11 @@ function mountTestRoutes(
   app: FastifyInstance,
   routes: RouteRegistry,
 ): void {
+  mountVersionedTestRoutes(
+    app,
+    routes,
+  );
+
   routes.add(
     app,
     {

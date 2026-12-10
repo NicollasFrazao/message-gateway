@@ -19,6 +19,7 @@ interface Operation {
 
 interface Document {
   openapi: string;
+  tags: { name: string }[];
   paths: Record<string, Record<string, Operation>>;
   components: {
     schemas: Record<string, { required: string[] }>;
@@ -288,6 +289,94 @@ describe('the OpenAPI document', () => {
 
     expect(remove.responses[204]).toMatchObject({ description: 'The opt-out is deleted.' });
     expect(remove.responses[204]?.content).toBeUndefined();
+  });
+
+  it('documents a strong ETag: the ETag of a 200, and If-None-Match and the 304 of a GET', async () => {
+    const document = await fetchDocument();
+
+    const read = operation(
+      document,
+      '/v1/test/versioned',
+      'get',
+    );
+
+    expect(read.parameters?.map((parameter) => [
+      parameter.name,
+      parameter.in,
+      parameter.required,
+    ])).toEqual([
+      [
+        'If-None-Match',
+        'header',
+        false,
+      ],
+    ]);
+
+    expect(read.responses[200]?.headers?.ETag).toMatchObject({ description: expect.stringMatching(/^The strong entity tag/u) as string });
+    expect(Object.keys(read.responses[304]?.headers ?? {})).toContain('ETag');
+
+    const update = operation(
+      document,
+      '/v1/test/versioned',
+      'patch',
+    );
+
+    expect(update.responses[200]?.headers?.ETag).toMatchObject({ description: expect.stringMatching(/^The strong entity tag/u) as string });
+    expect(update.responses[304]).toBeUndefined();
+    expect(update.parameters?.map((parameter) => parameter.name)).not.toContain('If-None-Match');
+    expect(document.tags.map((tag) => tag.name)).toContain('webhooks');
+  });
+
+  it('documents a route that requires If-Match: the required header, the 412 and the 428', async () => {
+    const document = await fetchDocument();
+
+    const update = operation(
+      document,
+      '/v1/test/versioned',
+      'patch',
+    );
+
+    expect(update.parameters).toEqual([
+      expect.objectContaining({
+        name: 'If-Match',
+        in: 'header',
+        required: true,
+      }),
+    ]);
+
+    expect(Object.keys(update.responses)).toEqual(expect.arrayContaining([
+      '412',
+      '428',
+    ]));
+
+    const read = operation(
+      document,
+      '/v1/test/versioned',
+      'get',
+    );
+
+    expect(Object.keys(read.responses)).not.toContain('412');
+    expect(Object.keys(read.responses)).not.toContain('428');
+  });
+
+  it('documents the body media types of a route: Merge Patch where listed, JSON otherwise', async () => {
+    const document = await fetchDocument();
+
+    const update = operation(
+      document,
+      '/v1/test/versioned',
+      'patch',
+    );
+
+    expect(Object.keys(update.requestBody?.content ?? {})).toEqual(['application/merge-patch+json']);
+
+    const strict = operation(
+      document,
+      '/v1/test/strict',
+      'post',
+    );
+
+    expect(Object.keys(strict.requestBody?.content ?? {})).toEqual(['application/json']);
   });
 
   it('documents the Idempotency-Key, the Location of a submission and the Retry-After of a 409', async () => {

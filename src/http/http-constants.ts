@@ -10,9 +10,11 @@ export const HttpStatus = {
   methodNotAllowed: 405,
   notAcceptable: 406,
   conflict: 409,
+  preconditionFailed: 412,
   payloadTooLarge: 413,
   unsupportedMediaType: 415,
   unprocessableContent: 422,
+  preconditionRequired: 428,
   tooManyRequests: 429,
   internalServerError: 500,
   serviceUnavailable: 503,
@@ -28,6 +30,7 @@ export const HttpHeader = {
   contentType: 'content-type',
   etag: 'etag',
   idempotencyKey: 'idempotency-key',
+  ifMatch: 'if-match',
   ifNoneMatch: 'if-none-match',
   link: 'link',
   location: 'location',
@@ -41,6 +44,7 @@ export const HttpHeader = {
 /** The media types the API speaks. */
 export const MediaType = {
   json: 'application/json',
+  mergePatch: 'application/merge-patch+json',
   problem: 'application/problem+json',
 } as const;
 
