@@ -24,6 +24,7 @@ scaffoldVersion: "2.0.0"
 | Forged status updates from a provider | every provider callback is signed with HMAC-SHA256 under the provider's own secret, over its timestamp and raw body, and refused with 401 otherwise (see "Provider callbacks") |
 | A captured provider callback sent again | the timestamp is signed and refused outside `CALLBACK_TIMESTAMP_TOLERANCE_SECONDS` of now, either way; a replay inside the window is an idempotent no-op |
 | Forged status updates to clients | status webhooks are signed, from the webhook phase on |
+| A webhook URL aimed at the gateway's own network (server-side request forgery) | `DnsWebhookDestinationGuard` resolves the URL's host with `dns.lookup` and blocks it when any of its addresses is private, loopback, link-local, CGNAT, multicast or otherwise reserved, in IPv4, IPv6 or IPv4-mapped form, against one `net.BlockList`; only `localhost` may resolve to loopback, and only where it is allowed. The routes and the dispatcher call it from the webhook phase on |
 | Abuse by one account | a per-account token bucket on every authenticated route, a batch costing one token per message: 429 with `Retry-After` past it (see "Rate limits") |
 | Guessing API keys, or flooding the key lookup | a per-IP token bucket checked **before** the key is looked up, so a client sending invalid keys is refused with a 429 after `IP_RATE_LIMIT_BURST` lookups at most (CodeQL alert 3 on #34) |
 | Vulnerable dependencies | `npm audit --omit=dev --audit-level=high` as a CI job and in `npm run gate`; Dependabot; CodeQL |
