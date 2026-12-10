@@ -5,6 +5,7 @@ import type { MessageSummary, PreparedResponse, StoredMessage } from '../../appl
 import type { MessageEvent } from '../../domain/message.js';
 import { CHANNELS } from '../../domain/channel.js';
 import { IDEMPOTENCY_KEY_MAX_LENGTH } from '../../domain/idempotency-key.js';
+import { MESSAGE_WEBHOOK_IDS_MAX } from '../../domain/message.js';
 import { authenticatedAccountId } from '../auth.js';
 import { freeFormMap } from '../free-form.js';
 import { HttpHeader, HttpStatus, MediaType } from '../http-constants.js';
@@ -51,11 +52,25 @@ const METADATA_DESCRIPTION = 'The client\'s own string values, up to 16 entries;
 
 const PUSH_DATA_DESCRIPTION = 'String values handed to the app with the notification, up to 32 entries; the keys are kept exactly as written.';
 
+/** The webhooks a submission names: 1 to 10 distinct ids, checked against the account's by the use case. */
+const webhookIdsSchema = z
+  .array(z.string())
+  .min(1)
+  .max(MESSAGE_WEBHOOK_IDS_MAX)
+  .refine(
+    (ids) => new Set(ids).size === ids.length,
+    { error: 'must not repeat an id' },
+  )
+  .meta({ uniqueItems: true })
+  .optional()
+  .describe(`The webhooks that receive the events of the message: 1 to ${MESSAGE_WEBHOOK_IDS_MAX} distinct ids of enabled webhooks of the account, each still filtered by its events. Every webhook of the account when left out.`);
+
 /** What every submission carries, whatever its channel. */
 const envelope = {
   recipient: z.string().describe('An e-mail address, a phone number (E.164 once separators are removed) or a device token, for the channel; it is normalised.'),
   metadata: stringMap(METADATA_DESCRIPTION).optional(),
   scheduledAt: z.iso.datetime({ offset: true }).optional().describe('When to send the message; as soon as possible when left out.'),
+  webhookIds: webhookIdsSchema,
 };
 
 const emailSubmissionSchema = z.strictObject({
@@ -145,6 +160,7 @@ const messageSummarySchema = z.strictObject({
   scheduledAt: z.iso.datetime().nullable(),
   attempts: z.int(),
   createdAt: z.iso.datetime().describe('When the message was accepted.'),
+  webhookIds: z.array(z.string()).nullable().describe('The webhooks the message named, in its order; null when it named none, and every webhook of the account receives its events.'),
 });
 
 const messageSchema = messageSummarySchema.extend({ events: z.array(eventSchema).describe('Every status change, oldest first.') });
@@ -202,6 +218,7 @@ function toSummaryBody(message: MessageSummary): z.input<typeof messageSummarySc
     scheduledAt: message.scheduledAt?.toISOString() ?? null,
     attempts: message.attempts,
     createdAt: message.createdAt.toISOString(),
+    webhookIds: message.webhookIds === null ? null : [...message.webhookIds],
   };
 }
 
@@ -339,6 +356,7 @@ export function toSubmission(body: z.output<typeof submitBodySchema>): MessageSu
     recipient: body.recipient,
     ...(body.metadata === undefined ? {} : { metadata: body.metadata }),
     ...(body.scheduledAt === undefined ? {} : { scheduledAt: new Date(body.scheduledAt) }),
+    ...(body.webhookIds === undefined ? {} : { webhookIds: body.webhookIds }),
   };
 
   switch (body.channel) {

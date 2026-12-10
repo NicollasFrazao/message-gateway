@@ -250,16 +250,25 @@ Delivering them is the dispatcher's, in a later phase; these routes register and
     "recipient": "+55 11 98765-4321",
     "content": { "text": "Your code is 1234" },
     "metadata": { "orderId": "A-1" },
-    "scheduled_at": "2026-12-08T09:30:00Z"
+    "scheduled_at": "2026-12-08T09:30:00Z",
+    "webhook_ids": ["…"]
   }
   ```
 
   `content` is `{subject, text, html?}` for `email`, `{text}` for `sms`, `{title, body, data?}` for
-  `push`. `metadata` and `scheduled_at` are optional. The recipient is normalised as for opt-outs.
+  `push`. `metadata`, `scheduled_at` and `webhook_ids` are optional. The recipient is normalised as for opt-outs.
+- `webhook_ids` names the webhooks that receive the message's events: 1 to 10 distinct ids, else a
+  422 `validation_failed` at `/webhook_ids`. Each must be an enabled webhook of the account: an
+  unknown id, another account's, a deleted or a disabled one is a **422** `unknown_webhook` pointing
+  at the first such id, `/webhook_ids/<i>`. Left out, every webhook of the account receives the
+  events, each still filtered by its `events` ([ADR 0017](adr/0017-messages-may-name-their-webhooks-routing-filtered-at-each-event.md)).
+  The ids are checked before the idempotency key, so a retry after a named webhook was disabled or
+  deleted is a 422 too, not the stored response.
 - The answer is **201** with `Location: /v1/messages/{id}` and the message: `id`, `status`,
   `channel`, `recipient`, `content` (an SMS adds `encoding` and `segments`; `html` is `null` when
-  absent; push `data` is `{}`), `metadata`, `scheduled_at`, `attempts`, `created_at` and `events`
-  (each `type`, `at`, `attempt`, `provider`, `reason`, oldest first).
+  absent; push `data` is `{}`), `metadata`, `scheduled_at`, `attempts`, `created_at`, `webhook_ids`
+  (the ids as submitted, in their order, or `null` when it named none) and `events` (each `type`,
+  `at`, `attempt`, `provider`, `reason`, oldest first). The list answers `webhook_ids` too.
 - A recipient the account opted out on that channel is still a **201**, with `status: "rejected"`
   and a last event whose `reason` is `opted_out`; it is never queued.
 - `GET /v1/messages/{id}` answers the same representation, as it is now, with a weak `ETag`.
@@ -309,7 +318,7 @@ Delivering them is the dispatcher's, in a later phase; these routes register and
   | `accepted` | is a new message, queued |
   | `rejected` | is a new message whose recipient opted out, refused at once (as a single submission would be) |
   | `replayed` | carried a key used before for the same message, which is not created again; `message_id` is that message's |
-  | `invalid` | broke a rule; no message, and `problem` says why, as problem details without a `request_id`, its pointer into the item: `/messages/3/recipient`, `/messages/3/content`, `/messages/3/idempotency_key`, or `/messages/3` for the item as a whole |
+  | `invalid` | broke a rule; no message, and `problem` says why, as problem details without a `request_id`, its pointer into the item: `/messages/3/recipient`, `/messages/3/content`, `/messages/3/idempotency_key`, `/messages/3/webhook_ids/1` (`unknown_webhook`), or `/messages/3` for the item as a whole |
 
   The four counts add up to `item_count`, and `results` is in the order of the request.
 - An item's `idempotency_key` is checked as a single submission's key ([Idempotency](#idempotency)):
@@ -318,6 +327,9 @@ Delivering them is the dispatcher's, in a later phase; these routes register and
   submission under a batch item's key replays that item's message. Two items of a batch with the
   same key behave as two submissions in order. An item key held by a request still running makes
   the whole batch a **409**.
+- An item's `webhook_ids` follow the rules of a single message's: an id that is not an enabled
+  webhook of the account makes that item `invalid` with `unknown_webhook`, and the other items go on.
+  The account's webhooks are read once per batch, and only when some item names one.
 - Only a batch that is wrong as a whole fails: no `Idempotency-Key` (400), a body that does not
   match the schema, no item or more than 1000 (422 at `/messages`).
 - `GET /v1/message-batches/{id}` answers the same representation, with a weak `ETag`. The messages
@@ -414,6 +426,7 @@ not-found handler:
 | 415 | `unsupported_media_type` | the body is not `application/json`, or not a media type the route lists |
 | 422 | `validation_failed` or a domain code | the request does not match its schema, or breaks a domain rule (such as `invalid_idempotency_key`) |
 | 422 | `idempotency_key_reused` | an idempotency key used again for a different request |
+| 422 | `unknown_webhook` | a submission names a webhook id that is not an enabled webhook of the account; `errors[]` points at it |
 | 422 | `webhook_limit_reached` | the account already has as many live webhooks as it may |
 | 422 | `webhook_url_not_allowed` | a webhook URL that resolves to a private or reserved address |
 | 428 | `precondition_required` | a write that requires `If-Match` sent without it |
@@ -428,7 +441,9 @@ not-found handler:
 - Application errors (`ApplicationError` in `src/application/errors.ts`) carry a `code` that maps to a
   status: `unauthenticated` → 401, `invalid_signature` → 401, `not_found` → 404, `idempotency_key_in_flight` → 409 (with
   `Retry-After`), `idempotency_key_reused` → 422, `precondition_failed` → 412,
-  `webhook_limit_reached` → 422, `webhook_url_not_allowed` → 422.
+  `unknown_webhook` → 422, `webhook_limit_reached` → 422, `webhook_url_not_allowed` → 422. An
+  application error with a `field` (`unknown_webhook`) also answers `errors[]`, its pointer that
+  field in snake_case: `webhookIds/1` is `/webhook_ids/1`.
 
 Successes are 200, **201** when a request created the resource, **204** when there is no body
 (`DELETE`), and **304** for a conditional `GET`, or one with a strong `ETag`, whose tag still matches.

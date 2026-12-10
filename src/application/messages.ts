@@ -1,7 +1,8 @@
 import { messageFingerprint } from '../domain/fingerprint.js';
 import { parseIdempotencyKey } from '../domain/idempotency-key.js';
 import { Message, type MessageDraft } from '../domain/message.js';
-import { ApplicationError, IdempotencyKeyInFlightError, IdempotencyKeyReusedError } from './errors.js';
+import { WEBHOOKS_PER_ACCOUNT_MAX, type Webhook } from '../domain/webhook.js';
+import { ApplicationError, IdempotencyKeyInFlightError, IdempotencyKeyReusedError, UnknownWebhookError } from './errors.js';
 import type {
   Clock,
   IdGenerator,
@@ -15,6 +16,7 @@ import type {
   StoredMessageEvent,
   SubmissionScope,
   SubmissionUnitOfWork,
+  WebhookRepository,
 } from './ports.js';
 
 /** Why a message to an opted-out recipient is rejected, as its `rejected` event records it. */
@@ -30,6 +32,61 @@ export interface SubmitMessageDependencies {
   unitOfWork: SubmissionUnitOfWork;
   clock: Clock;
   ids: IdGenerator;
+  /** Where the webhooks a submission names are looked up, outside the transaction. */
+  webhooks: WebhookRepository;
+}
+
+/** The first webhook id a submission names that is not an enabled, live webhook of the account. */
+export interface UnknownWebhook {
+  readonly id: string;
+  /** Its position in the submission's list. */
+  readonly index: number;
+}
+
+/**
+ * Returns the first of `ids` that is not among the enabled webhooks of `liveWebhooks`, or `null`
+ * when every one is.
+ *
+ * @param ids - The webhook ids a submission names, in its order.
+ * @param liveWebhooks - The account's webhooks that are not deleted, disabled ones included.
+ */
+export function findUnknownWebhook(
+  ids: readonly string[],
+  liveWebhooks: readonly Webhook[],
+): UnknownWebhook | null {
+  const enabled = new Set(liveWebhooks
+    .filter((webhook) => webhook.enabled)
+    .map((webhook) => webhook.id));
+
+  for (const [
+    index,
+    id,
+  ] of ids.entries()) {
+    if (!enabled.has(id)) {
+      return {
+        id,
+        index,
+      };
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Reads every live webhook of the account in one query.
+ *
+ * @remarks
+ * An account has at most {@link WEBHOOKS_PER_ACCOUNT_MAX} live webhooks, so one page holds them all.
+ */
+export function liveWebhooksOf(
+  webhooks: WebhookRepository,
+  accountId: string,
+): Promise<Webhook[]> {
+  return webhooks.list({
+    accountId,
+    limit: WEBHOOKS_PER_ACCOUNT_MAX,
+  });
 }
 
 /** A submission, under an idempotency key. */
@@ -123,10 +180,16 @@ async function decideAndStore(
  * its outbox entry when queued, and the key with the response `respond` serialized, so a retry after
  * the commit gets the same bytes and a crash before it leaves nothing behind. See ADR 0005.
  *
+ * When the message names webhooks, the account's webhooks are read once, before the transaction, and
+ * each named id must be one of its enabled ones (ADR 0017). Because this runs before the idempotency
+ * lookup, a replay after a named webhook was disabled or deleted is refused too. A message that names
+ * none reads no webhook.
+ *
  * @throws {@link InvalidIdempotencyKeyError} When the key is empty or longer than 255 characters.
  * @throws {@link InvalidMessageError} When the id, the account, the schedule or the metadata is invalid.
  * @throws {@link InvalidRecipientError} When the recipient does not parse for the channel.
  * @throws {@link InvalidContentError} When the content does not fit the channel's rules.
+ * @throws {@link UnknownWebhookError} When a named webhook is not an enabled, live webhook of the account.
  * @throws {@link IdempotencyKeyInFlightError} When another request holds the key.
  * @throws {@link IdempotencyKeyReusedError} When the key was used for a request that asked for something else.
  */
@@ -147,6 +210,23 @@ export async function submitMessage(
   );
 
   const fingerprint = messageFingerprint(message);
+
+  if (message.webhookIds !== null) {
+    const unknown = findUnknownWebhook(
+      message.webhookIds,
+      await liveWebhooksOf(
+        dependencies.webhooks,
+        input.accountId,
+      ),
+    );
+
+    if (unknown !== null) {
+      throw new UnknownWebhookError(
+        unknown.id,
+        unknown.index,
+      );
+    }
+  }
 
   return dependencies.unitOfWork.run(async (scope) => {
     if (!await scope.idempotency.tryLock(

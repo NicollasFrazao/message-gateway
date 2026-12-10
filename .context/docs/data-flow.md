@@ -50,10 +50,14 @@ auth hook -> account id -> getAccount(accounts, id) -> SELECT ... FROM accounts 
 ```
 auth hook -> account id
 validator compiler      snake_case -> camelCase, except the keys of metadata and push content.data;
-                        strict per-channel schema (discriminated by channel) -> or 422 + pointers
+                        strict per-channel schema (discriminated by channel); webhook_ids 1..10,
+                        distinct -> or 422 + pointers
 handler                 Idempotency-Key header missing -> 400 idempotency_key_missing
 submitMessage           parseIdempotencyKey (1..255, else 422), Message.create (domain rules, else 422),
                         messageFingerprint -- all before the transaction
+  only with webhook_ids: SELECT ... FROM webhooks WHERE account_id AND deleted_at IS NULL (one read,
+                        outside the transaction); an id not among the enabled ones
+                        -> 422 unknown_webhook at /webhook_ids/<i>, before the key is looked up
   BEGIN ISOLATION LEVEL READ COMMITTED                  (PostgresSubmissionUnitOfWork, one pool client)
     pg_try_advisory_xact_lock(hashtextextended(length(account) || ':' || account || key, 0))
       false                    -> ROLLBACK; 409 idempotency_key_in_flight + Retry-After: 1
@@ -80,6 +84,9 @@ handler                 Idempotency-Key header missing -> 400 idempotency_key_mi
 submitBatch             parseIdempotencyKey(batch key), requireBatchSize; per item: parseIdempotencyKey
                         and Message.create -> a message, or an invalid result with its field;
                         batchFingerprint over the items as sent -- all before the transaction
+  only when a valid item names webhook_ids: one SELECT ... FROM webhooks of the account, outside the
+                        transaction; an item naming an id that is not an enabled webhook
+                        -> invalid unknown_webhook at /messages/<n>/webhook_ids/<i>, its key not taken
   BEGIN ISOLATION LEVEL READ COMMITTED                  (the same unit of work as a single message)
     SELECT bool_and(pg_try_advisory_xact_lock(...)) FROM unnest(namespaces, keys)
                                the batch key (seed 1) and every item key (seed 0, as a single message)

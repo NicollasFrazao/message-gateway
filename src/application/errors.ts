@@ -6,6 +6,7 @@ export type ApplicationErrorCode =
   | 'idempotency_key_reused'
   | 'invalid_signature'
   | 'precondition_failed'
+  | 'unknown_webhook'
   | 'webhook_limit_reached'
   | 'webhook_url_not_allowed';
 
@@ -14,18 +15,40 @@ export type ApplicationErrorCode =
  *
  * @remarks
  * `code` is stable and meant for callers to branch on (the HTTP layer maps it to a status); the
- * message is for people and may change.
+ * message is for people and may change. `field`, when set, is the camelCase path into the request of
+ * the value refused, such as `webhookIds/2`, so the HTTP layer can point at it.
  */
 export class ApplicationError extends Error {
   readonly code: ApplicationErrorCode;
 
+  readonly field: string | null;
+
   constructor(
     code: ApplicationErrorCode,
     message: string,
+    field: string | null = null,
   ) {
     super(message);
     this.name = new.target.name;
     this.code = code;
+    this.field = field;
+  }
+}
+
+/**
+ * A webhook id a submission names that is not an enabled, live webhook of the account: unknown,
+ * another account's, deleted or disabled.
+ */
+export class UnknownWebhookError extends ApplicationError {
+  constructor(
+    id: string,
+    index: number,
+  ) {
+    super(
+      'unknown_webhook',
+      `webhook ${id} is not an enabled webhook of the account`,
+      `webhookIds/${index}`,
+    );
   }
 }
 
