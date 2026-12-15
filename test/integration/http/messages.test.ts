@@ -381,6 +381,16 @@ function recordStatements(): () => string[] {
   return () => query.mock.calls.map(([statement]) => (typeof statement === 'string' ? statement : ''));
 }
 
+/** Whether a statement is the check of the named ids, not the fan-out's read of the receivers (FOR SHARE). */
+function isWebhookCheck(statement: string): boolean {
+  return statement.includes('FROM webhooks') && !statement.includes('FOR SHARE');
+}
+
+/** Whether a statement is the fan-out's read of the receivers, in the event's transaction. */
+function isReceiverRead(statement: string): boolean {
+  return statement.includes('FROM webhooks') && statement.includes('FOR SHARE');
+}
+
 describe('POST /v1/messages with webhook_ids against PostgreSQL', () => {
   it('echoes the ids in the 201, in GET and in the list, and null without them', async () => {
     const account = await newAccount('Named Webhooks Ltd');
@@ -553,7 +563,7 @@ describe('POST /v1/messages with webhook_ids against PostgreSQL', () => {
     expect(other.json()).toMatchObject({ code: 'idempotency_key_reused' });
   });
 
-  it('reads the webhooks once and before the transaction, and not at all without ids', async () => {
+  it('checks the named webhooks once and before the transaction, not at all without ids, and reads the receivers once inside it', async () => {
     const account = await newAccount('Webhook Reads Ltd');
     const id = await registerWebhook(account.authorization);
 
@@ -564,7 +574,8 @@ describe('POST /v1/messages with webhook_ids against PostgreSQL', () => {
       'reads-unnamed',
     );
 
-    expect(unnamedStatements().filter((statement) => statement.includes('FROM webhooks'))).toEqual([]);
+    expect(unnamedStatements().filter(isWebhookCheck)).toEqual([]);
+    expect(unnamedStatements().filter(isReceiverRead)).toHaveLength(1);
 
     vi.restoreAllMocks();
 
@@ -581,12 +592,16 @@ describe('POST /v1/messages with webhook_ids against PostgreSQL', () => {
 
     const statements = namedStatements();
 
-    const reads = statements.flatMap((
+    const checks = statements.flatMap((
       statement,
       index,
-    ) => (statement.includes('FROM webhooks') ? [index] : []));
+    ) => (isWebhookCheck(statement) ? [index] : []));
 
-    expect(reads).toHaveLength(1);
-    expect(reads[0]).toBeLessThan(statements.findIndex((statement) => statement.startsWith('BEGIN')));
+    const begin = statements.findIndex((statement) => statement.startsWith('BEGIN'));
+
+    expect(checks).toHaveLength(1);
+    expect(checks[0]).toBeLessThan(begin);
+    expect(statements.filter(isReceiverRead)).toHaveLength(1);
+    expect(statements.findIndex(isReceiverRead)).toBeGreaterThan(begin);
   });
 });
