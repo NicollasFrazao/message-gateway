@@ -51,7 +51,7 @@ process with the variable's name.
 | `DATABASE_URL` | `postgres://gateway:gateway@localhost:6432/gateway` (PgBouncer) | a `postgres://` or `postgresql://` URL: where the API, the worker, maintenance and `account:create` connect |
 | `MIGRATION_DATABASE_URL` | `DATABASE_URL` when set, else `postgres://gateway:gateway@localhost:5432/gateway` | a `postgres://` or `postgresql://` URL: where `npm run migrate` connects; PostgreSQL directly, never PgBouncer in transaction mode |
 | `API_DATABASE_POOL_SIZE` | `10` | an integer ≥ 1: the most connections one API replica opens |
-| `WORKER_DATABASE_POOL_SIZE` | `3` | an integer ≥ 2: the most connections one worker opens |
+| `WORKER_DATABASE_POOL_SIZE` | `4` | an integer ≥ 2: the most connections one worker opens, shared by maintenance, the outbox drain and the webhook dispatcher |
 | `WORKER_MAX_IN_FLIGHT` | `16` | an integer ≥ 1: the deliveries one worker handles at once, whatever their provider (`WORKER_CONCURRENCY`, its former name, is refused) |
 | `PROVIDER_<NAME>_CONCURRENCY` | `8` | an integer ≥ 1: the most calls one worker may have in flight to that provider; a provider at its limit makes its messages wait in the queue while the others keep flowing |
 | `WORKER_SHUTDOWN_DEADLINE_MS` | `10000` | an integer ≥ 0: how long a stopping worker waits for deliveries in flight before releasing them |
@@ -60,6 +60,10 @@ process with the variable's name.
 | `CIRCUIT_BREAKER_FAILURE_THRESHOLD`, `CIRCUIT_BREAKER_WINDOW_MS`, `CIRCUIT_BREAKER_COOLDOWN_MS` | `5`, `30000`, `30000` | integers ≥ 1: the failures within the window that open a provider's breaker, shared by every worker in Redis, and how long it stays open before a probe |
 | `PROVIDER_<NAME>_CALLBACK_SECRET` | unset | at least 32 characters, the same in the API and the worker: the secret a provider signs its status callbacks with; without one, the provider does not call back and the API refuses callbacks in its name |
 | `CALLBACK_BASE_URL` | `http://localhost:<PORT>` | an `http://` or `https://` URL, read by the worker: the API its simulated providers call back |
+| `WEBHOOK_TIMEOUT_MS` | `10000` | an integer ≥ 1, read by the worker: the most one webhook post may take, from connecting to the response's status line; past it the attempt is a `timeout`, retried |
+| `WEBHOOK_MAX_ATTEMPTS` | `10` | an integer ≥ 1: the most posts of one webhook delivery, the first one included; retries also stop 24 hours after the delivery was written |
+| `WEBHOOK_RETRY_BASE_DELAY_MS`, `WEBHOOK_RETRY_MAX_DELAY_MS` | `1000`, `3600000` | integers ≥ 1, the cap at least the base: the backoff with full jitter between webhook posts, unless the receiver's `Retry-After` asks otherwise |
+| `WEBHOOK_MAX_IN_FLIGHT` | `16` | an integer ≥ 1: the webhook posts one worker has in flight at once |
 | `NODE_ENV` | `production` | `development`, `test` or `production`; only `development` lets a webhook point at `http://localhost` |
 | `PORT` | `3000` | an integer from 1 to 65535 |
 | `LOG_LEVEL` | `info` | `trace`, `debug`, `info`, `warn`, `error`, `fatal`, `silent` |

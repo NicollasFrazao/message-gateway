@@ -2,10 +2,13 @@ import type pg from 'pg';
 import type {
   WebhookCreation,
   WebhookDeletion,
+  WebhookDispatchReader,
+  WebhookDispatchTarget,
   WebhookListQuery,
   WebhookRepository,
 } from '../application/ports.js';
 import { Webhook, type WebhookEventType } from '../domain/webhook.js';
+import type { Queryable } from './database.js';
 import { runInTransaction } from './transaction.js';
 
 /** A row of `webhooks`, as `pg` returns it. */
@@ -238,5 +241,47 @@ export class PostgresWebhookRepository implements WebhookRepository {
         return true;
       },
     );
+  }
+}
+
+/** A row of `webhooks` with whether it was deleted, as {@link PostgresWebhookDispatchReader} reads it. */
+interface DispatchRow extends WebhookRow {
+  deleted: boolean;
+}
+
+/** The webhooks with these ids, deleted ones included, in one statement. */
+const FIND_MANY_INCLUDING_DELETED = `
+  SELECT ${WEBHOOK_COLUMNS}, deleted_at IS NOT NULL AS deleted
+    FROM webhooks
+   WHERE id = ANY($1::text[])`;
+
+/** The webhooks of `webhooks` as the dispatcher reads them, across accounts and deleted ones included. */
+export class PostgresWebhookDispatchReader implements WebhookDispatchReader {
+  readonly #client: Queryable;
+
+  /**
+   * Creates a reader that reads through `client`.
+   *
+   * @param client - The pool, or a client; each read is one autocommitted statement.
+   */
+  constructor(client: Queryable) {
+    this.#client = client;
+  }
+
+  /** {@inheritDoc WebhookDispatchReader.findManyIncludingDeleted} */
+  async findManyIncludingDeleted(ids: readonly string[]): Promise<WebhookDispatchTarget[]> {
+    if (ids.length === 0) {
+      return [];
+    }
+
+    const { rows } = await this.#client.query<DispatchRow>(
+      FIND_MANY_INCLUDING_DELETED,
+      [[...ids]],
+    );
+
+    return rows.map((row) => ({
+      webhook: toWebhook(row),
+      deleted: row.deleted,
+    }));
   }
 }

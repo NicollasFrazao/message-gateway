@@ -307,8 +307,48 @@ COMMIT                         the event and its deliveries together, or neither
 `DELETE /v1/webhooks/{id}` runs, in one transaction, `UPDATE webhooks SET deleted_at` (fenced by
 `version`) and, when it matched, `UPDATE webhook_deliveries SET status = 'cancelled', reason =
 'webhook_deleted' WHERE webhook_id AND status = 'pending'`. The first waits for any fan-out holding
-the webhook `FOR SHARE`, so the cancel sees what that fan-out committed. No delivery row is posted
-yet: the dispatcher that drains them comes next.
+the webhook `FOR SHARE`, so the cancel sees what that fan-out committed.
+
+## Today: from a delivery row to the receiver
+
+The worker's second loop, `PostgresWebhookDeliveryQueue.consume(dispatchWebhookDeliveries)`, drains
+the `pending` deliveries under leases, as the outbox's drain does
+([ADR 0019](adr/0019-webhook-delivery-retries-classified-by-response-under-a-24-hour-deadline.md)):
+
+```
+claim                          one autocommitted UPDATE ... FROM (SELECT ... FOR UPDATE SKIP LOCKED):
+                               due pending rows, a fresh claim token each, at most WEBHOOK_MAX_IN_FLIGHT
+dispatchWebhookDeliveries(batch)
+  SELECT ... FROM webhooks WHERE id = ANY(the batch's webhook ids)   one read, deleted ones included
+  for each delivery, at once:
+    webhook deleted (or gone)  -> settle cancelled, reason webhook_deleted, no attempt
+    created_at + 24 h passed   -> settle failed, reason expired, no attempt
+    webhook disabled           -> release, due in 60 s, no attempt;
+                                  Metrics.increment('webhook_delivery_skipped_disabled')
+    otherwise                  -> body = JSON of the stored payload
+                                  X-Webhook-Signature = sign(webhook.secretsAt(now), body, now)
+                                  POST url with Content-Type: application/json, X-Webhook-Id (the event
+                                  id), X-Webhook-Event, X-Webhook-Attempt (attempts + 1), the signature
+                                  through HttpWebhookSender: the address checked at connect time
+      decideAfterWebhookAttempt(result)
+        2xx                    -> settle delivered
+        408, 429, 5xx, timeout, connection error
+                               -> retry_later at Retry-After (seconds or HTTP date) or backoff;
+                                  settle failed attempts_exhausted at WEBHOOK_MAX_ATTEMPTS, or
+                                  expired when the retry would be due at or after created_at + 24 h
+        other status, 3xx too  -> settle failed http_<code>
+        blocked address        -> settle failed blocked_address
+      each with its attempt: at, status code, reason, duration
+    a delivery that throws     -> release, due in 5 s, no attempt; logged at error
+settle (one transaction)       UPDATE the settled rows; UPDATE the requeued rows;
+                               INSERT INTO webhook_delivery_attempts the attempts of the rows whose
+                               claim held; each fenced by its claim token and status = 'pending'
+```
+
+A reader that throws fails the whole batch: every row is released after 5 s and no attempt is
+recorded. On SIGTERM the loop stops claiming, waits up to `WORKER_SHUTDOWN_DEADLINE_MS` for the
+posts in flight, and releases the rows of those that have not finished, alongside the outbox's
+drain.
 
 ## The message path the phases build
 
@@ -317,7 +357,8 @@ The target design, recorded here so each phase fits into it; the details land wi
 retries and expiry, the circuit breakers with the failover they drive, and the bulkheads per
 provider, exist (above); webhooks can be registered at `/v1/webhooks`
 ([ADR 0016](adr/0016-webhooks-as-a-resource-per-message-routing-and-signatures-shared-with-the-dispatcher.md)),
-and each status event writes the deliveries it owes them (above), but no delivery is posted yet.
+each status event writes the deliveries it owes them, and the worker posts them, signed, with
+their own retries (above).
 
 ```
 POST (submit a message, Idempotency-Key)

@@ -8,12 +8,16 @@
 // the API at CALLBACK_BASE_URL, signed, as a real provider would. It also checks the database
 // at startup and on an interval, and runs maintenance (partitions ahead, retention, idempotency key
 // expiry) at startup and every hour, one instance at a time across the fleet.
-// On SIGINT or SIGTERM it stops claiming, waits for the deliveries in flight
-// up to WORKER_SHUTDOWN_DEADLINE_MS, releases the rows of those that have not
-// finished, and only then closes the pool.
+// A second loop dispatches the webhook deliveries the status events wrote: it claims due rows of
+// webhook_deliveries under leases, signs each one, posts it through a sender that checks the address
+// it connects to, and settles, retries or releases it (ADR 0019), at most WEBHOOK_MAX_IN_FLIGHT at once.
+// On SIGINT or SIGTERM both loops stop claiming, wait for the work in flight
+// up to WORKER_SHUTDOWN_DEADLINE_MS, release the rows of what has not
+// finished, and only then is the pool closed.
 import { Bulkheads } from './application/bulkheads.js';
-import type { ClaimedDelivery } from './application/ports.js';
+import type { ClaimedDelivery, ClaimedWebhookDelivery } from './application/ports.js';
 import { deliverMessages } from './application/deliver-message.js';
+import { dispatchWebhookDeliveries } from './application/dispatch-webhook-deliveries.js';
 import type { WebhookSkip } from './application/webhook-fan-out.js';
 import { maintenanceWarnings, runMaintenance } from './application/maintenance.js';
 import { loadConfig } from './config.js';
@@ -23,7 +27,11 @@ import { InProcessMetrics } from './infrastructure/in-process-metrics.js';
 import { PostgresDatabaseMaintenance } from './infrastructure/postgres-database-maintenance.js';
 import { PostgresDeliveryUnitOfWork } from './infrastructure/postgres-delivery-unit-of-work.js';
 import { hmacCallbackSignatures } from './infrastructure/hmac-callback-signatures.js';
+import { hmacWebhookSignatures } from './infrastructure/hmac-webhook-signatures.js';
+import { HttpWebhookSender } from './infrastructure/http-webhook-sender.js';
 import { PostgresMessageQueue } from './infrastructure/postgres-message-queue.js';
+import { PostgresWebhookDeliveryQueue } from './infrastructure/postgres-webhook-delivery-queue.js';
+import { PostgresWebhookDispatchReader } from './infrastructure/postgres-webhook-repository.js';
 import { FetchCallbackSender } from './infrastructure/providers/fetch-callback-sender.js';
 import { SimulatedProvider } from './infrastructure/providers/simulated-provider.js';
 import { createRedis } from './infrastructure/redis.js';
@@ -53,6 +61,15 @@ const FAILURE_RETRY_DELAY_MS = 5000;
 // longer than a claim takes, so a full provider does not keep the drain claiming
 // the same rows.
 const BULKHEAD_RETRY_DELAY_MS = 200;
+
+// Longer than the slowest webhook post may take (WEBHOOK_TIMEOUT_MS, ten seconds by default, plus
+// the body), so a lease ends only when its worker is gone.
+const WEBHOOK_LEASE_MS = 120_000;
+
+// How long a delivery whose webhook is disabled waits before it is claimed again: often enough that
+// enabling the webhook again resumes its deliveries soon, rarely enough that a disabled webhook costs
+// a claim a minute per delivery.
+const WEBHOOK_DISABLED_RETRY_DELAY_MS = 60_000;
 
 const config = loadConfig();
 
@@ -113,6 +130,8 @@ const queue = new PostgresMessageQueue(
   },
 );
 
+const metrics = new InProcessMetrics();
+
 const delivery = {
   unitOfWork: new PostgresDeliveryUnitOfWork(pool),
   providers,
@@ -155,7 +174,7 @@ const delivery = {
     );
   },
   ids: uuidIdGenerator,
-  metrics: new InProcessMetrics(),
+  metrics,
   // A webhook skipped after a disable or a delete is expected, so it is only logged at debug.
   onWebhookSkipped: (skip: WebhookSkip) => {
     console.debug(
@@ -205,6 +224,90 @@ const drain = queue.consume(
   (error: unknown) => {
     console.error(
       'worker drain failed',
+      error,
+    );
+  },
+);
+
+const webhookQueue = new PostgresWebhookDeliveryQueue(
+  pool,
+  {
+    clock: systemClock,
+    timer: systemTimer,
+    leaseMs: WEBHOOK_LEASE_MS,
+    pollIntervalMs: POLL_INTERVAL_MS,
+    failureRetryDelayMs: FAILURE_RETRY_DELAY_MS,
+  },
+);
+
+const webhookDispatch = {
+  webhooks: new PostgresWebhookDispatchReader(pool),
+  // As the API's guard: only development may post to http://localhost, and only while it resolves to loopback.
+  sender: new HttpWebhookSender({
+    timeoutMs: config.webhookDispatch.timeoutMs,
+    allowLocalhostLoopback: config.nodeEnv === 'development',
+    clock: systemClock,
+  }),
+  signatures: hmacWebhookSignatures,
+  clock: systemClock,
+  metrics,
+  retryPolicy: config.webhookDispatch.retryPolicy,
+  random: Math.random,
+  disabledRetryDelayMs: WEBHOOK_DISABLED_RETRY_DELAY_MS,
+  failureRetryDelayMs: FAILURE_RETRY_DELAY_MS,
+  onDeliveryFailed: (
+    claimed: ClaimedWebhookDelivery,
+    error: unknown,
+  ) => {
+    console.error(
+      'worker webhook delivery failed',
+      {
+        deliveryId: claimed.id,
+        error,
+      },
+    );
+  },
+};
+
+const dispatching = new AbortController();
+
+// Each claimed batch is posted at once, and its verdicts, with one attempt row per post, are settled
+// in one transaction.
+const dispatch = webhookQueue.consume(
+  async (claimed) => dispatchWebhookDeliveries(
+    webhookDispatch,
+    claimed,
+  ),
+  {
+    concurrency: config.webhookDispatch.maxInFlight,
+    signal: dispatching.signal,
+    shutdownDeadlineMs: config.workerShutdownDeadlineMs,
+    onIncident: (incident) => {
+      if (incident.kind === 'lost_lease') {
+        console.warn(
+          'worker lost the lease of a webhook delivery',
+          { deliveryId: incident.delivery.id },
+        );
+
+        return;
+      }
+
+      console.error(
+        `worker webhook dispatch incident: ${incident.kind}`,
+        incident.error,
+      );
+    },
+  },
+).then(
+  (summary) => {
+    console.info(
+      'worker webhook dispatch stopped',
+      summary,
+    );
+  },
+  (error: unknown) => {
+    console.error(
+      'worker webhook dispatch failed',
       error,
     );
   },
@@ -269,9 +372,15 @@ const maintenanceTimer = setInterval(
 
 async function shutdown(): Promise<void> {
   draining.abort();
+  dispatching.abort();
   clearInterval(heartbeat);
   clearInterval(maintenanceTimer);
-  await drain;
+
+  await Promise.all([
+    drain,
+    dispatch,
+  ]);
+
   await maintenanceRun;
   await pool.end();
   await redis.quit();

@@ -11,7 +11,7 @@ describe('loadConfig', () => {
       databaseUrl: 'postgres://gateway:gateway@localhost:6432/gateway',
       migrationDatabaseUrl: 'postgres://gateway:gateway@localhost:5432/gateway',
       apiDatabasePoolSize: 10,
-      workerDatabasePoolSize: 3,
+      workerDatabasePoolSize: 4,
       port: 3000,
       logLevel: 'info',
       apiKeyCacheTtlSeconds: 30,
@@ -39,6 +39,15 @@ describe('loadConfig', () => {
       },
       callbackTimestampToleranceSeconds: 300,
       callbackBaseUrl: 'http://localhost:3000',
+      webhookDispatch: {
+        timeoutMs: 10_000,
+        retryPolicy: {
+          baseDelayMs: 1000,
+          maxDelayMs: 3_600_000,
+          maxAttempts: 10,
+        },
+        maxInFlight: 16,
+      },
       providers: DEFAULTS.providers,
       routePlans: DEFAULTS.routePlans,
     });
@@ -72,6 +81,11 @@ describe('loadConfig', () => {
       CIRCUIT_BREAKER_COOLDOWN_MS: '60000',
       CALLBACK_TIMESTAMP_TOLERANCE_SECONDS: '60',
       CALLBACK_BASE_URL: 'https://gateway.internal:8443/',
+      WEBHOOK_TIMEOUT_MS: '2500',
+      WEBHOOK_MAX_ATTEMPTS: '4',
+      WEBHOOK_RETRY_BASE_DELAY_MS: '250',
+      WEBHOOK_RETRY_MAX_DELAY_MS: '30000',
+      WEBHOOK_MAX_IN_FLIGHT: '8',
     })).toEqual({
       nodeEnv: 'development',
       databaseUrl: 'postgresql://app:secret@db:5433/messages',
@@ -105,6 +119,15 @@ describe('loadConfig', () => {
       },
       callbackTimestampToleranceSeconds: 60,
       callbackBaseUrl: 'https://gateway.internal:8443',
+      webhookDispatch: {
+        timeoutMs: 2500,
+        retryPolicy: {
+          baseDelayMs: 250,
+          maxDelayMs: 30_000,
+          maxAttempts: 4,
+        },
+        maxInFlight: 8,
+      },
       providers: DEFAULTS.providers,
       routePlans: DEFAULTS.routePlans,
     });
@@ -139,6 +162,11 @@ describe('loadConfig', () => {
       CIRCUIT_BREAKER_COOLDOWN_MS: '',
       CALLBACK_TIMESTAMP_TOLERANCE_SECONDS: '',
       CALLBACK_BASE_URL: '',
+      WEBHOOK_TIMEOUT_MS: '',
+      WEBHOOK_MAX_ATTEMPTS: '',
+      WEBHOOK_RETRY_BASE_DELAY_MS: '',
+      WEBHOOK_RETRY_MAX_DELAY_MS: '',
+      WEBHOOK_MAX_IN_FLIGHT: '',
       PROVIDERS: '',
       PROVIDER_EMAIL_PRIMARY_LATENCY: '',
       PROVIDER_EMAIL_PRIMARY_CALLBACK_SECRET: '',
@@ -175,6 +203,11 @@ describe('loadConfig', () => {
     'CIRCUIT_BREAKER_WINDOW_MS',
     'CIRCUIT_BREAKER_COOLDOWN_MS',
     'CALLBACK_TIMESTAMP_TOLERANCE_SECONDS',
+    'WEBHOOK_TIMEOUT_MS',
+    'WEBHOOK_MAX_ATTEMPTS',
+    'WEBHOOK_RETRY_BASE_DELAY_MS',
+    'WEBHOOK_RETRY_MAX_DELAY_MS',
+    'WEBHOOK_MAX_IN_FLIGHT',
   ])('refuses %s when it is not a positive integer', (name) => {
     expect(() => loadConfig({ [name]: '0' })).toThrow(new RegExp(`${name}: `));
     expect(() => loadConfig({ [name]: '1.5' })).toThrow(new RegExp(`${name}: `));
@@ -192,6 +225,13 @@ describe('loadConfig', () => {
       RETRY_BASE_DELAY_MS: '2000',
       RETRY_MAX_DELAY_MS: '1999',
     })).toThrow(/RETRY_MAX_DELAY_MS: is at least RETRY_BASE_DELAY_MS/);
+  });
+
+  it('refuses a webhook retry delay cap below its base delay', () => {
+    expect(() => loadConfig({
+      WEBHOOK_RETRY_BASE_DELAY_MS: '2000',
+      WEBHOOK_RETRY_MAX_DELAY_MS: '1999',
+    })).toThrow(/WEBHOOK_RETRY_MAX_DELAY_MS: is at least WEBHOOK_RETRY_BASE_DELAY_MS/);
   });
 
   it('refuses WORKER_CONCURRENCY, renamed to WORKER_MAX_IN_FLIGHT, rather than ignoring it', () => {

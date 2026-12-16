@@ -302,6 +302,31 @@ export interface WebhookRepository {
   delete(deletion: WebhookDeletion): Promise<boolean>;
 }
 
+/** A webhook as the dispatcher reads it: live or deleted. */
+export interface WebhookDispatchTarget {
+  readonly webhook: Webhook;
+  /** Whether the webhook was deleted; its deliveries are then cancelled rather than sent. */
+  readonly deleted: boolean;
+}
+
+/**
+ * Reads the webhooks the dispatcher's claimed deliveries name, deleted ones included.
+ *
+ * @remarks
+ * A port of its own rather than a method of {@link WebhookRepository}: the repository serves the API,
+ * scoped to one account and never finding a deleted webhook, while the dispatcher reads across
+ * accounts and must tell a deleted webhook from a live one.
+ */
+export interface WebhookDispatchReader {
+  /**
+   * Returns the webhooks with these ids, deleted ones included, in one read; nothing is read for an
+   * empty list. An id that matches no webhook is left out.
+   *
+   * @throws Whatever the store throws when it cannot be read.
+   */
+  findManyIncludingDeleted(ids: readonly string[]): Promise<WebhookDispatchTarget[]>;
+}
+
 /** A channel and a normalised recipient, which an opt-out may cover. */
 export interface OptOutCandidate {
   readonly channel: Channel;
@@ -1204,7 +1229,8 @@ export type WebhookDestinationVerdict = 'allowed' | 'blocked' | 'unresolvable';
  * A webhook URL is written by a client, and the gateway calls it from inside its own network: a host
  * that is or resolves to a private, loopback, link-local or otherwise reserved address would let a
  * client reach what only the gateway can (server-side request forgery). The guard is asked before a
- * URL is stored and again before each delivery, since what a name resolves to may change.
+ * URL is stored; since what a name resolves to may change, the {@link WebhookSender} checks the same
+ * ranges again on every delivery, at connect time.
  */
 export interface WebhookDestinationGuard {
   /**
