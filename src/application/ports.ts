@@ -301,6 +301,8 @@ export interface MessageSummary {
   readonly status: MessageStatus;
   readonly attempts: number;
   readonly scheduledAt: Date | null;
+  /** When the message stops being worth sending, or `null` when only the global deadline applies. */
+  readonly expiresAt: Date | null;
   /** When the message was accepted. */
   readonly createdAt: Date;
   /** The webhooks the message named, or `null` when it named none and every webhook of the account receives its events. */

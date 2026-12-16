@@ -562,3 +562,179 @@ describe('deliverMessages, one delivery at a time', () => {
     )).rejects.toThrow('provider sms_primary is not configured');
   });
 });
+
+describe('deliverMessages, with a message that names its own expiry', () => {
+  it('fails a queued message past its expiresAt as expired, without attempting it, though the global deadline is far', async () => {
+    const {
+      deliver,
+      clock,
+      primary,
+      backup,
+      types,
+      stored,
+    } = setup({
+      draft: { expiresAt: new Date(ACCEPTED_AT.getTime() + 1000) },
+      messageTtlSeconds: 3600,
+    });
+
+    clock.advance(1000);
+
+    expect(await deliver()).toEqual({ kind: 'ack' });
+    expect(primary.calls).toEqual([]);
+    expect(backup.calls).toEqual([]);
+
+    expect(types()).toEqual([
+      'accepted',
+      'queued',
+      'failed',
+    ]);
+
+    expect(stored().events.at(-1)).toMatchObject({
+      type: 'failed',
+      attempt: null,
+      reason: 'expired',
+    });
+  });
+
+  it('attempts a queued message still before its expiresAt', async () => {
+    const {
+      deliver,
+      clock,
+      stored,
+    } = setup({ draft: { expiresAt: new Date(ACCEPTED_AT.getTime() + 1000) } });
+
+    clock.advance(999);
+
+    expect(await deliver()).toEqual({ kind: 'ack' });
+    expect(stored().snapshot.status).toBe('sent');
+  });
+
+  it('does not retry a message whose retry would land after its expiresAt, and fails it as expired', async () => {
+    const {
+      deliver,
+      backup,
+      types,
+      stored,
+    } = setup({
+      primary: [TRANSIENT],
+      draft: { expiresAt: new Date(ACCEPTED_AT.getTime() + 400) },
+    });
+
+    expect(await deliver()).toEqual({ kind: 'ack' });
+    expect(backup.calls).toEqual([]);
+
+    expect(types()).toEqual([
+      'accepted',
+      'queued',
+      'sending',
+      'failed',
+    ]);
+
+    expect(stored().events.at(-1)).toMatchObject({
+      type: 'failed',
+      attempt: 1,
+      provider: 'sms_primary',
+      reason: 'expired',
+    });
+  });
+
+  it('does not fail over a retried message once its expiresAt has passed, and fails it as expired', async () => {
+    const {
+      deliver,
+      clock,
+      primary,
+      backup,
+      types,
+      stored,
+    } = setup({
+      primary: [TRANSIENT],
+      draft: { expiresAt: new Date(ACCEPTED_AT.getTime() + 2000) },
+    });
+
+    expect(await deliver()).toEqual({
+      kind: 'retry_later',
+      at: new Date(ACCEPTED_AT.getTime() + 500),
+    });
+
+    clock.advance(2000);
+
+    expect(await deliver()).toEqual({ kind: 'ack' });
+    expect(primary.calls).toHaveLength(1);
+    expect(backup.calls).toEqual([]);
+
+    expect(types()).toEqual([
+      'accepted',
+      'queued',
+      'sending',
+      'queued',
+      'failed',
+    ]);
+
+    expect(stored().events.at(-1)?.reason).toBe('expired');
+  });
+
+  it('fails a rate-limited attempt as expired when the provider takes calls again only after its expiresAt', async () => {
+    const {
+      deliver,
+      primary,
+      stored,
+    } = setup({
+      primary: [
+        {
+          kind: 'rate_limited',
+          retryAt: new Date(ACCEPTED_AT.getTime() + 2000),
+        },
+      ],
+      draft: { expiresAt: new Date(ACCEPTED_AT.getTime() + 1000) },
+    });
+
+    expect(await deliver()).toEqual({ kind: 'ack' });
+    expect(primary.calls).toHaveLength(1);
+
+    expect(stored().events.at(-1)).toMatchObject({
+      type: 'failed',
+      reason: 'expired',
+    });
+  });
+
+  it('keeps the global deadline when it comes before the message\'s expiresAt', async () => {
+    const {
+      deliver,
+      clock,
+      primary,
+      stored,
+    } = setup({
+      draft: { expiresAt: new Date(ACCEPTED_AT.getTime() + 7_200_000) },
+      messageTtlSeconds: 60,
+    });
+
+    clock.advance(60_000);
+
+    expect(await deliver()).toEqual({ kind: 'ack' });
+    expect(primary.calls).toEqual([]);
+    expect(stored().events.at(-1)?.reason).toBe('expired');
+  });
+
+  it('counts the expiresAt of a scheduled message as it is, not from the schedule', async () => {
+    const scheduledAt = new Date(ACCEPTED_AT.getTime() + 7_200_000);
+
+    const {
+      deliver,
+      clock,
+      primary,
+      stored,
+    } = setup({
+      draft: {
+        scheduledAt,
+        expiresAt: new Date(scheduledAt.getTime() + 1000),
+      },
+      messageTtlSeconds: 3600,
+    });
+
+    clock.advance(7_200_000 + 1000);
+
+    expect(await deliver()).toEqual({ kind: 'ack' });
+    expect(primary.calls).toEqual([]);
+    expect(stored().events.at(-1)?.reason).toBe('expired');
+  });
+});

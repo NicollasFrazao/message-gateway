@@ -125,18 +125,28 @@ interface PreparationContext {
 }
 
 /**
- * Computes when a message stops being worth sending: `messageTtlSeconds` after it is due.
+ * Computes when a message stops being worth sending: its own `expiresAt` or `messageTtlSeconds` after
+ * it is due, whichever comes first.
  *
  * @remarks
- * A scheduled message is due at its schedule, any other at its acceptance.
+ * A scheduled message is due at its schedule, any other at its acceptance. A message without
+ * `expiresAt` has only the global deadline.
  */
 function expiryOf(
   message: Message,
   messageTtlSeconds: number,
 ): Date {
   const due = message.scheduledAt ?? message.acceptedAt;
+  const deadline = due.getTime() + messageTtlSeconds * MS_PER_SECOND;
 
-  return new Date(due.getTime() + messageTtlSeconds * MS_PER_SECOND);
+  if (message.expiresAt === null) {
+    return new Date(deadline);
+  }
+
+  return new Date(Math.min(
+    deadline,
+    message.expiresAt.getTime(),
+  ));
 }
 
 /** Builds the idempotency key of an attempt: the same attempt always sends with the same key. */
@@ -811,7 +821,8 @@ async function settleAll(
  * and saves every message that changed. A message already `sent` or final is acknowledged without
  * calling a provider. A `queued` one starts a new attempt, committed as `sending` before the call; a
  * `sending` one, left so by a crash, makes that same attempt again with the same idempotency key,
- * `messageId:attempt`, which the provider deduplicates. A message past its deadline fails as `expired`.
+ * `messageId:attempt`, which the provider deduplicates. A message past its deadline, its own `expiresAt`
+ * or `messageTtlSeconds` after it is due, whichever comes first, fails as `expired`.
  * 2. The provider calls run at once, with no transaction open, each holding its bulkhead slot until its
  * outcome is recorded on its breaker.
  * 3. One transaction reloads the attempted messages and applies each answer: `sent` acknowledges, a

@@ -97,6 +97,7 @@ export const messageRepositoryContract: readonly ContractCase<MessageRepositoryF
         status: 'queued',
         attempts: 0,
         scheduledAt: null,
+        expiresAt: null,
         createdAt: ACCEPTED_AT,
         webhookIds: null,
         events: [
@@ -368,6 +369,7 @@ export const messageRepositoryContract: readonly ContractCase<MessageRepositoryF
         status: 'queued',
         attempts: 0,
         scheduledAt: null,
+        expiresAt: null,
         createdAt: ACCEPTED_AT,
         webhookIds: null,
       });
@@ -569,6 +571,64 @@ export const messageRepositoryContract: readonly ContractCase<MessageRepositoryF
         )],
         null,
       )).rejects.toThrow();
+    },
+  },
+  {
+    name: 'keeps the expiry of a message, and null when it names none, through every insert and read',
+    check: async ({
+      messages,
+      existingAccount,
+    }) => {
+      const accountId = await existingAccount();
+      const expiresAt = new Date(ACCEPTED_AT.getTime() + 90_000);
+
+      const single = newMessage(
+        accountId,
+        { draft: { expiresAt } },
+      );
+
+      const unnamed = newMessage(accountId);
+
+      const batch = [
+        newMessage(
+          accountId,
+          { draft: { expiresAt } },
+        ),
+        newMessage(accountId),
+      ];
+
+      await messages.insert(single);
+      await messages.insert(unnamed);
+
+      await messages.insertMany(
+        batch,
+        `batch-${randomUUID()}`,
+      );
+
+      const stored = [
+        single,
+        unnamed,
+        ...batch,
+      ];
+
+      for (const message of stored) {
+        expect(await messages.findById(
+          accountId,
+          message.id,
+        )).toMatchObject({ expiresAt: message.expiresAt });
+      }
+
+      const listed = await messages.list({
+        accountId,
+        limit: 10,
+      });
+
+      expect(stored.map((message) => listed.find((summary) => summary.id === message.id)?.expiresAt)).toEqual([
+        expiresAt,
+        null,
+        expiresAt,
+        null,
+      ]);
     },
   },
   {

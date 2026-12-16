@@ -31,6 +31,7 @@ interface MessageSummaryRow {
   status: MessageStatus;
   attempts: number;
   scheduled_at: Date | null;
+  expires_at: Date | null;
   created_at: Date;
   webhook_ids: string[] | null;
 }
@@ -56,11 +57,11 @@ interface EventRow {
 /** The columns of a message, without its events, prefixed with the alias `m`. */
 const SUMMARY_COLUMNS = `
   m.id, m.account_id, m.batch_id, m.channel, m.recipient, m.content, m.metadata, m.status, m.attempts,
-  m.scheduled_at, m.created_at, m.webhook_ids`;
+  m.scheduled_at, m.expires_at, m.created_at, m.webhook_ids`;
 
 const INSERT_MESSAGE = `
-  INSERT INTO messages (id, account_id, channel, recipient, content, metadata, status, attempts, last_provider, scheduled_at, created_at, webhook_ids)
-  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::text[])`;
+  INSERT INTO messages (id, account_id, channel, recipient, content, metadata, status, attempts, last_provider, scheduled_at, expires_at, created_at, webhook_ids)
+  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::text[])`;
 
 /**
  * Many messages of one batch in one statement: each column is an array, and `unnest` turns the arrays
@@ -71,15 +72,15 @@ const INSERT_MESSAGE = `
  * the order it was written.
  */
 const INSERT_MESSAGES = `
-  INSERT INTO messages (id, account_id, batch_id, channel, recipient, content, metadata, status, attempts, last_provider, scheduled_at, created_at, webhook_ids)
-  SELECT m.id, m.account_id, $3, m.channel, m.recipient, m.content, m.metadata, m.status, m.attempts, m.last_provider, m.scheduled_at, m.created_at,
+  INSERT INTO messages (id, account_id, batch_id, channel, recipient, content, metadata, status, attempts, last_provider, scheduled_at, expires_at, created_at, webhook_ids)
+  SELECT m.id, m.account_id, $3, m.channel, m.recipient, m.content, m.metadata, m.status, m.attempts, m.last_provider, m.scheduled_at, m.expires_at, m.created_at,
          CASE WHEN m.webhook_ids IS NULL THEN NULL
               ELSE ARRAY(SELECT item.id
                            FROM jsonb_array_elements_text(m.webhook_ids) WITH ORDINALITY AS item(id, position)
                           ORDER BY item.position)
          END
-    FROM unnest($1::text[], $2::text[], $4::text[], $5::text[], $6::jsonb[], $7::jsonb[], $8::text[], $9::integer[], $10::text[], $11::timestamptz[], $12::timestamptz[], $13::jsonb[])
-      AS m(id, account_id, channel, recipient, content, metadata, status, attempts, last_provider, scheduled_at, created_at, webhook_ids)`;
+    FROM unnest($1::text[], $2::text[], $4::text[], $5::text[], $6::jsonb[], $7::jsonb[], $8::text[], $9::integer[], $10::text[], $11::timestamptz[], $12::timestamptz[], $13::timestamptz[], $14::jsonb[])
+      AS m(id, account_id, channel, recipient, content, metadata, status, attempts, last_provider, scheduled_at, expires_at, created_at, webhook_ids)`;
 
 /** The events of one message or many in one statement, as for {@link INSERT_MESSAGES}. */
 const INSERT_EVENTS = `
@@ -151,6 +152,7 @@ function toMessageSummary(row: MessageSummaryRow): MessageSummary {
     status: row.status,
     attempts: row.attempts,
     scheduledAt: row.scheduled_at,
+    expiresAt: row.expires_at,
     createdAt: row.created_at,
     webhookIds: row.webhook_ids,
   };
@@ -204,6 +206,7 @@ export class PostgresMessageRepository implements MessageRepository {
         message.attempts,
         message.lastProvider,
         message.scheduledAt,
+        message.expiresAt,
         message.acceptedAt,
         message.webhookIds,
       ],
@@ -241,6 +244,7 @@ export class PostgresMessageRepository implements MessageRepository {
         messages.map((message) => message.attempts),
         messages.map((message) => message.lastProvider),
         messages.map((message) => message.scheduledAt),
+        messages.map((message) => message.expiresAt),
         messages.map((message) => message.acceptedAt),
         messages.map((message) => (message.webhookIds === null ? null : JSON.stringify(message.webhookIds))),
       ],

@@ -122,6 +122,8 @@ interface MessageEnvelopeInput {
   id: string;
   accountId: string;
   scheduledAt?: Date;
+  /** When the message stops being worth sending; left out, only the global deadline applies. */
+  expiresAt?: Date;
   metadata?: Readonly<Record<string, unknown>>;
   /** The webhooks that receive the message's events; left out, every webhook of the account does. */
   webhookIds?: readonly string[];
@@ -144,6 +146,7 @@ interface MessageProperties {
   recipient: Recipient;
   content: MessageContent;
   scheduledAt: Date | null;
+  expiresAt: Date | null;
   metadata: Readonly<Record<string, string>>;
   webhookIds: readonly string[] | null;
 }
@@ -160,6 +163,8 @@ export interface MessageSnapshot {
   readonly recipient: string;
   readonly content: MessageContent;
   readonly scheduledAt: Date | null;
+  /** When the message stops being worth sending, or `null` when only the global deadline applies. */
+  readonly expiresAt: Date | null;
   readonly metadata: Readonly<Record<string, string>>;
   /** The webhooks the message named, or `null` when it named none. */
   readonly webhookIds: readonly string[] | null;
@@ -231,6 +236,31 @@ function parseWebhookIds(ids: readonly string[] | undefined): readonly string[] 
 }
 
 /**
+ * Checks the expiry a draft names: a valid date after the time the message is due, its schedule or
+ * `now`. Left out, it is `null`.
+ *
+ * @throws {@link InvalidMessageError} When the expiry is not a valid date, or is not after the due time.
+ */
+function parseExpiresAt(
+  expiresAt: Date | undefined,
+  due: Date,
+): Date | null {
+  if (expiresAt === undefined) {
+    return null;
+  }
+
+  if (Number.isNaN(expiresAt.getTime())) {
+    throw new InvalidMessageError('expiresAt is not a valid date');
+  }
+
+  if (expiresAt.getTime() <= due.getTime()) {
+    throw new InvalidMessageError('expiresAt is after the time the message is due, its scheduledAt or now');
+  }
+
+  return expiresAt;
+}
+
+/**
  * Parses the recipient and the content of a draft for its channel.
  *
  * @throws {@link InvalidRecipientError} When the recipient does not parse for the channel.
@@ -278,6 +308,9 @@ export class Message {
   /** When the message should be sent, or `null` for as soon as possible. */
   readonly scheduledAt: Date | null;
 
+  /** When the message stops being worth sending, or `null` when only the global deadline applies. */
+  readonly expiresAt: Date | null;
+
   readonly metadata: Readonly<Record<string, string>>;
 
   /** The webhooks that receive the message's events, or `null` when every webhook of the account does. */
@@ -309,6 +342,7 @@ export class Message {
     this.recipient = properties.recipient;
     this.content = properties.content;
     this.scheduledAt = properties.scheduledAt;
+    this.expiresAt = properties.expiresAt;
     this.metadata = properties.metadata;
     this.webhookIds = properties.webhookIds;
     this.acceptedAt = acceptedAt;
@@ -331,7 +365,7 @@ export class Message {
   /**
    * Validates a draft and creates the message, `accepted` at `now`.
    *
-   * @throws {@link InvalidMessageError} When the id, the account, the schedule, the metadata or the webhook ids are invalid.
+   * @throws {@link InvalidMessageError} When the id, the account, the schedule, the expiry, the metadata or the webhook ids are invalid; an expiry is invalid unless it is after the schedule, or `now` without one.
    * @throws {@link InvalidRecipientError} When the recipient does not parse for the channel.
    * @throws {@link InvalidContentError} When the content does not fit the channel's rules.
    */
@@ -359,6 +393,10 @@ export class Message {
         channel: draft.channel,
         ...parseDelivery(draft),
         scheduledAt: draft.scheduledAt ?? null,
+        expiresAt: parseExpiresAt(
+          draft.expiresAt,
+          draft.scheduledAt ?? now,
+        ),
         metadata: parseStringMap(
           draft.metadata ?? {},
           METADATA_LIMITS,
@@ -375,7 +413,7 @@ export class Message {
    * guarding the state machine.
    *
    * @remarks
-   * The content and the webhook ids are trusted as stored, since it was validated when the message was created; the
+   * The content, the expiry and the webhook ids are trusted as stored, since it was validated when the message was created; the
    * recipient is parsed again for its channel, which leaves a normalised one unchanged. A restored
    * message has no events until it moves: {@link Message.events} then holds only the new ones.
    *
@@ -401,6 +439,7 @@ export class Message {
         ),
         content: snapshot.content,
         scheduledAt: snapshot.scheduledAt,
+        expiresAt: snapshot.expiresAt,
         metadata: snapshot.metadata,
         webhookIds: snapshot.webhookIds === null ? null : Object.freeze([...snapshot.webhookIds]),
       },

@@ -538,6 +538,66 @@ export const deliveryUnitOfWorkContract: readonly ContractCase<DeliveryUnitOfWor
     },
   },
   {
+    name: 'restores the expiry of a message, or null, through every load',
+    check: async ({
+      unitOfWork,
+      accountId,
+      add,
+    }) => {
+      const expiresAt = new Date(LATEST.getTime() + 60_000);
+      const providerMessageId = `pm-${randomUUID()}`;
+
+      const named = newMessage(
+        accountId,
+        { draft: { expiresAt } },
+      );
+
+      const unnamed = newMessage(accountId);
+
+      await add(named);
+      await add(unnamed);
+
+      await unitOfWork.run(async (scope) => {
+        const stored = await scope.load(keyOf(named));
+
+        stored?.startAttempt(
+          LATER,
+          'sms_primary',
+        );
+
+        stored?.markSent(
+          LATEST,
+          providerMessageId,
+        );
+
+        if (stored !== null) {
+          await scope.save(stored);
+        }
+      });
+
+      const loaded = await unitOfWork.run(async (scope) => scope.load(keyOf(named)));
+
+      const loadedMany = await unitOfWork.run(async (scope) => scope.loadMany([
+        keyOf(named),
+        keyOf(unnamed),
+      ]));
+
+      const byProvider = await unitOfWork.run(async (scope) => scope.loadByProviderMessage({
+        provider: 'sms_primary',
+        providerMessageId,
+      }));
+
+      expect(loaded?.expiresAt).toEqual(expiresAt);
+
+      expect(loadedMany.map((message) => message?.expiresAt)).toEqual([
+        expiresAt,
+        null,
+      ]);
+
+      expect(byProvider?.expiresAt).toEqual(expiresAt);
+    },
+  },
+  {
     name: 'restores the webhook ids of a message, or null, through every load',
     check: async ({
       unitOfWork,

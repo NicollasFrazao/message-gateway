@@ -53,7 +53,7 @@ export class InvalidContentError extends DomainError {
   }
 }
 
-/** A message whose envelope is wrong: id, account, schedule or metadata. */
+/** A message whose envelope is wrong: id, account, schedule, expiry, metadata or webhook ids. */
 export class InvalidMessageError extends DomainError {
   constructor(message: string) {
     super(
