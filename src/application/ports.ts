@@ -1209,3 +1209,60 @@ export interface WebhookDestinationGuard {
    */
   check(url: string): Promise<WebhookDestinationVerdict>;
 }
+
+/** One webhook delivery as it goes on the wire: a `POST` of `body` to `url` with `headers`. */
+export interface WebhookRequest {
+  /** The webhook's URL, already accepted by the domain's URL rules and the destination guard. */
+  readonly url: string;
+  /** The headers to send as given, `X-Webhook-Signature` among them; the length is the sender's. */
+  readonly headers: Readonly<Record<string, string>>;
+  /** The body exactly as signed. */
+  readonly body: string;
+}
+
+/**
+ * How one webhook request ended, with how long it took: the receiver answered (`response`, any status,
+ * a 3xx included), no answer came in time (`timeout`), the connection failed (`connection_error`),
+ * or the host is or resolved to a private or reserved address and nothing was connected to
+ * (`blocked_address`).
+ */
+export type WebhookSendResult =
+  | {
+    readonly kind: 'response';
+    readonly statusCode: number;
+    /** The `Retry-After` header as received, unparsed; `null` when absent. */
+    readonly retryAfter: string | null;
+    readonly durationMs: number;
+  }
+  | {
+    readonly kind: 'timeout';
+    readonly durationMs: number;
+  }
+  | {
+    readonly kind: 'connection_error';
+    /** What failed, such as `ECONNREFUSED` or `ENOTFOUND`. */
+    readonly reason: string;
+    readonly durationMs: number;
+  }
+  | {
+    readonly kind: 'blocked_address';
+    readonly durationMs: number;
+  };
+
+/**
+ * Sends webhook deliveries over the network.
+ *
+ * @remarks
+ * The sender only reports what happened; whether an outcome is a success, a retry or a failure is
+ * the application's decision. It checks the address it connects to against the destination guard's
+ * blocklist, so a name that resolves elsewhere after the guard's check still cannot reach the
+ * gateway's network (ADR 0016).
+ */
+export interface WebhookSender {
+  /**
+   * Sends one webhook request and returns how it ended; it never throws for a network outcome.
+   *
+   * @param request - What to send, and where.
+   */
+  send(request: WebhookRequest): Promise<WebhookSendResult>;
+}

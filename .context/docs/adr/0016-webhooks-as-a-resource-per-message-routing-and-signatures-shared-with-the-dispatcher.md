@@ -96,6 +96,10 @@ When a message reaches a status, its event goes to every webhook of the message'
 dispatched. The dispatcher asks the destination guard again before each delivery, since what a name
 resolves to may change after registration.
 
+> Amended by #125: the address is also checked when the sender connects, through the guard's
+> blocklist (`HttpWebhookSender`'s custom `lookup`), so the check before delivery cannot be bypassed
+> by a DNS change between the check and the connection.
+
 Routing at submission would store a list per message, and a client fixing a broken endpoint would
 still see its in-flight messages go to the old one. Routing per event keeps the message model as it
 is, makes a disable or a delete take effect at once, and bounds the fan-out at 10 per event.
