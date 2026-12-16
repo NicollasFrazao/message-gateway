@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   IllegalTransitionError,
   InvalidContentError,
+  InvalidExpiryError,
   InvalidMessageError,
   InvalidRecipientError,
 } from '../../../src/domain/errors.js';
@@ -295,7 +296,7 @@ describe('Message.create with an expiry', () => {
         ...override,
       },
       NOW,
-    )).toThrow(new InvalidMessageError('expiresAt is after the time the message is due, its scheduledAt or now'));
+    )).toThrow(new InvalidExpiryError('expiresAt must be after the time the message is due, its scheduledAt or now'));
   });
 
   it('refuses an expiry that is not a valid date', () => {
@@ -305,7 +306,7 @@ describe('Message.create with an expiry', () => {
         expiresAt: new Date('not a date'),
       },
       NOW,
-    )).toThrow(new InvalidMessageError('expiresAt is not a valid date'));
+    )).toThrow(new InvalidExpiryError('expiresAt is not a valid date'));
   });
 });
 

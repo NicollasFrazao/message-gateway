@@ -32,6 +32,9 @@ const pushDraft: MessageDraft = {
   },
 };
 
+/** The push draft's fingerprint, computed before expires_at was accepted. */
+const PUSH_FINGERPRINT = 'f03fcb6855cbbe17eaff786990dd6630';
+
 const fingerprintOf = (draft: MessageDraft): string => messageFingerprint(Message.create(
   draft,
   NOW,
@@ -216,6 +219,31 @@ describe('messageFingerprint', () => {
         'wh_b',
       ],
     })).toBe(named);
+  });
+
+  it('hashes a message without an expiry as it did before expiries existed', () => {
+    // Computed before expires_at was accepted: keys stored then must keep matching.
+    expect(fingerprintOf(smsDraft)).toBe('d35c0383de5e9ec00051d127f65419f6');
+    expect(fingerprintOf(pushDraft)).toBe(PUSH_FINGERPRINT);
+  });
+
+  it('differs when an expiry is named, and with its value', () => {
+    const expiring = fingerprintOf({
+      ...smsDraft,
+      expiresAt: new Date('2026-12-06T13:00:00.000Z'),
+    });
+
+    expect(expiring).not.toBe(fingerprintOf(smsDraft));
+
+    expect(fingerprintOf({
+      ...smsDraft,
+      expiresAt: new Date('2026-12-06T14:00:00.000Z'),
+    })).not.toBe(expiring);
+
+    expect(fingerprintOf({
+      ...smsDraft,
+      expiresAt: new Date('2026-12-06T10:00:00.000-03:00'),
+    })).toBe(expiring);
   });
 });
 

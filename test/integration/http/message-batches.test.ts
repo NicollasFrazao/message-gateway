@@ -571,3 +571,119 @@ describe('POST /v1/message-batches with webhook_ids against PostgreSQL', () => {
     });
   });
 });
+
+describe('POST /v1/message-batches with expires_at against PostgreSQL', () => {
+  it('makes an item whose expiry is not after its due time invalid at its pointer, and accepts the others with theirs', async () => {
+    const authorization = await newAuthorization('Batch Expiry Ltd');
+    const expiresAt = new Date(Date.now() + 3_600_000);
+
+    const response = await post(
+      '/v1/message-batches',
+      authorization,
+      'batch-expiry',
+      {
+        messages: [
+          sms(
+            '+5511900000011',
+            { expires_at: expiresAt.toISOString() },
+          ),
+          sms(
+            '+5511900000012',
+            { expires_at: '2026-01-01T00:00:00-03:00' },
+          ),
+          sms(
+            '+5511900000013',
+            {
+              scheduled_at: '2030-01-01T12:00:00Z',
+              expires_at: '2030-01-01T11:00:00Z',
+            },
+          ),
+        ],
+      },
+    );
+
+    expect(response.statusCode).toBe(201);
+
+    const body = response.json<BatchBody>();
+
+    expect(body).toMatchObject({
+      accepted_count: 1,
+      invalid_count: 2,
+    });
+
+    for (const index of [
+      1,
+      2,
+    ]) {
+      expect(body.results[index]).toMatchObject({
+        outcome: 'invalid',
+        message_id: null,
+        problem: {
+          code: 'validation_failed',
+          errors: [{ pointer: `/messages/${index}/expires_at` }],
+        },
+      });
+    }
+
+    const accepted = await read(
+      `/v1/messages/${String(body.results[0]?.message_id)}`,
+      authorization,
+    );
+
+    expect(accepted.json()).toMatchObject({ expires_at: expiresAt.toISOString() });
+  });
+
+  it('replays an item key with the same expiry, and makes it invalid with another', async () => {
+    const authorization = await newAuthorization('Batch Expiry Keys Ltd');
+    const expiresAt = new Date(Date.now() + 3_600_000);
+
+    const single = await post(
+      '/v1/messages',
+      authorization,
+      'item-expiry',
+      sms(
+        '+5511900000014',
+        { expires_at: expiresAt.toISOString() },
+      ),
+    );
+
+    const response = await post(
+      '/v1/message-batches',
+      authorization,
+      'batch-expiry-keys',
+      {
+        messages: [
+          sms(
+            '+5511900000014',
+            {
+              expires_at: expiresAt.toISOString(),
+              idempotency_key: 'item-expiry',
+            },
+          ),
+          sms(
+            '+5511900000014',
+            {
+              expires_at: new Date(expiresAt.getTime() + 60_000).toISOString(),
+              idempotency_key: 'item-expiry',
+            },
+          ),
+        ],
+      },
+    );
+
+    const body = response.json<BatchBody>();
+
+    expect(body.results[0]).toMatchObject({
+      outcome: 'replayed',
+      message_id: single.json<{ id: string }>().id,
+    });
+
+    expect(body.results[1]).toMatchObject({
+      outcome: 'invalid',
+      problem: {
+        code: 'idempotency_key_reused',
+        errors: [{ pointer: '/messages/1/idempotency_key' }],
+      },
+    });
+  });
+});

@@ -10,6 +10,7 @@ import {
 } from './content.js';
 import {
   IllegalTransitionError,
+  InvalidExpiryError,
   InvalidMessageError,
 } from './errors.js';
 import {
@@ -70,6 +71,8 @@ export const MESSAGE_STATUSES = [
  * `delivered`, `failed` and `rejected` are final: no transition leaves them.
  */
 export type MessageStatus = typeof MESSAGE_STATUSES[number];
+
+const MS_PER_SECOND = 1000;
 
 /**
  * The moves the delivery state machine allows, from each status.
@@ -235,11 +238,42 @@ function parseWebhookIds(ids: readonly string[] | undefined): readonly string[] 
   )));
 }
 
+/** What a message's deadline is computed from. */
+export interface DeadlineSource {
+  /** When the message is due: its schedule, or its acceptance without one. */
+  readonly due: Date;
+  /** The message's own expiry; `null` when it has none. */
+  readonly expiresAt: Date | null;
+  /** How long after it is due any message stops being worth sending. */
+  readonly messageTtlSeconds: number;
+}
+
+/**
+ * Computes when a message stops being worth sending: its own `expiresAt` or `messageTtlSeconds` after
+ * it is due, whichever comes first.
+ *
+ * @remarks
+ * A message without `expiresAt` has only the global deadline. Delivery fails a message as `expired`
+ * past it, and the API shows it as the message's `expires_at`.
+ */
+export function effectiveDeadline(source: DeadlineSource): Date {
+  const deadline = source.due.getTime() + source.messageTtlSeconds * MS_PER_SECOND;
+
+  if (source.expiresAt === null) {
+    return new Date(deadline);
+  }
+
+  return new Date(Math.min(
+    deadline,
+    source.expiresAt.getTime(),
+  ));
+}
+
 /**
  * Checks the expiry a draft names: a valid date after the time the message is due, its schedule or
  * `now`. Left out, it is `null`.
  *
- * @throws {@link InvalidMessageError} When the expiry is not a valid date, or is not after the due time.
+ * @throws {@link InvalidExpiryError} When the expiry is not a valid date, or is not after the due time.
  */
 function parseExpiresAt(
   expiresAt: Date | undefined,
@@ -250,11 +284,11 @@ function parseExpiresAt(
   }
 
   if (Number.isNaN(expiresAt.getTime())) {
-    throw new InvalidMessageError('expiresAt is not a valid date');
+    throw new InvalidExpiryError('expiresAt is not a valid date');
   }
 
   if (expiresAt.getTime() <= due.getTime()) {
-    throw new InvalidMessageError('expiresAt is after the time the message is due, its scheduledAt or now');
+    throw new InvalidExpiryError('expiresAt must be after the time the message is due, its scheduledAt or now');
   }
 
   return expiresAt;

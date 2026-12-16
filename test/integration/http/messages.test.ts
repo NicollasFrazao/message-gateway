@@ -605,3 +605,198 @@ describe('POST /v1/messages with webhook_ids against PostgreSQL', () => {
     expect(statements.findIndex(isReceiverRead)).toBeGreaterThan(begin);
   });
 });
+
+describe('POST /v1/messages with expires_at against PostgreSQL', () => {
+  const HOUR_MS = 3_600_000;
+
+  /** The global deadline these apps run with, as `MESSAGE_TTL_SECONDS` defaults to it. */
+  const DAY_MS = 86_400_000;
+
+  /** Writes `at` in RFC 3339 with a -03:00 offset, as a client in São Paulo would. */
+  function inSaoPaulo(at: Date): string {
+    return new Date(at.getTime() - 3 * HOUR_MS).toISOString().replace(
+      'Z',
+      '-03:00',
+    );
+  }
+
+  /** The time `hours` from now. */
+  function hoursFromNow(hours: number): Date {
+    return new Date(Date.now() + hours * HOUR_MS);
+  }
+
+  interface MessageBody {
+    id: string;
+    created_at: string;
+    expires_at: string;
+  }
+
+  it('stores the expiry and answers it as the deadline in the 201, in GET and in the list', async () => {
+    const account = await newAccount('Expiring Ltd');
+    const expiresAt = hoursFromNow(1);
+
+    const created = await submit(
+      account.authorization,
+      'expiring',
+      {
+        ...SMS,
+        expires_at: inSaoPaulo(expiresAt),
+      },
+    );
+
+    expect(created.statusCode).toBe(201);
+
+    const body = created.json<MessageBody>();
+
+    expect(body.expires_at).toBe(expiresAt.toISOString());
+
+    const read = await subject.client.inject({
+      method: 'GET',
+      url: `/v1/messages/${body.id}`,
+      headers: { authorization: account.authorization },
+    });
+
+    const list = await subject.client.inject({
+      method: 'GET',
+      url: '/v1/messages',
+      headers: { authorization: account.authorization },
+    });
+
+    expect(read.json()).toMatchObject({ expires_at: expiresAt.toISOString() });
+    expect(list.json()).toMatchObject({ data: [{ expires_at: expiresAt.toISOString() }] });
+
+    const { rows } = await pool.query<{ expires_at: Date | null }>(
+      'SELECT expires_at FROM messages WHERE account_id = $1',
+      [account.accountId],
+    );
+
+    expect(rows).toEqual([{ expires_at: expiresAt }]);
+  });
+
+  it('answers the global deadline without an expiry, or when it comes first, and stores only what was sent', async () => {
+    const account = await newAccount('Global Deadline Ltd');
+
+    const plain = (await submit(
+      account.authorization,
+      'plain',
+    )).json<MessageBody>();
+
+    const distant = (await submit(
+      account.authorization,
+      'distant',
+      {
+        ...SMS,
+        expires_at: hoursFromNow(240).toISOString(),
+      },
+    )).json<MessageBody>();
+
+    for (const body of [
+      plain,
+      distant,
+    ]) {
+      expect(body.expires_at).toBe(new Date(Date.parse(body.created_at) + DAY_MS).toISOString());
+    }
+
+    const { rows } = await pool.query<{ expires_at: Date | null }>(
+      'SELECT expires_at FROM messages WHERE id = $1',
+      [plain.id],
+    );
+
+    expect(rows).toEqual([{ expires_at: null }]);
+  });
+
+  it.each([
+    {
+      name: 'in the past',
+      extra: { expires_at: '2026-01-01T00:00:00Z' },
+    },
+    {
+      name: 'at the schedule',
+      extra: {
+        scheduled_at: '2030-01-01T12:00:00Z',
+        expires_at: '2030-01-01T09:00:00-03:00',
+      },
+    },
+    {
+      name: 'before the schedule, though in the future',
+      extra: {
+        scheduled_at: '2030-01-01T12:00:00Z',
+        expires_at: '2029-12-31T12:00:00Z',
+      },
+    },
+  ])('refuses an expiry $name with 422 validation_failed at /expires_at, storing nothing', async ({ extra }) => {
+    const account = await newAccount('Expired Ltd');
+
+    const response = await submit(
+      account.authorization,
+      'expired',
+      {
+        ...SMS,
+        ...extra,
+      },
+    );
+
+    expect(response.statusCode).toBe(422);
+
+    expect(response.json()).toMatchObject({
+      code: 'validation_failed',
+      errors: [{ pointer: '/expires_at' }],
+    });
+
+    expect(await rowCounts(account.accountId)).toEqual({
+      messages: 0,
+      outbox: 0,
+    });
+  });
+
+  it('refuses an expiry without an offset with 422 validation_failed at /expires_at', async () => {
+    const account = await newAccount('No Offset Ltd');
+
+    const response = await submit(
+      account.authorization,
+      'no-offset',
+      {
+        ...SMS,
+        expires_at: '2030-01-01T12:00:00',
+      },
+    );
+
+    expect(response.statusCode).toBe(422);
+
+    expect(response.json()).toMatchObject({
+      code: 'validation_failed',
+      errors: [{ pointer: '/expires_at' }],
+    });
+  });
+
+  it('replays the same key and expiry, and refuses the key with another expiry or none', async () => {
+    const account = await newAccount('Replay Expiry Ltd');
+    const expiresAt = hoursFromNow(2);
+
+    const send = (extra: Record<string, unknown>) => submit(
+      account.authorization,
+      'replay-expiry',
+      {
+        ...SMS,
+        ...extra,
+      },
+    );
+
+    const original = await send({ expires_at: expiresAt.toISOString() });
+    const replay = await send({ expires_at: inSaoPaulo(expiresAt) });
+    const other = await send({ expires_at: hoursFromNow(3).toISOString() });
+    const none = await send({});
+
+    expect(original.statusCode).toBe(201);
+    expect(replay.statusCode).toBe(201);
+    expect(replay.body).toBe(original.body);
+
+    for (const response of [
+      other,
+      none,
+    ]) {
+      expect(response.statusCode).toBe(422);
+      expect(response.json()).toMatchObject({ code: 'idempotency_key_reused' });
+    }
+  });
+});

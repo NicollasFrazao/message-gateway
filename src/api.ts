@@ -102,6 +102,7 @@ const app = buildApp({
     ids: uuidIdGenerator,
     webhooks,
   }),
+  messageTtlSeconds: config.messageTtlSeconds,
   batches: messageBatchUseCases({
     ...webhookFanOut,
     unitOfWork,

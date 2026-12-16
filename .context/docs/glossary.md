@@ -39,7 +39,7 @@ Use these words in code, tests, logs and docs, with these meanings.
 | **attempt** | One call to a provider for one message, numbered from 1, with its result: `accepted`, `retryable` (a transient error or a timeout) or `permanent`. |
 | **route plan** | The providers of one channel, in the order they are tried. |
 | **retry** | A new attempt after a retryable result, scheduled with backoff, while attempts remain and before the message's deadline (`expiresAt`). |
-| **deadline** | When a message stops being worth sending: `MESSAGE_TTL_SECONDS` after it is due (`scheduled_at`, else `created_at`); past it, the message fails as `expired`. |
+| **deadline** | When a message stops being worth sending: its own `expires_at` or `MESSAGE_TTL_SECONDS` after it is due (`scheduled_at`, else `created_at`), whichever comes first; past it, the message fails as `expired`. The API answers it as the message's `expires_at` (ADR 0018). |
 | **redelivery** | A claimed record whose message was already handled, because a worker crashed before its ack or lost its lease; `deliverMessages` acknowledges it without calling a provider, or resumes the attempt left `sending` with the same idempotency key (`messageId:attempt`). |
 | **backoff** | The growing delay between retries: exponential, with full jitter (drawn between 0 and the cap). |
 | **failover** | Sending through another provider of the route plan when the one just tried failed or its breaker is open. |

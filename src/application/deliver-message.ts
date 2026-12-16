@@ -2,7 +2,7 @@ import type { BulkheadSlot, Bulkheads } from './bulkheads.js';
 import type { Channel } from '../domain/channel.js';
 import type { CircuitBreaker } from '../domain/circuit-breaker.js';
 import { BreakerStoreUnavailableError } from './errors.js';
-import type { Message } from '../domain/message.js';
+import { effectiveDeadline, type Message } from '../domain/message.js';
 import type { ProviderResult, RetryPolicy } from '../domain/retry-policy.js';
 import { classifyResult, decideAfterAttempt, isExpired } from '../domain/retry-policy.js';
 import type { RoutePlan } from '../domain/routing.js';
@@ -20,8 +20,6 @@ import type {
   ProviderResponse,
 } from './ports.js';
 import { writeWebhookDeliveries, type WebhookFanOutDependencies } from './webhook-fan-out.js';
-
-const MS_PER_SECOND = 1000;
 
 /** The reason a message fails with when its deadline passes before it is sent. */
 const EXPIRED = 'expired';
@@ -124,29 +122,16 @@ interface PreparationContext {
   readonly changed: Message[];
 }
 
-/**
- * Computes when a message stops being worth sending: its own `expiresAt` or `messageTtlSeconds` after
- * it is due, whichever comes first.
- *
- * @remarks
- * A scheduled message is due at its schedule, any other at its acceptance. A message without
- * `expiresAt` has only the global deadline.
- */
+/** Computes when a message stops being worth sending, as {@link effectiveDeadline} does. */
 function expiryOf(
   message: Message,
   messageTtlSeconds: number,
 ): Date {
-  const due = message.scheduledAt ?? message.acceptedAt;
-  const deadline = due.getTime() + messageTtlSeconds * MS_PER_SECOND;
-
-  if (message.expiresAt === null) {
-    return new Date(deadline);
-  }
-
-  return new Date(Math.min(
-    deadline,
-    message.expiresAt.getTime(),
-  ));
+  return effectiveDeadline({
+    due: message.scheduledAt ?? message.acceptedAt,
+    expiresAt: message.expiresAt,
+    messageTtlSeconds,
+  });
 }
 
 /** Builds the idempotency key of an attempt: the same attempt always sends with the same key. */

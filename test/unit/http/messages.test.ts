@@ -440,6 +440,189 @@ describe('POST /v1/messages with webhook_ids', () => {
   });
 });
 
+describe('POST /v1/messages with expires_at', () => {
+  /** Submits `extra` on top of the SMS to `app`, under `key`. */
+  function submitTo(
+    app: ReturnType<typeof testApp>,
+    key: string,
+    extra: Record<string, unknown>,
+  ) {
+    return app.inject({
+      method: 'POST',
+      url: '/v1/messages',
+      headers: {
+        ...AUTHORIZED,
+        'idempotency-key': key,
+      },
+      payload: {
+        ...SMS,
+        ...extra,
+      },
+    });
+  }
+
+  it.each([
+    {
+      name: 'the expiry, in UTC, when it comes first',
+      extra: { expires_at: '2026-12-06T08:30:00-03:00' },
+      expected: '2026-12-06T11:30:00.000Z',
+    },
+    {
+      name: 'the global deadline without an expiry',
+      extra: {},
+      expected: '2026-12-07T10:00:00.000Z',
+    },
+    {
+      name: 'the global deadline when it comes before the expiry',
+      extra: { expires_at: '2026-12-20T00:00:00Z' },
+      expected: '2026-12-07T10:00:00.000Z',
+    },
+    {
+      name: 'the global deadline counted from the schedule',
+      extra: {
+        scheduled_at: '2026-12-10T00:00:00Z',
+        expires_at: '2026-12-20T00:00:00Z',
+      },
+      expected: '2026-12-11T00:00:00.000Z',
+    },
+  ])('answers as expires_at $name, in the 201 and in GET', async ({
+    extra,
+    expected,
+  }) => {
+    const app = testApp();
+
+    const created = await submitTo(
+      app,
+      'deadline',
+      extra,
+    );
+
+    expect(created.statusCode).toBe(201);
+    expect(created.json()).toMatchObject({ expires_at: expected });
+
+    const read = await app.inject({
+      method: 'GET',
+      url: String(created.headers.location),
+      headers: AUTHORIZED,
+    });
+
+    expect(read.json()).toMatchObject({ expires_at: expected });
+  });
+
+  it('counts the global deadline with the TTL the app is given', async () => {
+    const created = await submitTo(
+      testApp({ messageTtlSeconds: 60 }),
+      'short-ttl',
+      { expires_at: '2026-12-06T11:00:00Z' },
+    );
+
+    expect(created.json()).toMatchObject({ expires_at: '2026-12-06T10:01:00.000Z' });
+  });
+
+  it.each([
+    {
+      name: 'now',
+      extra: { expires_at: '2026-12-06T10:00:00Z' },
+    },
+    {
+      name: 'the schedule',
+      extra: {
+        scheduled_at: '2026-12-10T00:00:00Z',
+        expires_at: '2026-12-09T23:00:00Z',
+      },
+    },
+  ])('refuses an expiry not after $name with 422 validation_failed at /expires_at', async ({ extra }) => {
+    const response = await submitTo(
+      testApp(),
+      'not-after',
+      extra,
+    );
+
+    expect(response.statusCode).toBe(422);
+
+    expect(response.json()).toMatchObject({
+      code: 'validation_failed',
+      detail: 'expiresAt must be after the time the message is due, its scheduledAt or now',
+      errors: [{ pointer: '/expires_at' }],
+    });
+  });
+
+  it('refuses the same key with another expiry, or none, as a reused key', async () => {
+    const app = testApp();
+
+    const first = await submitTo(
+      app,
+      'expiry-key',
+      { expires_at: '2026-12-06T12:00:00Z' },
+    );
+
+    const replay = await submitTo(
+      app,
+      'expiry-key',
+      { expires_at: '2026-12-06T09:00:00-03:00' },
+    );
+
+    expect(replay.body).toBe(first.body);
+
+    for (const extra of [
+      { expires_at: '2026-12-06T13:00:00Z' },
+      {},
+    ]) {
+      const response = await submitTo(
+        app,
+        'expiry-key',
+        extra,
+      );
+
+      expect(response.statusCode).toBe(422);
+      expect(response.json()).toMatchObject({ code: 'idempotency_key_reused' });
+    }
+  });
+});
+
+describe('POST /v1/message-batches with expires_at', () => {
+  it('makes an item with an expiry not after its due time invalid at its pointer', async () => {
+    const response = await testApp().inject({
+      method: 'POST',
+      url: '/v1/message-batches',
+      headers: {
+        ...AUTHORIZED,
+        'idempotency-key': 'batch-expiry',
+      },
+      payload: {
+        messages: [
+          {
+            ...SMS,
+            expires_at: '2026-12-06T12:00:00Z',
+          },
+          {
+            ...SMS,
+            expires_at: '2026-12-06T09:00:00Z',
+          },
+        ],
+      },
+    });
+
+    expect(response.statusCode).toBe(201);
+
+    expect(response.json()).toMatchObject({
+      accepted_count: 1,
+      invalid_count: 1,
+      results: [
+        { outcome: 'accepted' },
+        {
+          outcome: 'invalid',
+          problem: {
+            status: 422,
+            code: 'validation_failed',
+            errors: [{ pointer: '/messages/1/expires_at' }],
+          },
+        },
+      ],
+    });
+  });
+});
+
 describe('GET /v1/messages/{id}', () => {
   it('answers the message with an ETag and 304, and 404 to another account', async () => {
     const app = twoAccountApp();
@@ -536,7 +719,7 @@ describe('the webhook payload of a message', () => {
       },
       false,
     ],
-  ])('carries %s exactly as GET /v1/messages/{id} answers it, without events', async (
+  ])('carries %s exactly as GET /v1/messages/{id} answers it, without events and expires_at', async (
     _name,
     payload,
     namesWebhook,
@@ -570,8 +753,10 @@ describe('the webhook payload of a message', () => {
       headers: AUTHORIZED,
     });
 
+    // The payload leaves out the deadline, which is counted with the API's TTL.
     const {
       events,
+      expires_at: expiresAt,
       ...representation
     } = read.json<Record<string, unknown>>();
 
@@ -580,6 +765,7 @@ describe('the webhook payload of a message', () => {
     inserted.mockRestore();
 
     expect(events).toBeInstanceOf(Array);
+    expect(expiresAt).toEqual(expect.any(String));
 
     if (message === undefined) {
       throw new Error('no message was inserted');

@@ -2,9 +2,9 @@ import { DomainError } from '../domain/errors.js';
 import { batchFingerprint, messageFingerprint, type BatchFingerprintItem } from '../domain/fingerprint.js';
 import { parseIdempotencyKey } from '../domain/idempotency-key.js';
 import { MessageBatch, requireBatchSize, type BatchItemField, type BatchItemResult } from '../domain/message-batch.js';
-import { Message } from '../domain/message.js';
-import { ApplicationError, IdempotencyKeyInFlightError, IdempotencyKeyReusedError, UnknownWebhookError } from './errors.js';
-import { findUnknownWebhook, liveWebhooksOf, storedMessageOf, type MessageSubmission, type SubmissionResult, type SubmitMessageDependencies } from './messages.js';
+import type { Message } from '../domain/message.js';
+import { ApplicationError, IdempotencyKeyInFlightError, IdempotencyKeyReusedError, InvalidExpiresAtError, UnknownWebhookError } from './errors.js';
+import { createSubmittedMessage, findUnknownWebhook, liveWebhooksOf, storedMessageOf, type MessageSubmission, type SubmissionResult, type SubmitMessageDependencies } from './messages.js';
 import type {
   IdempotencyKeyReference,
   IdempotencyRecord,
@@ -81,10 +81,20 @@ function invalidResult(error: DomainError): BatchItemResult {
   };
 }
 
+/** Builds the result of an item whose expiry is not after the time its message is due. */
+function invalidExpiryResult(error: InvalidExpiresAtError): BatchItemResult {
+  return {
+    outcome: 'invalid',
+    code: error.code,
+    detail: error.message,
+    field: 'expiresAt',
+  };
+}
+
 /**
  * Validates an item: its key, then its message.
  *
- * @throws Whatever is not a {@link DomainError}, which is a bug rather than an invalid item.
+ * @throws Whatever is neither a {@link DomainError} nor an {@link InvalidExpiresAtError}, which is a bug rather than an invalid item.
  */
 function prepareItem(
   item: BatchItem,
@@ -95,7 +105,7 @@ function prepareItem(
   try {
     const key = item.idempotencyKey === undefined ? null : parseIdempotencyKey(item.idempotencyKey);
 
-    const message = Message.create(
+    const message = createSubmittedMessage(
       {
         ...item.submission,
         id,
@@ -113,6 +123,13 @@ function prepareItem(
       },
     };
   } catch (error) {
+    if (error instanceof InvalidExpiresAtError) {
+      return {
+        isValid: false,
+        result: invalidExpiryResult(error),
+      };
+    }
+
     if (error instanceof DomainError) {
       return {
         isValid: false,

@@ -1,4 +1,4 @@
-import type { Message } from '../domain/message.js';
+import { effectiveDeadline, type Message } from '../domain/message.js';
 import type { WebhookEventType } from '../domain/webhook.js';
 import type { MessageSummary, WebhookMessage, WebhookPayload } from './ports.js';
 
@@ -12,6 +12,7 @@ export type MessageRepresentationSource = Pick<
   | 'content'
   | 'metadata'
   | 'scheduledAt'
+  | 'expiresAt'
   | 'attempts'
   | 'createdAt'
   | 'webhookIds'
@@ -29,10 +30,15 @@ export interface MessageRepresentation {
   readonly content: MessageSummary['content'];
   readonly metadata: Readonly<Record<string, string>>;
   readonly scheduledAt: string | null;
+  /** The effective deadline: the message's own expiry or the global one, whichever comes first. */
+  readonly expiresAt: string;
   readonly attempts: number;
   readonly createdAt: string;
   readonly webhookIds: string[] | null;
 }
+
+/** The representation a webhook payload carries: the API's, without the deadline. */
+type WebhookRepresentation = Omit<MessageRepresentation, 'expiresAt'>;
 
 /** What a webhook payload is built from: the event and the message as it stands. */
 export interface WebhookPayloadInput {
@@ -44,8 +50,8 @@ export interface WebhookPayloadInput {
   readonly message: MessageRepresentationSource;
 }
 
-/** Builds the representation of a message, without its events, that the API answers with. */
-export function messageRepresentation(source: MessageRepresentationSource): MessageRepresentation {
+/** Builds the fields the API's representation and a webhook payload share. */
+function sharedRepresentation(source: MessageRepresentationSource): WebhookRepresentation {
   return {
     id: source.id,
     status: source.status,
@@ -60,6 +66,31 @@ export function messageRepresentation(source: MessageRepresentationSource): Mess
   };
 }
 
+/**
+ * Builds the representation of a message, without its events, that the API answers with.
+ *
+ * @remarks
+ * `expiresAt` is the effective deadline delivery holds the message to, not the expiry it was
+ * submitted with: the earlier of that expiry and `messageTtlSeconds` after the message is due (its
+ * schedule, or its acceptance without one).
+ *
+ * @param source - The message, as the store gives it back.
+ * @param messageTtlSeconds - How long after it is due any message stops being worth sending.
+ */
+export function messageRepresentation(
+  source: MessageRepresentationSource,
+  messageTtlSeconds: number,
+): MessageRepresentation {
+  return {
+    ...sharedRepresentation(source),
+    expiresAt: effectiveDeadline({
+      due: source.scheduledAt ?? source.createdAt,
+      expiresAt: source.expiresAt,
+      messageTtlSeconds,
+    }).toISOString(),
+  };
+}
+
 /** Projects a domain message on the fields its representation is built from, as the store would give them back. */
 export function representationSourceOf(message: Message): MessageRepresentationSource {
   return {
@@ -70,6 +101,7 @@ export function representationSourceOf(message: Message): MessageRepresentationS
     content: message.content,
     metadata: message.metadata,
     scheduledAt: message.scheduledAt,
+    expiresAt: message.expiresAt,
     attempts: message.attempts,
     createdAt: message.acceptedAt,
     webhookIds: message.webhookIds,
@@ -81,8 +113,8 @@ export function representationSourceOf(message: Message): MessageRepresentationS
  * message } }`, the message in the API's snake_case representation without its events.
  *
  * @remarks
- * Only the three camelCase keys of the representation are renamed. The content's keys are single
- * words, and `metadata` and push `data` are the client's free-form maps, which the API answers with
+ * The deadline is left out, so building a payload needs no TTL. Only the three camelCase keys of
+ * the representation are renamed. The content's keys are single words, and `metadata` and push `data` are the client's free-form maps, which the API answers with
  * the keys the client wrote, as `GET /v1/messages/{id}` does.
  */
 export function webhookPayload(input: WebhookPayloadInput): WebhookPayload {
@@ -91,7 +123,7 @@ export function webhookPayload(input: WebhookPayloadInput): WebhookPayload {
     createdAt,
     webhookIds,
     ...rest
-  } = messageRepresentation(input.message);
+  } = sharedRepresentation(input.message);
 
   const message: WebhookMessage = {
     ...rest,

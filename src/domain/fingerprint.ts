@@ -70,7 +70,7 @@ function fnv1a128(text: string): string {
 }
 
 /**
- * Computes a stable hash of what a submission asked for: channel, recipient, content, schedule, metadata and webhooks.
+ * Computes a stable hash of what a submission asked for: channel, recipient, content, schedule, metadata, webhooks and expiry.
  *
  * @remarks
  * It is computed from the validated message, so it sees the normalised values: a phone number
@@ -84,7 +84,7 @@ function fnv1a128(text: string): string {
  *
  * The webhook ids count only when the message names them, so a submission without them hashes as it
  * did before they existed, and the keys stored then keep matching. Their order counts: `[a, b]` and
- * `[b, a]` are different requests.
+ * `[b, a]` are different requests. The expiry counts the same way, only when the message names one.
  */
 export function messageFingerprint(message: Message): string {
   return fnv1a128(canonicalJson({
@@ -94,6 +94,7 @@ export function messageFingerprint(message: Message): string {
     scheduledAt: message.scheduledAt?.toISOString() ?? null,
     metadata: message.metadata,
     ...(message.webhookIds === null ? {} : { webhookIds: message.webhookIds }),
+    ...(message.expiresAt === null ? {} : { expiresAt: message.expiresAt.toISOString() }),
   }));
 }
 

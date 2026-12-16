@@ -10,7 +10,7 @@ import { HttpHeader, HttpStatus, MediaType } from '../http-constants.js';
 import type { RouteRegistry } from '../openapi.js';
 import { problemSchema, problemType } from '../problem.js';
 import { bodyMediaTypeCheck, serializerFor } from '../validation.js';
-import { batchItemSchema, idempotencyKeyHeader, messageResponse, requireIdempotencyKey, toSubmission } from './messages.js';
+import { batchItemSchema, idempotencyKeyHeader, messageResponder, requireIdempotencyKey, toSubmission } from './messages.js';
 
 const TAG = 'messages';
 
@@ -109,8 +109,10 @@ function registerSubmitRoute(
   app: FastifyInstance,
   routes: RouteRegistry,
   operations: MessageBatchUseCases,
+  messageTtlSeconds: number,
 ): void {
   const serialize = serializerFor(batchSchema);
+  const respondMessage = messageResponder(messageTtlSeconds);
 
   routes.describe({
     method: 'POST',
@@ -144,7 +146,7 @@ function registerSubmitRoute(
           submission: toSubmission(item),
           ...(item.idempotencyKey === undefined ? {} : { idempotencyKey: item.idempotencyKey }),
         })),
-        respondMessage: messageResponse,
+        respondMessage,
         respondBatch: (batch) => ({
           status: HttpStatus.created,
           headers: { [HttpHeader.location]: `${COLLECTION_URL}/${encodeURIComponent(batch.id)}` },
@@ -169,16 +171,19 @@ function registerSubmitRoute(
  * @param app - Where the routes are registered.
  * @param routes - Where they are documented.
  * @param operations - The use cases behind them.
+ * @param messageTtlSeconds - How long after it is due any message stops being worth sending, which bounds the `expires_at` of the message stored under an item's key.
  */
 export function registerMessageBatchRoutes(
   app: FastifyInstance,
   routes: RouteRegistry,
   operations: MessageBatchUseCases,
+  messageTtlSeconds: number,
 ): void {
   registerSubmitRoute(
     app,
     routes,
     operations,
+    messageTtlSeconds,
   );
 
   routes.add(

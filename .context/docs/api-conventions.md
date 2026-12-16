@@ -251,12 +251,18 @@ Delivering them is the dispatcher's, in a later phase; these routes register and
     "content": { "text": "Your code is 1234" },
     "metadata": { "orderId": "A-1" },
     "scheduled_at": "2026-12-08T09:30:00Z",
+    "expires_at": "2026-12-08T07:00:00-03:00",
     "webhook_ids": ["…"]
   }
   ```
 
   `content` is `{subject, text, html?}` for `email`, `{text}` for `sms`, `{title, body, data?}` for
-  `push`. `metadata`, `scheduled_at` and `webhook_ids` are optional. The recipient is normalised as for opt-outs.
+  `push`. `metadata`, `scheduled_at`, `expires_at` and `webhook_ids` are optional. The recipient is normalised as for opt-outs.
+- `expires_at` (RFC 3339 with an offset) is when the message stops being worth sending: past it,
+  delivery fails it as `expired` instead of sending it. It must be after the time the message is
+  due, its `scheduled_at` or now, else a **422** `validation_failed` at `/expires_at`. The global
+  deadline, `MESSAGE_TTL_SECONDS` after the due time, still applies when it comes first
+  ([ADR 0018](adr/0018-a-message-may-carry-its-own-expiry-under-the-global-deadline.md)).
 - `webhook_ids` names the webhooks that receive the message's events: 1 to 10 distinct ids, else a
   422 `validation_failed` at `/webhook_ids`. Each must be an enabled webhook of the account: an
   unknown id, another account's, a deleted or a disabled one is a **422** `unknown_webhook` pointing
@@ -266,9 +272,13 @@ Delivering them is the dispatcher's, in a later phase; these routes register and
   deleted is a 422 too, not the stored response.
 - The answer is **201** with `Location: /v1/messages/{id}` and the message: `id`, `status`,
   `channel`, `recipient`, `content` (an SMS adds `encoding` and `segments`; `html` is `null` when
-  absent; push `data` is `{}`), `metadata`, `scheduled_at`, `attempts`, `created_at`, `webhook_ids`
-  (the ids as submitted, in their order, or `null` when it named none) and `events` (each `type`,
-  `at`, `attempt`, `provider`, `reason`, oldest first). The list answers `webhook_ids` too.
+  absent; push `data` is `{}`), `metadata`, `scheduled_at`, `expires_at`, `attempts`, `created_at`,
+  `webhook_ids` (the ids as submitted, in their order, or `null` when it named none) and `events`
+  (each `type`, `at`, `attempt`, `provider`, `reason`, oldest first). The list answers `webhook_ids`
+  and `expires_at` too.
+- `expires_at` in a representation is the **effective deadline**, never `null`: the earlier of the
+  `expires_at` submitted and the global deadline, so a message submitted without one shows the
+  global deadline. A webhook payload carries the message without it.
 - A recipient the account opted out on that channel is still a **201**, with `status: "rejected"`
   and a last event whose `reason` is `opted_out`; it is never queued.
 - `GET /v1/messages/{id}` answers the same representation, as it is now, with a weak `ETag`.
@@ -318,7 +328,7 @@ Delivering them is the dispatcher's, in a later phase; these routes register and
   | `accepted` | is a new message, queued |
   | `rejected` | is a new message whose recipient opted out, refused at once (as a single submission would be) |
   | `replayed` | carried a key used before for the same message, which is not created again; `message_id` is that message's |
-  | `invalid` | broke a rule; no message, and `problem` says why, as problem details without a `request_id`, its pointer into the item: `/messages/3/recipient`, `/messages/3/content`, `/messages/3/idempotency_key`, `/messages/3/webhook_ids/1` (`unknown_webhook`), or `/messages/3` for the item as a whole |
+  | `invalid` | broke a rule; no message, and `problem` says why, as problem details without a `request_id`, its pointer into the item: `/messages/3/recipient`, `/messages/3/content`, `/messages/3/idempotency_key`, `/messages/3/expires_at` (`validation_failed`), `/messages/3/webhook_ids/1` (`unknown_webhook`), or `/messages/3` for the item as a whole |
 
   The four counts add up to `item_count`, and `results` is in the order of the request.
 - An item's `idempotency_key` is checked as a single submission's key ([Idempotency](#idempotency)):
@@ -327,6 +337,8 @@ Delivering them is the dispatcher's, in a later phase; these routes register and
   submission under a batch item's key replays that item's message. Two items of a batch with the
   same key behave as two submissions in order. An item key held by a request still running makes
   the whole batch a **409**.
+- An item's `expires_at` follows the rules of a single message's: one not after the item's due time
+  makes that item `invalid` with `validation_failed`, and the other items go on.
 - An item's `webhook_ids` follow the rules of a single message's: an id that is not an enabled
   webhook of the account makes that item `invalid` with `unknown_webhook`, and the other items go on.
   The account's webhooks are read once per batch, and only when some item names one.

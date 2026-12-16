@@ -71,6 +71,7 @@ const envelope = {
   recipient: z.string().describe('An e-mail address, a phone number (E.164 once separators are removed) or a device token, for the channel; it is normalised.'),
   metadata: stringMap(METADATA_DESCRIPTION).optional(),
   scheduledAt: z.iso.datetime({ offset: true }).optional().describe('When to send the message; as soon as possible when left out.'),
+  expiresAt: z.iso.datetime({ offset: true }).optional().describe('When the message stops being worth sending: it fails as `expired` rather than be sent after it. It must be after `scheduled_at`, or after now without one; the global deadline still applies when it comes first.'),
   webhookIds: webhookIdsSchema,
 };
 
@@ -159,6 +160,7 @@ const messageSummarySchema = z.strictObject({
   content: contentSchema,
   metadata: stringMap(METADATA_DESCRIPTION),
   scheduledAt: z.iso.datetime().nullable(),
+  expiresAt: z.iso.datetime().describe('The effective deadline: the earlier of the `expires_at` the message was submitted with and the global deadline, a fixed time after it is due (its `scheduled_at`, or its acceptance without one). It is never null: a message submitted without `expires_at` has the global deadline. Past it, the message fails as `expired` instead of being sent.'),
   attempts: z.int(),
   createdAt: z.iso.datetime().describe('When the message was accepted.'),
   webhookIds: z.array(z.string()).nullable().describe('The webhooks the message named, in its order; null when it named none, and every webhook of the account receives its events.'),
@@ -208,14 +210,26 @@ function toEventBody(event: MessageEvent): z.input<typeof eventSchema> {
 }
 
 /** Maps a message, without its events, to the body the list answers with, in camelCase. */
-function toSummaryBody(message: MessageSummary): z.input<typeof messageSummarySchema> {
-  return messageRepresentation(message);
+function toSummaryBody(
+  message: MessageSummary,
+  messageTtlSeconds: number,
+): z.input<typeof messageSummarySchema> {
+  return messageRepresentation(
+    message,
+    messageTtlSeconds,
+  );
 }
 
 /** Maps a message to the body the routes answer with, in camelCase. */
-function toBody(message: StoredMessage): z.input<typeof messageSchema> {
+function toBody(
+  message: StoredMessage,
+  messageTtlSeconds: number,
+): z.input<typeof messageSchema> {
   return {
-    ...toSummaryBody(message),
+    ...toSummaryBody(
+      message,
+      messageTtlSeconds,
+    ),
     events: message.events.map(toEventBody),
   };
 }
@@ -240,6 +254,7 @@ function registerListRoute(
   app: FastifyInstance,
   routes: RouteRegistry,
   operations: MessageUseCases,
+  messageTtlSeconds: number,
 ): void {
   routes.add(
     app,
@@ -274,7 +289,10 @@ function registerListRoute(
         return {
           status: HttpStatus.ok,
           body: {
-            data: page.messages.map(toSummaryBody),
+            data: page.messages.map((message) => toSummaryBody(
+              message,
+              messageTtlSeconds,
+            )),
             nextCursor,
           },
           headers: linkHeaders(
@@ -346,6 +364,7 @@ export function toSubmission(body: z.output<typeof submitBodySchema>): MessageSu
     recipient: body.recipient,
     ...(body.metadata === undefined ? {} : { metadata: body.metadata }),
     ...(body.scheduledAt === undefined ? {} : { scheduledAt: new Date(body.scheduledAt) }),
+    ...(body.expiresAt === undefined ? {} : { expiresAt: new Date(body.expiresAt) }),
     ...(body.webhookIds === undefined ? {} : { webhookIds: body.webhookIds }),
   };
 
@@ -381,13 +400,19 @@ export function toSubmission(body: z.output<typeof submitBodySchema>): MessageSu
 
 const serializeMessage = serializerFor(messageSchema);
 
-/** Builds the response a submission of `message` gets: 201, its `Location`, and its body as the serializer writes it. */
-export function messageResponse(message: StoredMessage): PreparedResponse {
-  return {
+/**
+ * Builds what answers a submission of a message: 201, its `Location`, and its body as the serializer
+ * writes it, its deadline counted with `messageTtlSeconds`.
+ */
+export function messageResponder(messageTtlSeconds: number): (message: StoredMessage) => PreparedResponse {
+  return (message) => ({
     status: HttpStatus.created,
     headers: { [HttpHeader.location]: `${COLLECTION_URL}/${encodeURIComponent(message.id)}` },
-    body: serializeMessage(toBody(message)),
-  };
+    body: serializeMessage(toBody(
+      message,
+      messageTtlSeconds,
+    )),
+  });
 }
 
 /** Describes the `Idempotency-Key` header of a submission for the document. */
@@ -429,7 +454,10 @@ function registerSubmitRoute(
   app: FastifyInstance,
   routes: RouteRegistry,
   operations: MessageUseCases,
+  messageTtlSeconds: number,
 ): void {
+  const respond = messageResponder(messageTtlSeconds);
+
   routes.describe({
     method: 'POST',
     url: COLLECTION_URL,
@@ -457,7 +485,7 @@ function registerSubmitRoute(
         accountId: authenticatedAccountId(request),
         idempotencyKey: requireIdempotencyKey(request),
         submission: toSubmission(request.body as z.output<typeof submitBodySchema>),
-        respond: messageResponse,
+        respond,
       });
 
       return reply.code(response.status).headers(response.headers).type(MediaType.json).send(response.body);
@@ -474,27 +502,32 @@ function registerSubmitRoute(
  * and stored with the key, so a retry gets the same status, `Location` and bytes. Every route acts for
  * the account the API key authenticated as; another account's message id is a 404, the same answer
  * as an id that does not exist, and the list never holds another account's messages. The list is
- * newest first, unlike the opt-outs, and its events oldest first.
+ * newest first, unlike the opt-outs, and its events oldest first. Every message carries `expires_at`,
+ * its effective deadline.
  *
  * @param app - Where the routes are registered.
  * @param routes - Where they are documented.
  * @param operations - The use cases behind them.
+ * @param messageTtlSeconds - How long after it is due any message stops being worth sending, which bounds each `expires_at`.
  */
 export function registerMessageRoutes(
   app: FastifyInstance,
   routes: RouteRegistry,
   operations: MessageUseCases,
+  messageTtlSeconds: number,
 ): void {
   registerSubmitRoute(
     app,
     routes,
     operations,
+    messageTtlSeconds,
   );
 
   registerListRoute(
     app,
     routes,
     operations,
+    messageTtlSeconds,
   );
 
   registerEventsRoute(
@@ -521,10 +554,13 @@ export function registerMessageRoutes(
         params,
       }) => ({
         status: HttpStatus.ok,
-        body: toBody(await operations.get(
-          authenticatedAccountId(request),
-          params.id,
-        )),
+        body: toBody(
+          await operations.get(
+            authenticatedAccountId(request),
+            params.id,
+          ),
+          messageTtlSeconds,
+        ),
       }),
     },
   );

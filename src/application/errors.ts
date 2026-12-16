@@ -7,6 +7,7 @@ export type ApplicationErrorCode =
   | 'invalid_signature'
   | 'precondition_failed'
   | 'unknown_webhook'
+  | 'validation_failed'
   | 'webhook_limit_reached'
   | 'webhook_url_not_allowed';
 
@@ -48,6 +49,24 @@ export class UnknownWebhookError extends ApplicationError {
       'unknown_webhook',
       `webhook ${id} is not an enabled webhook of the account`,
       `webhookIds/${index}`,
+    );
+  }
+}
+
+/**
+ * An expiry a submission names that is not after the time its message is due: its `scheduledAt`, or
+ * now without one.
+ *
+ * @remarks
+ * The domain's {@link InvalidExpiryError}, pointed at the field it refuses, as a request validation
+ * error is.
+ */
+export class InvalidExpiresAtError extends ApplicationError {
+  constructor(message: string) {
+    super(
+      'validation_failed',
+      message,
+      'expiresAt',
     );
   }
 }

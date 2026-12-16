@@ -159,6 +159,7 @@ export async function integrationApp(
       ids: uuidIdGenerator,
       webhooks,
     }),
+    messageTtlSeconds: 86_400,
     batches: messageBatchUseCases({
       unitOfWork,
       batches: new PostgresMessageBatchRepository(pool),
