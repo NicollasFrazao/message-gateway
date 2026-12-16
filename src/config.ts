@@ -12,8 +12,11 @@ const DEFAULT_DATABASE_URL = 'postgres://gateway:gateway@localhost:6432/gateway'
 const DEFAULT_MIGRATION_DATABASE_URL = 'postgres://gateway:gateway@localhost:5432/gateway';
 /** Connections one API replica opens at most. */
 const DEFAULT_API_DATABASE_POOL_SIZE = 10;
-/** Connections one worker opens at most: the maintenance lock, the maintenance work and the heartbeat. */
-const DEFAULT_WORKER_DATABASE_POOL_SIZE = 3;
+/**
+ * Connections one worker opens at most: the maintenance lock, the maintenance work, and one each for
+ * the outbox drain and the webhook dispatcher, which the heartbeat shares.
+ */
+const DEFAULT_WORKER_DATABASE_POOL_SIZE = 4;
 /**
  * The fewest connections a worker may open: maintenance holds one for its lock for the whole run and
  * works on another, so a single connection would wait for itself.
@@ -53,6 +56,16 @@ const DEFAULT_CALLBACK_TIMESTAMP_TOLERANCE_SECONDS = 300;
 const MIN_CALLBACK_SECRET_LENGTH = 32;
 /** How long a stopping worker waits for the deliveries in flight before it releases their rows. */
 const DEFAULT_WORKER_SHUTDOWN_DEADLINE_MS = 10_000;
+/** The most a webhook post may take, from connecting to the response's status line, in milliseconds. */
+const DEFAULT_WEBHOOK_TIMEOUT_MS = 10_000;
+/** The most attempts a webhook delivery gets, the first one included. */
+const DEFAULT_WEBHOOK_MAX_ATTEMPTS = 10;
+/** The cap on the delay before the first retry of a webhook delivery, in milliseconds. */
+const DEFAULT_WEBHOOK_RETRY_BASE_DELAY_MS = 1000;
+/** The cap on any retry delay of a webhook delivery, in milliseconds: an hour. */
+const DEFAULT_WEBHOOK_RETRY_MAX_DELAY_MS = 3_600_000;
+/** The webhook posts one worker has in flight at once. */
+const DEFAULT_WEBHOOK_MAX_IN_FLIGHT = 16;
 
 /** The simulated providers when `PROVIDERS` is unset, two per channel, with the channel each one delivers. */
 const DEFAULT_PROVIDERS: Readonly<Record<string, Channel>> = {
@@ -553,6 +566,11 @@ const schema = z.object({
   CIRCUIT_BREAKER_COOLDOWN_MS: positiveInteger(DEFAULT_CIRCUIT_BREAKER_COOLDOWN_MS),
   CALLBACK_TIMESTAMP_TOLERANCE_SECONDS: positiveInteger(DEFAULT_CALLBACK_TIMESTAMP_TOLERANCE_SECONDS),
   CALLBACK_BASE_URL: httpUrl,
+  WEBHOOK_TIMEOUT_MS: positiveInteger(DEFAULT_WEBHOOK_TIMEOUT_MS),
+  WEBHOOK_MAX_ATTEMPTS: positiveInteger(DEFAULT_WEBHOOK_MAX_ATTEMPTS),
+  WEBHOOK_RETRY_BASE_DELAY_MS: positiveInteger(DEFAULT_WEBHOOK_RETRY_BASE_DELAY_MS),
+  WEBHOOK_RETRY_MAX_DELAY_MS: positiveInteger(DEFAULT_WEBHOOK_RETRY_MAX_DELAY_MS),
+  WEBHOOK_MAX_IN_FLIGHT: positiveInteger(DEFAULT_WEBHOOK_MAX_IN_FLIGHT),
 }).refine(
   (env) => env.IP_RATE_LIMIT_BURST >= env.IP_RATE_LIMIT_PER_SECOND,
   {
@@ -564,6 +582,12 @@ const schema = z.object({
   {
     error: 'is at least RETRY_BASE_DELAY_MS',
     path: ['RETRY_MAX_DELAY_MS'],
+  },
+).refine(
+  (env) => env.WEBHOOK_RETRY_MAX_DELAY_MS >= env.WEBHOOK_RETRY_BASE_DELAY_MS,
+  {
+    error: 'is at least WEBHOOK_RETRY_BASE_DELAY_MS',
+    path: ['WEBHOOK_RETRY_MAX_DELAY_MS'],
   },
 );
 
@@ -603,6 +627,19 @@ interface ProviderSettings {
   readonly callbackSecret: string | null;
 }
 
+/** How the worker's webhook dispatcher runs, read from `WEBHOOK_*`. */
+interface WebhookDispatchSettings {
+  /** The most one post may take, from connecting to the response's status line, in milliseconds. */
+  readonly timeoutMs: number;
+  /**
+   * The backoff between the attempts of a delivery and the most attempts, the first one included;
+   * the 24-hour deadline from the delivery's creation stops them too.
+   */
+  readonly retryPolicy: RetryPolicy;
+  /** The posts one worker has in flight at once: the dispatcher's concurrency. */
+  readonly maxInFlight: number;
+}
+
 /** Runtime settings, read from the environment. */
 export interface Config {
   /**
@@ -626,7 +663,10 @@ export interface Config {
   migrationDatabaseUrl: string;
   /** The most connections one API replica opens. */
   apiDatabasePoolSize: number;
-  /** The most connections one worker opens; at least two, as maintenance holds one for its lock. */
+  /**
+   * The most connections one worker opens; at least two, as maintenance holds one for its lock. The
+   * outbox drain and the webhook dispatcher share the rest.
+   */
   workerDatabasePoolSize: number;
   port: number;
   logLevel: LogLevel;
@@ -683,6 +723,8 @@ export interface Config {
    * unless `CALLBACK_BASE_URL` says otherwise.
    */
   callbackBaseUrl: string;
+  /** How the worker posts webhook deliveries, how often it retries them, and how many at once. */
+  webhookDispatch: WebhookDispatchSettings;
   /** The simulated providers, in `PROVIDERS` order. */
   providers: readonly ProviderSettings[];
   /** The providers of each channel in the order they are tried, one plan per channel. */
@@ -761,6 +803,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     },
     callbackTimestampToleranceSeconds: parsed.data.CALLBACK_TIMESTAMP_TOLERANCE_SECONDS,
     callbackBaseUrl: parsed.data.CALLBACK_BASE_URL ?? `http://localhost:${parsed.data.PORT}`,
+    webhookDispatch: {
+      timeoutMs: parsed.data.WEBHOOK_TIMEOUT_MS,
+      retryPolicy: {
+        baseDelayMs: parsed.data.WEBHOOK_RETRY_BASE_DELAY_MS,
+        maxDelayMs: parsed.data.WEBHOOK_RETRY_MAX_DELAY_MS,
+        maxAttempts: parsed.data.WEBHOOK_MAX_ATTEMPTS,
+      },
+      maxInFlight: parsed.data.WEBHOOK_MAX_IN_FLIGHT,
+    },
     providers,
     routePlans,
   };

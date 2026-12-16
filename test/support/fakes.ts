@@ -178,7 +178,7 @@ export function fakeDestinationGuard(
 }
 
 /** Metrics that remember how often each name was counted. */
-class RecordingMetrics implements Metrics {
+export class RecordingMetrics implements Metrics {
   readonly #counts = new Map<string, number>();
 
   /** Counts `name` once more. */

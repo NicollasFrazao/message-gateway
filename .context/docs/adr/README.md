@@ -22,3 +22,4 @@ New records take the next number and today's date.
 | [0016](0016-webhooks-as-a-resource-per-message-routing-and-signatures-shared-with-the-dispatcher.md) | Webhooks as a resource, per-message routing and signatures shared with the dispatcher | Accepted, amended by 0017 |
 | [0017](0017-messages-may-name-their-webhooks-routing-filtered-at-each-event.md) | Messages may name their webhooks; routing filtered at each event | Accepted |
 | [0018](0018-a-message-may-carry-its-own-expiry-under-the-global-deadline.md) | A message may carry its own expiry, under the global deadline | Accepted |
+| [0019](0019-webhook-delivery-retries-classified-by-response-under-a-24-hour-deadline.md) | Webhook delivery retries, classified by response, under a 24-hour deadline | Accepted |
