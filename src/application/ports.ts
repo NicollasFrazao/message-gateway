@@ -923,18 +923,20 @@ export type DeliveryBatchHandler = (deliveries: readonly ClaimedDelivery[]) => P
  * `lost_lease`: the row's claim was no longer this consumer's when its verdict arrived (the lease
  * expired and another consumer claimed it, or the row is gone), so the verdict changed nothing; it is
  * reported row by row, so the other rows of a batch still apply. `handler_failed`: the batch handler
- * threw or gave a result of the wrong length, and the row was retried as `retry_later` would; it is
- * reported once for each row of the batch.
+ * threw or gave a result of the wrong length, and the row was retried as `retry_later` would (released
+ * after the failure delay, on the webhook deliveries); it is reported once for each row of the batch.
  * `store_failed`: claiming or applying a verdict failed; the lease expiring makes the row due again.
+ * `Claim` is the work the incident names: a {@link ClaimedDelivery} of the outbox by default, a
+ * {@link ClaimedWebhookDelivery} for the webhook deliveries.
  */
-export type QueueIncident =
+export type QueueIncident<Claim = ClaimedDelivery> =
   | {
     readonly kind: 'lost_lease';
-    readonly delivery: ClaimedDelivery;
+    readonly delivery: Claim;
   }
   | {
     readonly kind: 'handler_failed';
-    readonly delivery: ClaimedDelivery;
+    readonly delivery: Claim;
     readonly error: unknown;
   }
   | {
@@ -942,8 +944,8 @@ export type QueueIncident =
     readonly error: unknown;
   };
 
-/** How {@link MessageQueue.consume} runs. */
-export interface ConsumeOptions {
+/** How {@link MessageQueue.consume} and {@link WebhookDeliveryQueue.consume} run, for the claimed work `Claim`. */
+export interface ConsumeOptions<Claim = ClaimedDelivery> {
   /** The most deliveries in flight at once, over every batch being handled, a positive integer. */
   readonly concurrency: number;
   /** Stops the loop: nothing is claimed after it aborts. */
@@ -951,10 +953,16 @@ export interface ConsumeOptions {
   /** How long, after `signal` aborts, the batches still running may take before their rows are released. */
   readonly shutdownDeadlineMs: number;
   /** Told about each {@link QueueIncident}, such as to log it; it must not throw. */
-  readonly onIncident?: (incident: QueueIncident) => void;
+  readonly onIncident?: (incident: QueueIncident<Claim>) => void;
 }
 
-/** What one {@link MessageQueue.consume} did, counted when it returns. */
+/**
+ * What one {@link MessageQueue.consume} or {@link WebhookDeliveryQueue.consume} did, counted when it returns.
+ *
+ * @remarks
+ * `acked` counts the verdicts that end the work of a row: `ack` on the outbox, `settle` on the webhook
+ * deliveries.
+ */
 export interface ConsumeSummary {
   readonly acked: number;
   readonly retried: number;
@@ -1265,4 +1273,105 @@ export interface WebhookSender {
    * @param request - What to send, and where.
    */
   send(request: WebhookRequest): Promise<WebhookSendResult>;
+}
+
+/** The delivery work of one `pending` webhook delivery, held by the dispatcher that claimed it until its lease expires. */
+export interface ClaimedWebhookDelivery {
+  readonly id: string;
+  readonly webhookId: string;
+  readonly accountId: string;
+  /** The id of the status event, the same for every webhook that receives it. */
+  readonly eventId: string;
+  readonly eventType: WebhookEventType;
+  readonly payload: WebhookPayload;
+  /** The attempts recorded before this one: each `retry_later`, and each `settle` with an attempt, adds one. */
+  readonly attempts: number;
+  /** When the delivery was written, from which its deadline is measured. */
+  readonly createdAt: Date;
+  /** When the lease ends and another dispatcher may claim the row, on the queue's clock. */
+  readonly leaseExpiresAt: Date;
+}
+
+/** One post of a webhook delivery, as `webhook_delivery_attempts` records it. */
+export interface WebhookAttemptRecord {
+  /** When the post started. */
+  readonly at: Date;
+  /** The HTTP status the receiver answered with, or `null` when none arrived. */
+  readonly statusCode: number | null;
+  /** Why the attempt did not succeed, or `null` when it did. */
+  readonly reason: string | null;
+  /** How long the post took, in whole milliseconds. */
+  readonly durationMs: number;
+}
+
+/**
+ * What a handler decided about a webhook delivery it was given.
+ *
+ * @remarks
+ * `settle` ends the delivery as `delivered`, `failed` or `cancelled`, with the last status code and
+ * reason, and records `attempt` when one was made. `retry_later` records the attempt that failed and
+ * makes the row due at `at`. `release` ends the claim without recording anything: the row is due at
+ * `at` when given, and stays due as it was otherwise. The number of a recorded attempt is the row's
+ * attempts plus one.
+ */
+export type WebhookDeliveryVerdict =
+  | {
+    readonly kind: 'settle';
+    readonly status: Exclude<WebhookDeliveryStatus, 'pending'>;
+    readonly lastStatusCode: number | null;
+    readonly reason: string | null;
+    readonly attempt?: WebhookAttemptRecord;
+  }
+  | {
+    readonly kind: 'retry_later';
+    readonly at: Date;
+    readonly lastStatusCode: number | null;
+    readonly reason: string | null;
+    readonly attempt: WebhookAttemptRecord;
+  }
+  | {
+    readonly kind: 'release';
+    readonly at?: Date;
+  };
+
+/**
+ * Handles the webhook deliveries of one claimed batch and says what becomes of each row, in the order
+ * the deliveries were given.
+ *
+ * @remarks
+ * A throw, or a result whose length differs from the batch's, releases every row of the batch to be
+ * due again after the queue's failure delay, recording no attempt.
+ */
+export type WebhookDeliveryBatchHandler = (
+  deliveries: readonly ClaimedWebhookDelivery[],
+) => Promise<readonly WebhookDeliveryVerdict[]>;
+
+/**
+ * The `pending` webhook deliveries as the dispatcher drains them: claims due rows under a lease and
+ * applies each handler's verdict.
+ *
+ * @remarks
+ * At least once, as the outbox's drain (ADR 0007): a row whose lease expires before its verdict
+ * arrives is claimed again, so a receiver may get the same event twice. Every verdict is fenced by the
+ * claim it answers and by the row still being `pending`: one that arrives after the claim was lost, or
+ * after a webhook delete cancelled the row, changes nothing and records no attempt.
+ */
+export interface WebhookDeliveryQueue {
+  /**
+   * Claims due deliveries and hands each claim's rows to `handler` as one batch, until `options.signal` aborts.
+   *
+   * @remarks
+   * Runs as {@link MessageQueue.consume} does: on abort, it stops claiming, waits up to
+   * `shutdownDeadlineMs` for the batches still running, then releases every row of those that have
+   * not finished.
+   *
+   * @param handler - What to do with the deliveries of each claimed batch.
+   * @param options - The concurrency, the stop signal and the shutdown deadline.
+   *
+   * @returns What was done, once the loop has stopped and the unfinished rows are released.
+   */
+  consume(
+    handler: WebhookDeliveryBatchHandler,
+    options: ConsumeOptions<ClaimedWebhookDelivery>,
+  ): Promise<ConsumeSummary>;
 }

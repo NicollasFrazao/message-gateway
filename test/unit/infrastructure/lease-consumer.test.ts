@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { QueueIncident } from '../../../src/application/ports.js';
 import type { LeasedDelivery, LeaseStore, SettleEntry } from '../../../src/infrastructure/lease-consumer.js';
-import { consumeLeases } from '../../../src/infrastructure/lease-consumer.js';
+import { consumeLeases, DELIVERY_VERDICTS } from '../../../src/infrastructure/lease-consumer.js';
 import { FakeClock, ManualTimer } from '../../support/fakes.js';
 
 const TIMING = {
@@ -38,6 +38,7 @@ describe('consumeLeases', () => {
     const summary = await consumeLeases(
       {
         store,
+        verdicts: DELIVERY_VERDICTS,
         clock: new FakeClock(),
         timer: new ManualTimer(),
         timing: TIMING,
@@ -77,6 +78,7 @@ describe('consumeLeases', () => {
     const summary = consumeLeases(
       {
         store: storeWith({ claim }),
+        verdicts: DELIVERY_VERDICTS,
         clock: new FakeClock(),
         timer,
         timing: TIMING,
@@ -121,6 +123,7 @@ describe('consumeLeases', () => {
           },
           settle,
         }),
+        verdicts: DELIVERY_VERDICTS,
         clock: new FakeClock(),
         timer: new ManualTimer(),
         timing: TIMING,
@@ -162,6 +165,7 @@ describe('consumeLeases', () => {
             return Promise.reject(failure);
           },
         }),
+        verdicts: DELIVERY_VERDICTS,
         clock: new FakeClock(),
         timer: new ManualTimer(),
         timing: TIMING,
