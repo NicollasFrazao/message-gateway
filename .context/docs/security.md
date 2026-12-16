@@ -23,7 +23,7 @@ scaffoldVersion: "2.0.0"
 | Log or header injection through `X-Request-Id` | only `^[A-Za-z0-9._-]{1,128}$` is reused and echoed; anything else is replaced by a new UUID |
 | Forged status updates from a provider | every provider callback is signed with HMAC-SHA256 under the provider's own secret, over its timestamp and raw body, and refused with 401 otherwise (see "Provider callbacks") |
 | A captured provider callback sent again | the timestamp is signed and refused outside `CALLBACK_TIMESTAMP_TOLERANCE_SECONDS` of now, either way; a replay inside the window is an idempotent no-op |
-| Forged status updates to clients | each webhook has its own signing secret, `whsec_` and 32 random bytes, answered only by its create and its rotations; deliveries will be signed with it as provider callbacks are, over the timestamp and the raw body, one signature per valid secret during the 24-hour overlap of a rotation ([ADR 0016](adr/0016-webhooks-as-a-resource-per-message-routing-and-signatures-shared-with-the-dispatcher.md)) |
+| Forged status updates to clients | each webhook has its own signing secret, `whsec_` and 32 random bytes, answered only by its create and its rotations; deliveries are signed with it, HMAC-SHA256 over the timestamp and the raw body, one signature per valid secret during the 24-hour overlap of a rotation (see "Webhook signatures", [ADR 0016](adr/0016-webhooks-as-a-resource-per-message-routing-and-signatures-shared-with-the-dispatcher.md)) |
 | One client overwriting another's change to a webhook | every write is fenced by the webhook's `version`: `PATCH` requires `If-Match` with its strong `ETag` (428 without, 412 on another version) |
 | A webhook URL aimed at the gateway's own network (server-side request forgery) | `DnsWebhookDestinationGuard` resolves the URL's host with `dns.lookup` and blocks it when any of its addresses is private, loopback, link-local, CGNAT, multicast or otherwise reserved, in IPv4, IPv6 or IPv4-mapped form, against one `net.BlockList`; only `localhost` may resolve to loopback, and only where it is allowed. `POST /v1/webhooks` and a `PATCH` of `url` call it before storing (422 `webhook_url_not_allowed`); the dispatcher will call it again before each delivery |
 | Abuse by one account | a per-account token bucket on every authenticated route, a batch costing one token per message: 429 with `Retry-After` past it (see "Rate limits") |
@@ -107,6 +107,28 @@ A provider has no API key, so the route is public and the signature authenticate
   provider's secret cannot sign for another, as the provider in the path selects the secret.
 - **Limits**: the route is outside the API key, the rate limits and the backpressure. A refused
   callback costs one HMAC and no query; an accepted one, one short transaction on an indexed lookup.
+
+## Webhook signatures
+
+What the gateway sends to a client's webhook is signed so the client can tell it from a forgery
+([ADR 0016](adr/0016-webhooks-as-a-resource-per-message-routing-and-signatures-shared-with-the-dispatcher.md)),
+in the format of sqs-webhook-dispatcher, so one receiver verifies both services.
+
+- **Signing**: `X-Webhook-Signature: t=<unix seconds>,v1=<hex>`, each `v1` the HMAC-SHA256 of
+  `<t>.<raw body>` under one of the webhook's secrets, through the `WebhookSignatures` port
+  (`hmacWebhookSignatures`). Signing with no secret is a `RangeError`, never a header without a
+  signature.
+- **Rotation overlap**: for 24 hours after a rotation the header carries two `v1` entries, the new
+  secret's first and the replaced one's after it (`Webhook.secretsAt`), so a receiver still holding
+  the old secret keeps verifying while it deploys the new one. After the overlap, only the new secret
+  signs, and the old one verifies nothing.
+- **Replay**: the timestamp is signed with the body, and the verifier refuses one further than
+  `toleranceSeconds` (default 300) from its clock, in the past or the future. A replay inside the
+  window carries the same `X-Webhook-Id`, which a receiver deduplicates on.
+- **The verifier**: `src/webhook-verify.ts`, which imports only `node:crypto`, compares each `v1`
+  with `timingSafeEqual`, refuses any malformed header (empty, no or two `t`, a non-numeric `t`, no
+  `v1`, a `v1` that is not 64 hex digits, an entry without `=`) and never throws. It must be given
+  the body exactly as received, before any JSON parsing.
 
 ## Reporting a vulnerability
 
