@@ -3,10 +3,12 @@ import type {
   Clock,
   IdGenerator,
   KeyGenerator,
+  Metrics,
   Timer,
   WebhookDestinationGuard,
   WebhookDestinationVerdict,
 } from '../../src/application/ports.js';
+import type { WebhookFanOutDependencies, WebhookSkip } from '../../src/application/webhook-fan-out.js';
 
 /** A clock that stands still until a test moves it. */
 export class FakeClock implements Clock {
@@ -172,5 +174,44 @@ export function fakeDestinationGuard(
 ): WebhookDestinationGuard {
   return {
     check: (url) => Promise.resolve(verdicts[new URL(url).hostname] ?? 'allowed'),
+  };
+}
+
+/** Metrics that remember how often each name was counted. */
+class RecordingMetrics implements Metrics {
+  readonly #counts = new Map<string, number>();
+
+  /** Counts `name` once more. */
+  increment(name: string): void {
+    this.#counts.set(
+      name,
+      this.count(name) + 1,
+    );
+  }
+
+  /** How often `name` was counted, 0 when never. */
+  count(name: string): number {
+    return this.#counts.get(name) ?? 0;
+  }
+}
+
+/** What writing webhook deliveries needs in a test, with the metrics and the skips kept for its checks. */
+export interface TestWebhookFanOut extends WebhookFanOutDependencies {
+  readonly metrics: RecordingMetrics;
+  /** Every skip reported, in order. */
+  readonly skips: WebhookSkip[];
+}
+
+/** Builds the webhook fan-out dependencies of a test: ids `<prefix>-1`, `<prefix>-2`, …, recording metrics, and the skips kept. */
+export function testWebhookFanOut(prefix = 'evt'): TestWebhookFanOut {
+  const skips: WebhookSkip[] = [];
+
+  return {
+    ids: sequentialIds(prefix),
+    metrics: new RecordingMetrics(),
+    skips,
+    onWebhookSkipped: (skip) => {
+      skips.push(skip);
+    },
   };
 }

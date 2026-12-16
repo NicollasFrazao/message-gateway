@@ -10,12 +10,13 @@ import type {
 } from '../../src/application/ports.js';
 import { CHANNELS } from '../../src/domain/channel.js';
 import { createRoutePlan } from '../../src/domain/routing.js';
+import { uuidIdGenerator } from '../../src/infrastructure/crypto-key-generator.js';
 import { PostgresDeliveryUnitOfWork } from '../../src/infrastructure/postgres-delivery-unit-of-work.js';
 import { PostgresMessageQueue } from '../../src/infrastructure/postgres-message-queue.js';
 import { QUEUE_TIMING } from '../contract/message-queue.contract.js';
 import type { FakeClock, ManualTimer } from '../support/fakes.js';
 import { InMemoryBreakerStore } from '../support/in-memory-breaker-store.js';
-import { nextTurn } from '../support/fakes.js';
+import { nextTurn, testWebhookFanOut } from '../support/fakes.js';
 
 /** The shutdown deadline every drain of these tests stops with. */
 const SHUTDOWN_DEADLINE_MS = 10_000;
@@ -98,6 +99,8 @@ export function deliveryDependencies(setup: DrainSetup): DeliveryDependencies {
     random: () => 0,
     failureRetryDelayMs: QUEUE_TIMING.failureRetryDelayMs,
     onDeliveryFailed: () => undefined,
+    ...testWebhookFanOut(),
+    ids: uuidIdGenerator,
   };
 }
 

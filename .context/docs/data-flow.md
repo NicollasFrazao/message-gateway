@@ -68,6 +68,8 @@ submitMessage           parseIdempotencyKey (1..255, else 422), Message.create (
                                   otherwise: message.enqueue(now)
     INSERT INTO messages; INSERT INTO message_events (accepted, then queued or rejected)
     INSERT INTO outbox (partition_key = account, available_at = scheduled_at ?? now)   only when queued
+    webhook fan-out            the deliveries of accepted and queued/rejected (see "From a status
+                               change to the delivery rows")
     respond(message)           the HTTP layer serializes the 201 body (snake_case) and Location
     INSERT INTO idempotency_keys (fingerprint, status, headers, body)
   COMMIT
@@ -100,6 +102,7 @@ submitBatch             parseIdempotencyKey(batch key), requireBatchSize; per it
     INSERT INTO messages SELECT FROM unnest(...)            (batch_id = the batch)  one statement
     INSERT INTO message_events SELECT FROM unnest(...)                              one statement
     INSERT INTO outbox SELECT FROM unnest(...)              queued messages only    one statement
+    webhook fan-out of every new message's events: one read, one INSERT       two statements at most
     INSERT INTO message_batches (counts, results)                                   one statement
     INSERT INTO idempotency_keys SELECT FROM unnest(...)    each new item's key with the response
                                                             a single submission would get, and
@@ -152,6 +155,7 @@ receiveProviderCallback -> DeliveryUnitOfWork.run:
   SELECT ... FROM messages WHERE last_provider AND provider_message_id
    ORDER BY created_at DESC LIMIT 1 FOR UPDATE        (messages_provider_message, every month)
   sent -> markDelivered | fail(reason ?? provider_reported_failure); UPDATE + one message_events row
+          + the webhook fan-out of that event
   anything else, or no row -> nothing
   -> 204
 ```
@@ -219,6 +223,7 @@ deliverMessages(batch)              three phases for the whole batch (ADR 0015)
     UPDATE messages FROM unnest(...)             every message that changed, one statement
     INSERT INTO message_events SELECT FROM unnest(...)   their new events, each message's
                                     numbered after its own max(seq), one statement
+    webhook fan-out                 the deliveries of those events: one read, one INSERT
     COMMIT
   for every attempt, at once, no transaction open:
     provider.send({ idempotencyKey: messageId:attempt, ... })
@@ -243,6 +248,7 @@ deliverMessages(batch)              three phases for the whole batch (ADR 0015)
         last attempt failed      -> fail(attempts_exhausted); ack
         retry past the deadline  -> fail(expired); ack
     UPDATE messages FROM unnest(...); INSERT INTO message_events SELECT FROM unnest(...)
+    webhook fan-out                 the deliveries of the new events: one read, one INSERT
     COMMIT                          before any verdict reaches the queue
   a store failure in either transaction -> the handler throws: every row of the batch retried
 verdicts settled for the whole batch, in at most two statements, each fenced by claim_token:
@@ -270,6 +276,37 @@ Where it can fail, and what follows:
 | The database is unreachable while claiming or writing a verdict | as above | `store_failed` is logged; the lease ending makes the row due again |
 | SIGTERM with deliveries in flight | as above, per batch | after `WORKER_SHUTDOWN_DEADLINE_MS` every row of a batch still running is released, and the next worker resumes them from the committed status |
 
+## Today: from a status change to the delivery rows
+
+Every transaction that records a status event of a message also writes the deliveries it owes its
+webhooks, through `writeWebhookDeliveries`, after the messages and their events ([ADR 0017](adr/0017-messages-may-name-their-webhooks-routing-filtered-at-each-event.md)):
+`submitMessage`, `submitBatch`, both transactions of `deliverMessages`, and `receiveProviderCallback`.
+
+```
+the messages saved in the transaction, each with the events it recorded since it was created or loaded
+  none with a new event        -> nothing read, nothing written
+  SELECT ... FROM webhooks WHERE account_id = ANY(the messages' accounts) AND deleted_at IS NULL
+    ORDER BY id FOR SHARE      one read; the webhooks stay locked against a delete until COMMIT
+  for each message, for each new event (type message.<status>):
+    webhookReceivers(message, type, live webhooks)
+      webhook_ids named        -> those, in order, each subscribed to the type by its events;
+                                  a named one not live -> skipped as deleted, disabled -> as disabled
+      none named               -> every enabled webhook of the account subscribed to the type
+    each skip                  -> Metrics.increment('webhook_skipped'); onWebhookSkipped (debug log)
+    receivers                  -> one event id (IdGenerator), the payload
+                                  { id: event id, event, created_at: event time,
+                                    data: { message: the message as it stands } },
+                                  and one row per receiver: pending, 0 attempts, available now
+  INSERT INTO webhook_deliveries SELECT FROM unnest(...)   every row of every event, one statement
+COMMIT                         the event and its deliveries together, or neither
+```
+
+`DELETE /v1/webhooks/{id}` runs, in one transaction, `UPDATE webhooks SET deleted_at` (fenced by
+`version`) and, when it matched, `UPDATE webhook_deliveries SET status = 'cancelled', reason =
+'webhook_deleted' WHERE webhook_id AND status = 'pending'`. The first waits for any fan-out holding
+the webhook `FOR SHARE`, so the cancel sees what that fan-out committed. No delivery row is posted
+yet: the dispatcher that drains them comes next.
+
 ## The message path the phases build
 
 The target design, recorded here so each phase fits into it; the details land with the phases
@@ -277,7 +314,7 @@ The target design, recorded here so each phase fits into it; the details land wi
 retries and expiry, the circuit breakers with the failover they drive, and the bulkheads per
 provider, exist (above); webhooks can be registered at `/v1/webhooks`
 ([ADR 0016](adr/0016-webhooks-as-a-resource-per-message-routing-and-signatures-shared-with-the-dispatcher.md)),
-but status webhooks are not delivered yet.
+and each status event writes the deliveries it owes them (above), but no delivery is posted yet.
 
 ```
 POST (submit a message, Idempotency-Key)

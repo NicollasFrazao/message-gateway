@@ -6,7 +6,7 @@ import { BreakerStoreUnavailableError } from '../../../src/application/errors.js
 import type { BreakerStore, DeliveryVerdict, ProviderResponse } from '../../../src/application/ports.js';
 import type { CircuitBreakerSettings } from '../../../src/domain/circuit-breaker.js';
 import { createRoutePlan } from '../../../src/domain/routing.js';
-import { FakeClock } from '../../support/fakes.js';
+import { FakeClock, testWebhookFanOut } from '../../support/fakes.js';
 import { InMemoryBreakerStore } from '../../support/in-memory-breaker-store.js';
 import { InMemoryDeliveryUnitOfWork } from '../../support/in-memory-delivery.js';
 import { ACCEPTED_AT, newMessage } from '../../support/messages.js';
@@ -115,6 +115,7 @@ function worker(
     messageTtlSeconds: 86_400,
     random: () => 0,
     failureRetryDelayMs: FAILURE_RETRY_DELAY_MS,
+    ...testWebhookFanOut(),
     onDeliveryFailed: () => undefined,
   };
 

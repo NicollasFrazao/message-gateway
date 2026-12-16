@@ -3,10 +3,12 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { deliverMessages } from '../../src/application/deliver-message.js';
 import type { ClaimedDelivery, Provider, ProviderRequest, ProviderResponse } from '../../src/application/ports.js';
 import type { MessageDraft } from '../../src/domain/message.js';
+import { Webhook } from '../../src/domain/webhook.js';
 import { createPool } from '../../src/infrastructure/database.js';
 import { migrate } from '../../src/infrastructure/migrate.js';
 import { PostgresMessageRepository } from '../../src/infrastructure/postgres-message-repository.js';
 import { PostgresOutbox } from '../../src/infrastructure/postgres-outbox.js';
+import { PostgresWebhookRepository } from '../../src/infrastructure/postgres-webhook-repository.js';
 import { QUEUE_TIMING } from '../contract/message-queue.contract.js';
 import { deferred, FakeClock, ManualTimer } from '../support/fakes.js';
 import { ACCEPTED_AT, newMessage } from '../support/messages.js';
@@ -884,7 +886,7 @@ describe('delivery through the PostgreSQL outbox', () => {
   it.each([
     1,
     50,
-  ])('drains a claimed batch of %i rows with two UPDATE messages, two INSERT INTO message_events and one DELETE FROM outbox', async (count) => {
+  ])('drains a claimed batch of %i rows with two UPDATE messages, two INSERT INTO message_events, two reads of the webhooks, two INSERT INTO webhook_deliveries and one DELETE FROM outbox', async (count) => {
     await withCase(async ({
       pool,
       clock,
@@ -893,6 +895,26 @@ describe('delivery through the PostgreSQL outbox', () => {
       statusOf,
     }) => {
       const ids = await addQueued(count);
+      const webhooks = new PostgresWebhookRepository(pool);
+
+      for (const id of [
+        'wh-delivery-1',
+        'wh-delivery-2',
+      ]) {
+        await webhooks.create(
+          Webhook.create({
+            id,
+            accountId: ACCOUNT_ID,
+            url: `https://hooks.example.com/${id}`,
+            events: null,
+            secret: `whsec_${id}`,
+            now: ACCEPTED_AT,
+            allowLocalhost: false,
+          }),
+          10,
+        );
+      }
+
       const statements: string[] = [];
 
       // Every statement, those of the clients the transactions check out included.
@@ -957,6 +979,24 @@ describe('delivery through the PostgreSQL outbox', () => {
         statements,
         /^\s*UPDATE outbox\b/u,
       )).toBe(0);
+
+      // ADR 0015: one read of the live webhooks and one write of the deliveries per transaction,
+      // whatever the size of the batch, for two events of each message and two webhooks each.
+      expect(countOf(
+        statements,
+        /FROM webhooks\b[\s\S]*FOR SHARE/u,
+      )).toBe(2);
+
+      expect(countOf(
+        statements,
+        /^\s*INSERT INTO webhook_deliveries\b/u,
+      )).toBe(2);
+
+      const { rows: [deliveries] } = await pool.query<{ total: number }>(
+        "SELECT count(*)::int AS total FROM webhook_deliveries WHERE status = 'pending'",
+      );
+
+      expect(deliveries?.total).toBe(count * 4);
 
       for (const id of ids) {
         expect(await statusOf(id)).toBe('sent');

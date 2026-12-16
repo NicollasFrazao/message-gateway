@@ -5,7 +5,7 @@ import type { PreparedResponse, StoredMessage } from '../../../src/application/p
 import { InvalidIdempotencyKeyError, InvalidRecipientError } from '../../../src/domain/errors.js';
 import { OptOut } from '../../../src/domain/opt-out.js';
 import { Webhook } from '../../../src/domain/webhook.js';
-import { FakeClock, sequentialIds } from '../../support/fakes.js';
+import { FakeClock, sequentialIds, testWebhookFanOut } from '../../support/fakes.js';
 import { InMemorySubmissionUnitOfWork } from '../../support/in-memory-submission.js';
 import { watchedWebhooks } from '../../support/submission-webhooks.js';
 
@@ -34,7 +34,10 @@ function setup() {
   const unitOfWork = new InMemorySubmissionUnitOfWork();
   const webhooks = watchedWebhooks(unitOfWork);
 
+  const fanOut = testWebhookFanOut();
+
   const dependencies = {
+    ...fanOut,
     unitOfWork,
     clock: new FakeClock(NOW),
     ids: sequentialIds('msg'),
@@ -658,6 +661,7 @@ describe('messageUseCases', () => {
     const unitOfWork = new InMemorySubmissionUnitOfWork();
 
     const useCases = messageUseCases({
+      ...testWebhookFanOut(),
       unitOfWork,
       messages: unitOfWork.stores.messages,
       clock: new FakeClock(NOW),

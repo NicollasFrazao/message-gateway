@@ -40,6 +40,21 @@ const LOCK_ACCOUNT = "SELECT pg_advisory_xact_lock(hashtextextended('webhooks:' 
 
 const COUNT_LIVE = 'SELECT count(*)::int AS live FROM webhooks WHERE account_id = $1 AND deleted_at IS NULL';
 
+/** Moves a live webhook at the expected version to deleted, and to its next version. */
+const DELETE = `
+  UPDATE webhooks
+     SET deleted_at = $3, updated_at = $3, version = version + 1
+   WHERE id = $1 AND account_id = $2 AND deleted_at IS NULL AND version = $4`;
+
+/** Calls off every delivery the webhook is still owed; one that was settled stays as it is. */
+const CANCEL_PENDING_DELIVERIES = `
+  UPDATE webhook_deliveries
+     SET status = 'cancelled', reason = $3, updated_at = $2
+   WHERE webhook_id = $1 AND status = 'pending'`;
+
+/** The reason a delivery is cancelled with when its webhook is deleted. */
+const WEBHOOK_DELETED_REASON = 'webhook_deleted';
+
 const INSERT = `INSERT INTO webhooks (${WEBHOOK_COLUMNS}) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`;
 
 /**
@@ -185,20 +200,43 @@ export class PostgresWebhookRepository implements WebhookRepository {
     return rowCount !== null && rowCount > 0;
   }
 
-  /** {@inheritDoc WebhookRepository.delete} */
-  async delete(deletion: WebhookDeletion): Promise<boolean> {
-    const { rowCount } = await this.#pool.query(
-      `UPDATE webhooks
-          SET deleted_at = $3, updated_at = $3, version = version + 1
-        WHERE id = $1 AND account_id = $2 AND deleted_at IS NULL AND version = $4`,
-      [
-        deletion.id,
-        deletion.accountId,
-        deletion.now,
-        deletion.expectedVersion,
-      ],
-    );
+  /**
+   * {@inheritDoc WebhookRepository.delete}
+   *
+   * @remarks
+   * One transaction: the soft delete, then the cancel of the webhook's `pending` deliveries. The delete
+   * waits for the fan-outs that read the webhook `FOR SHARE`, so the cancel also sees the deliveries
+   * they wrote, and a fan-out that starts later no longer finds the webhook.
+   */
+  delete(deletion: WebhookDeletion): Promise<boolean> {
+    return runInTransaction(
+      this.#pool,
+      async (client) => {
+        const { rowCount } = await client.query(
+          DELETE,
+          [
+            deletion.id,
+            deletion.accountId,
+            deletion.now,
+            deletion.expectedVersion,
+          ],
+        );
 
-    return rowCount !== null && rowCount > 0;
+        if ((rowCount ?? 0) === 0) {
+          return false;
+        }
+
+        await client.query(
+          CANCEL_PENDING_DELIVERIES,
+          [
+            deletion.id,
+            deletion.now,
+            WEBHOOK_DELETED_REASON,
+          ],
+        );
+
+        return true;
+      },
+    );
   }
 }

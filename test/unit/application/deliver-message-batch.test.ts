@@ -5,7 +5,7 @@ import type { ClaimedDelivery, Provider, ProviderResponse } from '../../../src/a
 import type { Message, MessageDraft } from '../../../src/domain/message.js';
 import { createRoutePlan } from '../../../src/domain/routing.js';
 import { deliverOne, FAILURE_RETRY_DELAY_MS } from '../../support/deliver-one.js';
-import { FakeClock } from '../../support/fakes.js';
+import { FakeClock, testWebhookFanOut } from '../../support/fakes.js';
 import { InMemoryBreakerStore } from '../../support/in-memory-breaker-store.js';
 import { InMemoryDeliveryUnitOfWork } from '../../support/in-memory-delivery.js';
 import { ACCEPTED_AT, newMessage } from '../../support/messages.js';
@@ -140,6 +140,7 @@ function setup(scenario: Scenario = {}) {
     messageTtlSeconds: scenario.messageTtlSeconds ?? 3600,
     random: () => 0.5,
     failureRetryDelayMs: FAILURE_RETRY_DELAY_MS,
+    ...testWebhookFanOut(),
     onDeliveryFailed: (
       delivery,
       error,

@@ -16,6 +16,7 @@ import type {
   SubmissionScope,
   WebhookRepository,
 } from './ports.js';
+import { writeWebhookDeliveries, type WebhookFanOutDependencies } from './webhook-fan-out.js';
 
 /** Why a message to an opted-out recipient is rejected, as its `rejected` event records it. */
 const OPTED_OUT_REASON = 'opted_out';
@@ -365,11 +366,12 @@ interface BatchPlan {
 }
 
 /**
- * Writes the new messages, their outbox entries, the batch and the keys, one write per table.
+ * Writes the new messages, their outbox entries and webhook deliveries, the batch and the keys, one write per table.
  *
  * @throws Whatever the store throws.
  */
 async function storeBatch(
+  dependencies: WebhookFanOutDependencies,
   scope: SubmissionScope,
   plan: BatchPlan,
   found: readonly IdempotencyRecord[],
@@ -404,6 +406,13 @@ async function storeBatch(
   );
 
   await scope.outbox.addMany(newMessages.filter((message) => message.status === 'queued').map(outboxEntryOf));
+
+  await writeWebhookDeliveries(
+    dependencies,
+    scope,
+    newMessages,
+    now,
+  );
 
   for (const [
     index,
@@ -475,7 +484,8 @@ async function storeBatch(
  * checked as a single submission's: the same message under a key used before is a replay, another
  * message under it is invalid, and so is the second of two items of the batch that share a key for
  * different messages. One transaction takes every key at once (without waiting), then writes the new
- * messages, their events and outbox entries, the batch and the keys, one multi-row write per table.
+ * messages, their events and outbox entries, the deliveries their events owe their webhooks (after one
+ * read of the accounts' live webhooks), the batch and the keys, one multi-row write per table.
  * The batch key lives in a namespace of its own, so it never replays a single message. An item that
  * names a webhook the account has no enabled, live one for is invalid with `unknown_webhook`; the
  * account's webhooks are read once, before the transaction, and only when some item names one.
@@ -551,6 +561,7 @@ async function submitBatch(
 
     return {
       response: await storeBatch(
+        dependencies,
         scope,
         plan,
         found,

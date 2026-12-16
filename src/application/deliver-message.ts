@@ -19,6 +19,7 @@ import type {
   Provider,
   ProviderResponse,
 } from './ports.js';
+import { writeWebhookDeliveries, type WebhookFanOutDependencies } from './webhook-fan-out.js';
 
 const MS_PER_SECOND = 1000;
 
@@ -30,8 +31,13 @@ const ACK: DeliveryVerdict = { kind: 'ack' };
 /** The breakers while their store is unavailable: none, so every provider counts as closed (ADR 0013). */
 const NO_BREAKERS: ReadonlyMap<string, CircuitBreaker> = new Map();
 
-/** What {@link deliverMessages} needs. */
-export interface DeliveryDependencies {
+/**
+ * What {@link deliverMessages} needs.
+ *
+ * @remarks
+ * `ids`, `metrics` and `onWebhookSkipped` serve the deliveries the status events owe their webhooks.
+ */
+export interface DeliveryDependencies extends WebhookFanOutDependencies {
   readonly unitOfWork: DeliveryUnitOfWork;
   /** Every provider the route plans name, by name. */
   readonly providers: ReadonlyMap<string, Provider>;
@@ -436,7 +442,7 @@ async function prepare(
 
 /**
  * Runs the first phase in `scope`: loads every message of the batch, prepares each delivery in the
- * batch's order, and saves every message that changed.
+ * batch's order, and saves every message that changed with the webhook deliveries its events owe.
  *
  * @remarks
  * Preparing a delivery reads no store but the breakers, so one that throws is that delivery's own
@@ -490,6 +496,13 @@ async function prepareAll(
   }
 
   await scope.saveMany(context.changed);
+
+  await writeWebhookDeliveries(
+    dependencies,
+    scope,
+    context.changed,
+    dependencies.clock.now(),
+  );
 
   return prepared;
 }
@@ -727,7 +740,8 @@ function settle(
 
 /**
  * Runs the third phase in `scope`: reloads the messages the providers answered for, applies each
- * answer, and saves every message that changed, giving one verdict per outcome.
+ * answer, and saves every message that changed with the webhook deliveries its events owe, giving one
+ * verdict per outcome.
  *
  * @remarks
  * Applying an answer reads no store, so one that throws is that delivery's own failure, and the
@@ -776,6 +790,13 @@ async function settleAll(
 
   await scope.saveMany(changed);
 
+  await writeWebhookDeliveries(
+    dependencies,
+    scope,
+    changed,
+    dependencies.clock.now(),
+  );
+
   return verdicts;
 }
 
@@ -797,6 +818,10 @@ async function settleAll(
  * retry puts the message back to `queued` and makes the row due at the backoff's time, and a give-up
  * (`permanent_error`, `attempts_exhausted`, `expired`) fails it and acknowledges. A message another
  * consumer took over between the phases is left alone.
+ *
+ * Each transaction also writes the deliveries the status events it records owe their webhooks, after
+ * one read of the live webhooks of the batch's accounts and with one write (ADR 0017), so the
+ * statements of a transaction stay the same whatever the size of the batch.
  *
  * Both transactions commit before the verdicts reach the queue, so a crash before the queue applies
  * them leaves the rows leased, and the redelivery finds the messages as committed: idempotent, as

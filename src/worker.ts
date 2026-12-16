@@ -14,9 +14,12 @@
 import { Bulkheads } from './application/bulkheads.js';
 import type { ClaimedDelivery } from './application/ports.js';
 import { deliverMessages } from './application/deliver-message.js';
+import type { WebhookSkip } from './application/webhook-fan-out.js';
 import { maintenanceWarnings, runMaintenance } from './application/maintenance.js';
 import { loadConfig } from './config.js';
+import { uuidIdGenerator } from './infrastructure/crypto-key-generator.js';
 import { createPool, pingDatabase } from './infrastructure/database.js';
+import { InProcessMetrics } from './infrastructure/in-process-metrics.js';
 import { PostgresDatabaseMaintenance } from './infrastructure/postgres-database-maintenance.js';
 import { PostgresDeliveryUnitOfWork } from './infrastructure/postgres-delivery-unit-of-work.js';
 import { hmacCallbackSignatures } from './infrastructure/hmac-callback-signatures.js';
@@ -149,6 +152,15 @@ const delivery = {
         messageId: claimed.messageId,
         error,
       },
+    );
+  },
+  ids: uuidIdGenerator,
+  metrics: new InProcessMetrics(),
+  // A webhook skipped after a disable or a delete is expected, so it is only logged at debug.
+  onWebhookSkipped: (skip: WebhookSkip) => {
+    console.debug(
+      'worker webhook skipped',
+      skip,
     );
   },
 };

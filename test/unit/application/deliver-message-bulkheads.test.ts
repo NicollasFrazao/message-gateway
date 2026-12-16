@@ -5,7 +5,7 @@ import { deliverOne, FAILURE_RETRY_DELAY_MS } from '../../support/deliver-one.js
 import type { ClaimedDelivery, DeliveryUnitOfWork } from '../../../src/application/ports.js';
 import type { MessageDraft } from '../../../src/domain/message.js';
 import { createRoutePlan } from '../../../src/domain/routing.js';
-import { deferred, FakeClock, nextTurn } from '../../support/fakes.js';
+import { deferred, FakeClock, nextTurn, testWebhookFanOut } from '../../support/fakes.js';
 import { InMemoryBreakerStore } from '../../support/in-memory-breaker-store.js';
 import { InMemoryDeliveryUnitOfWork } from '../../support/in-memory-delivery.js';
 import { ACCEPTED_AT, newMessage } from '../../support/messages.js';
@@ -94,6 +94,7 @@ function setup() {
     messageTtlSeconds: 3600,
     random: () => 0.5,
     failureRetryDelayMs: FAILURE_RETRY_DELAY_MS,
+    ...testWebhookFanOut(),
     onDeliveryFailed: () => undefined,
   };
 

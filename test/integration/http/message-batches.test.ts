@@ -23,6 +23,11 @@ function byText(
   return left.localeCompare(right);
 }
 
+/** Whether a statement is the check of the named ids, not the fan-out's read of the receivers (FOR SHARE). */
+function isWebhookCheck(statement: unknown): boolean {
+  return typeof statement === 'string' && statement.includes('FROM webhooks') && !statement.includes('FOR SHARE');
+}
+
 /** The `Authorization` of a new account's key, with a rate limit the large batches of these tests fit in. */
 async function newAuthorization(name: string): Promise<string> {
   const created = await subject.newAccount(
@@ -459,7 +464,7 @@ describe('POST /v1/message-batches with webhook_ids against PostgreSQL', () => {
     const reads = statements.flatMap((
       statement,
       index,
-    ) => (statement.includes('FROM webhooks') ? [index] : []));
+    ) => (isWebhookCheck(statement) ? [index] : []));
 
     expect(reads).toHaveLength(1);
     expect(reads[0]).toBeLessThan(statements.findIndex((statement) => statement.startsWith('BEGIN')));
@@ -496,7 +501,7 @@ describe('POST /v1/message-batches with webhook_ids against PostgreSQL', () => {
     expect(third.json()).toMatchObject({ webhook_ids: null });
   });
 
-  it('reads no webhook when no item names one', async () => {
+  it('checks no webhook id when no item names one', async () => {
     const authorization = await newAuthorization('Batch No Webhooks Ltd');
 
     const query = vi.spyOn(
@@ -513,7 +518,7 @@ describe('POST /v1/message-batches with webhook_ids against PostgreSQL', () => {
 
     expect(response.statusCode).toBe(201);
 
-    expect(query.mock.calls.filter(([statement]) => typeof statement === 'string' && statement.includes('FROM webhooks'))).toEqual([]);
+    expect(query.mock.calls.filter(([statement]) => isWebhookCheck(statement))).toEqual([]);
   });
 
   it('refuses an item with an empty, oversized or repeated list with 422 validation_failed', async () => {
