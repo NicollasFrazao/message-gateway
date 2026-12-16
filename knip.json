@@ -2,7 +2,8 @@
   "$schema": "https://unpkg.com/knip@6/schema.json",
   "entry": [
     "scripts/*.mjs",
-    "scripts/*.ts"
+    "scripts/*.ts",
+    "src/webhook-verify.ts"
   ],
   "project": [
     "src/**/*.ts",

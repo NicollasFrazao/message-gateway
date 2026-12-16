@@ -103,6 +103,33 @@ export interface CallbackSignatures {
   ): boolean;
 }
 
+/**
+ * The signatures of webhook deliveries, in the format of sqs-webhook-dispatcher:
+ * `t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<raw body>">`, one `v1` per valid secret.
+ *
+ * @remarks
+ * The HMAC is the one of {@link CallbackSignatures}; only the framing differs, so a receiver of the
+ * dispatcher's events verifies the gateway's with the same code and a rotation can carry two
+ * signatures in one header (ADR 0016). The receiver's side is `src/webhook-verify.ts`.
+ */
+export interface WebhookSignatures {
+  /**
+   * Returns the `X-Webhook-Signature` header of a delivery, one `v1` entry per secret, in the order
+   * given.
+   *
+   * @param secrets - The webhook's valid secrets, current first (`Webhook.secretsAt`).
+   * @param rawBody - The body exactly as sent.
+   * @param nowSeconds - When the delivery is signed, in Unix seconds.
+   *
+   * @throws {@link RangeError} When `secrets` is empty.
+   */
+  sign(
+    secrets: readonly string[],
+    rawBody: string,
+    nowSeconds: number,
+  ): string;
+}
+
 /** New unique ids for stored records. */
 export interface IdGenerator {
   /** Returns a new id, never returned before. */

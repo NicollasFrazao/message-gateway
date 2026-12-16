@@ -1,6 +1,8 @@
 // Layer rules, checked by `npm run check:architecture`. The reasoning is in
 // .context/docs/architecture.md, "Layer rules".
 const COMPOSITION_ROOTS = '^src/(api|worker|migrate|create-account|maintenance)\\.ts$';
+// The standalone webhook verifier is an entry point for receivers, who import it from outside src/.
+const WEBHOOK_VERIFIER = '^src/webhook-verify\\.ts$';
 
 /** @type {import('dependency-cruiser').IConfiguration} */
 module.exports = {
@@ -79,7 +81,7 @@ module.exports = {
       comment: 'A module nothing imports is dead code (entry points excepted).',
       from: {
         orphan: true,
-        pathNot: [COMPOSITION_ROOTS, '\\.d\\.ts$'],
+        pathNot: [COMPOSITION_ROOTS, WEBHOOK_VERIFIER, '\\.d\\.ts$'],
       },
       to: {},
     },

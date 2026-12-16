@@ -98,6 +98,37 @@ example), are in [architecture.md](.context/docs/architecture.md#configuration).
 `application/problem+json` with a stable `code` and the `request_id`; bodies are snake_case JSON. The
 conventions are in [.context/docs/api-conventions.md](.context/docs/api-conventions.md).
 
+## Verifying a webhook
+
+Every webhook delivery carries `X-Webhook-Signature: t=<unix seconds>,v1=<hex>`, where each `v1` is
+the HMAC-SHA256 of `<t>.<raw body>` under one of the webhook's secrets. During the 24 hours after a
+secret rotation there are two `v1` entries, one per valid secret, so either secret verifies.
+
+[`src/webhook-verify.ts`](src/webhook-verify.ts) is the verifier. Its only import is `node:crypto`:
+copy it into the receiver as it is.
+
+```ts
+import { verify } from './webhook-verify.js';
+
+// secret: the webhook's whsec_ secret; header: the X-Webhook-Signature header, as a string;
+// rawBody: the request body exactly as received (a string or the bytes), before any JSON parsing.
+const trusted = verify(
+  secret,
+  rawBody,
+  header,
+  { toleranceSeconds: 300 },
+);
+
+if (!trusted) {
+  // answer 401 and ignore the delivery
+}
+```
+
+`verify` returns `false`, and never throws, for a wrong secret, a tampered body, a malformed header,
+or a timestamp more than `toleranceSeconds` (default 300) from the receiver's clock in either
+direction, which is what stops a captured delivery from being replayed later. `nowSeconds` replaces
+the clock, for tests. Deduplicate on `X-Webhook-Id`: a retry carries the same one.
+
 ## Development
 
 `npm run gate` runs every check in the CI order: lint, typecheck, layer rules, unused code, the
