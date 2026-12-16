@@ -10,7 +10,7 @@ import type {
   Timer,
 } from '../../src/application/ports.js';
 import type { ClaimRequest, LeasedDelivery, LeaseStore, LeaseTiming, SettleEntry } from '../../src/infrastructure/lease-consumer.js';
-import { consumeLeases } from '../../src/infrastructure/lease-consumer.js';
+import { consumeLeases, DELIVERY_VERDICTS } from '../../src/infrastructure/lease-consumer.js';
 import type { InMemoryOutbox, OutboxDrainState } from './in-memory-submission.js';
 
 const MS_PER_SECOND = 1000;
@@ -47,6 +47,7 @@ export class InMemoryMessageQueue implements MessageQueue {
     return consumeLeases(
       {
         store: this.#store(),
+        verdicts: DELIVERY_VERDICTS,
         clock: this.#options.clock,
         timer: this.#options.timer,
         timing: this.#options,

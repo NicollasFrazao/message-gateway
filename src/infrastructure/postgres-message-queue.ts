@@ -10,7 +10,7 @@ import type {
 } from '../application/ports.js';
 import type { Queryable } from './database.js';
 import type { ClaimRequest, LeaseStore, LeaseTiming, SettleEntry } from './lease-consumer.js';
-import { consumeLeases } from './lease-consumer.js';
+import { consumeLeases, DELIVERY_VERDICTS } from './lease-consumer.js';
 import { PostgresQueueStats } from './postgres-queue-stats.js';
 
 /**
@@ -156,6 +156,7 @@ export class PostgresMessageQueue implements MessageQueue {
     return consumeLeases(
       {
         store: this.#store(),
+        verdicts: DELIVERY_VERDICTS,
         clock: this.#options.clock,
         timer: this.#options.timer,
         timing: this.#options,

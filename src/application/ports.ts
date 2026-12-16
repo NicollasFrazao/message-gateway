@@ -923,18 +923,20 @@ export type DeliveryBatchHandler = (deliveries: readonly ClaimedDelivery[]) => P
  * `lost_lease`: the row's claim was no longer this consumer's when its verdict arrived (the lease
  * expired and another consumer claimed it, or the row is gone), so the verdict changed nothing; it is
  * reported row by row, so the other rows of a batch still apply. `handler_failed`: the batch handler
- * threw or gave a result of the wrong length, and the row was retried as `retry_later` would; it is
- * reported once for each row of the batch.
+ * threw or gave a result of the wrong length, and the row was retried as `retry_later` would (released
+ * after the failure delay, on the webhook deliveries); it is reported once for each row of the batch.
  * `store_failed`: claiming or applying a verdict failed; the lease expiring makes the row due again.
+ * `Claim` is the work the incident names: a {@link ClaimedDelivery} of the outbox by default, a
+ * {@link ClaimedWebhookDelivery} for the webhook deliveries.
  */
-export type QueueIncident =
+export type QueueIncident<Claim = ClaimedDelivery> =
   | {
     readonly kind: 'lost_lease';
-    readonly delivery: ClaimedDelivery;
+    readonly delivery: Claim;
   }
   | {
     readonly kind: 'handler_failed';
-    readonly delivery: ClaimedDelivery;
+    readonly delivery: Claim;
     readonly error: unknown;
   }
   | {
@@ -942,8 +944,8 @@ export type QueueIncident =
     readonly error: unknown;
   };
 
-/** How {@link MessageQueue.consume} runs. */
-export interface ConsumeOptions {
+/** How {@link MessageQueue.consume} and {@link WebhookDeliveryQueue.consume} run, for the claimed work `Claim`. */
+export interface ConsumeOptions<Claim = ClaimedDelivery> {
   /** The most deliveries in flight at once, over every batch being handled, a positive integer. */
   readonly concurrency: number;
   /** Stops the loop: nothing is claimed after it aborts. */
@@ -951,10 +953,16 @@ export interface ConsumeOptions {
   /** How long, after `signal` aborts, the batches still running may take before their rows are released. */
   readonly shutdownDeadlineMs: number;
   /** Told about each {@link QueueIncident}, such as to log it; it must not throw. */
-  readonly onIncident?: (incident: QueueIncident) => void;
+  readonly onIncident?: (incident: QueueIncident<Claim>) => void;
 }
 
-/** What one {@link MessageQueue.consume} did, counted when it returns. */
+/**
+ * What one {@link MessageQueue.consume} or {@link WebhookDeliveryQueue.consume} did, counted when it returns.
+ *
+ * @remarks
+ * `acked` counts the verdicts that end the work of a row: `ack` on the outbox, `settle` on the webhook
+ * deliveries.
+ */
 export interface ConsumeSummary {
   readonly acked: number;
   readonly retried: number;
