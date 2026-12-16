@@ -21,3 +21,4 @@ New records take the next number and today's date.
 | [0015](0015-claimed-batches-with-grouped-delivery-writes.md) | Claimed batches with grouped delivery writes: two transactions per batch, locked in key order | Accepted |
 | [0016](0016-webhooks-as-a-resource-per-message-routing-and-signatures-shared-with-the-dispatcher.md) | Webhooks as a resource, per-message routing and signatures shared with the dispatcher | Accepted, amended by 0017 |
 | [0017](0017-messages-may-name-their-webhooks-routing-filtered-at-each-event.md) | Messages may name their webhooks; routing filtered at each event | Accepted |
+| [0018](0018-a-message-may-carry-its-own-expiry-under-the-global-deadline.md) | A message may carry its own expiry, under the global deadline | Accepted |

@@ -11,7 +11,8 @@ authentication, problem details, request ids, snake_case JSON, strict validation
 document, liveness and readiness checks, opt-outs, webhook registration (the endpoints status events
 will be posted to, each with its signing secret), and idempotent message submission that stores
 each message with its outbox record in one transaction. The worker drains the outbox through
-simulated providers, with retries, expiry and a graceful shutdown.
+simulated providers, with retries, expiry (a global deadline, or a message's own `expires_at` when it
+comes first) and a graceful shutdown.
 
 ## Run it
 
@@ -36,6 +37,8 @@ curl -i -H "Authorization: Bearer mgw_..." -H "Idempotency-Key: $(uuidgen)" \
   -H "Content-Type: application/json" localhost:3000/v1/messages \
   -d '{"channel":"sms","recipient":"+55 11 98765-4321","content":{"text":"Your code is 1234"}}'
 # 201, Location: /v1/messages/..., {"id":"...","status":"queued",...}; the same key again gets the same bytes
+# add "expires_at":"2026-12-16T18:00:00-03:00" to drop the message rather than send it after then;
+# every message answers expires_at, its effective deadline
 ```
 
 ## Configuration
@@ -52,7 +55,7 @@ process with the variable's name.
 | `WORKER_MAX_IN_FLIGHT` | `16` | an integer ≥ 1: the deliveries one worker handles at once, whatever their provider (`WORKER_CONCURRENCY`, its former name, is refused) |
 | `PROVIDER_<NAME>_CONCURRENCY` | `8` | an integer ≥ 1: the most calls one worker may have in flight to that provider; a provider at its limit makes its messages wait in the queue while the others keep flowing |
 | `WORKER_SHUTDOWN_DEADLINE_MS` | `10000` | an integer ≥ 0: how long a stopping worker waits for deliveries in flight before releasing them |
-| `MESSAGE_TTL_SECONDS` | `86400` | an integer ≥ 1: how long after it is due a message may still be sent, then it fails as `expired` |
+| `MESSAGE_TTL_SECONDS` | `86400` | an integer ≥ 1: how long after it is due a message may still be sent, then it fails as `expired`; a message's own `expires_at` applies when it comes first. The API and the worker must have the same value: the API counts each message's `expires_at` with it |
 | `RETRY_BASE_DELAY_MS`, `RETRY_MAX_DELAY_MS`, `RETRY_MAX_ATTEMPTS` | `1000`, `300000`, `5` | integers ≥ 1, the cap at least the base: the backoff and the most attempts a message gets |
 | `CIRCUIT_BREAKER_FAILURE_THRESHOLD`, `CIRCUIT_BREAKER_WINDOW_MS`, `CIRCUIT_BREAKER_COOLDOWN_MS` | `5`, `30000`, `30000` | integers ≥ 1: the failures within the window that open a provider's breaker, shared by every worker in Redis, and how long it stays open before a probe |
 | `PROVIDER_<NAME>_CALLBACK_SECRET` | unset | at least 32 characters, the same in the API and the worker: the secret a provider signs its status callbacks with; without one, the provider does not call back and the API refuses callbacks in its name |

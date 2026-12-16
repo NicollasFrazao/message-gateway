@@ -63,6 +63,14 @@ export class InvalidMessageError extends DomainError {
   }
 }
 
+/**
+ * An expiry a message cannot have: not a valid date, or not after the time the message is due.
+ *
+ * @remarks
+ * A kind of {@link InvalidMessageError}, apart so a caller can point at the `expiresAt` it refuses.
+ */
+export class InvalidExpiryError extends InvalidMessageError {}
+
 /** A route plan with no provider, or with a provider listed twice. */
 export class InvalidRoutePlanError extends DomainError {
   constructor(message: string) {

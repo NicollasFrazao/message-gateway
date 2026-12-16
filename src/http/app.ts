@@ -41,6 +41,11 @@ export interface AppDependencies {
   optOuts: OptOutUseCases;
   /** The message use cases behind `/v1/messages`. */
   messages: MessageUseCases;
+  /**
+   * How long after it is due any message stops being worth sending, as the worker holds it to: what
+   * bounds the `expires_at` every message route shows.
+   */
+  messageTtlSeconds: number;
   /** The batch use cases behind `/v1/message-batches`. */
   batches: MessageBatchUseCases;
   /** The provider callback use cases behind `/v1/providers/{provider}/callbacks`. */
@@ -149,12 +154,14 @@ export function buildApp(dependencies: AppDependencies): FastifyInstance {
     app,
     routes,
     dependencies.messages,
+    dependencies.messageTtlSeconds,
   );
 
   registerMessageBatchRoutes(
     app,
     routes,
     dependencies.batches,
+    dependencies.messageTtlSeconds,
   );
 
   registerProviderCallbackRoutes(

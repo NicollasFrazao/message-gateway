@@ -2,7 +2,8 @@ import { messageFingerprint } from '../domain/fingerprint.js';
 import { parseIdempotencyKey } from '../domain/idempotency-key.js';
 import { Message, type MessageDraft } from '../domain/message.js';
 import { WEBHOOKS_PER_ACCOUNT_MAX, type Webhook } from '../domain/webhook.js';
-import { ApplicationError, IdempotencyKeyInFlightError, IdempotencyKeyReusedError, UnknownWebhookError } from './errors.js';
+import { InvalidExpiryError } from '../domain/errors.js';
+import { ApplicationError, IdempotencyKeyInFlightError, IdempotencyKeyReusedError, InvalidExpiresAtError, UnknownWebhookError } from './errors.js';
 import type {
   Clock,
   IdGenerator,
@@ -144,6 +145,33 @@ export function storedMessageOf(
 }
 
 /**
+ * Creates the message a submission asks for, as {@link Message.create} does, with its expiry refused
+ * as a validation error of the request.
+ *
+ * @throws {@link InvalidExpiresAtError} When the expiry is not after the time the message is due.
+ * @throws {@link InvalidMessageError} When the id, the account, the schedule, the metadata or the webhook ids are invalid.
+ * @throws {@link InvalidRecipientError} When the recipient does not parse for the channel.
+ * @throws {@link InvalidContentError} When the content does not fit the channel's rules.
+ */
+export function createSubmittedMessage(
+  draft: MessageDraft,
+  now: Date,
+): Message {
+  try {
+    return Message.create(
+      draft,
+      now,
+    );
+  } catch (error) {
+    if (error instanceof InvalidExpiryError) {
+      throw new InvalidExpiresAtError(error.message);
+    }
+
+    throw error;
+  }
+}
+
+/**
  * Rejects the message when its recipient opted out, queues it otherwise, and stores it with its
  * outbox entry when it is queued and the deliveries its events owe its webhooks.
  */
@@ -204,6 +232,7 @@ async function decideAndStore(
  *
  * @throws {@link InvalidIdempotencyKeyError} When the key is empty or longer than 255 characters.
  * @throws {@link InvalidMessageError} When the id, the account, the schedule or the metadata is invalid.
+ * @throws {@link InvalidExpiresAtError} When the expiry is not after the time the message is due.
  * @throws {@link InvalidRecipientError} When the recipient does not parse for the channel.
  * @throws {@link InvalidContentError} When the content does not fit the channel's rules.
  * @throws {@link UnknownWebhookError} When a named webhook is not an enabled, live webhook of the account.
@@ -217,7 +246,7 @@ export async function submitMessage(
   const key = parseIdempotencyKey(input.idempotencyKey);
   const now = dependencies.clock.now();
 
-  const message = Message.create(
+  const message = createSubmittedMessage(
     {
       ...input.submission,
       id: dependencies.ids.next(),

@@ -53,8 +53,9 @@ validator compiler      snake_case -> camelCase, except the keys of metadata and
                         strict per-channel schema (discriminated by channel); webhook_ids 1..10,
                         distinct -> or 422 + pointers
 handler                 Idempotency-Key header missing -> 400 idempotency_key_missing
-submitMessage           parseIdempotencyKey (1..255, else 422), Message.create (domain rules, else 422),
-                        messageFingerprint -- all before the transaction
+submitMessage           parseIdempotencyKey (1..255, else 422), Message.create (domain rules, else 422;
+                        expires_at not after scheduled_at ?? now -> 422 validation_failed at /expires_at),
+                        messageFingerprint (expires_at only when set) -- all before the transaction
   only with webhook_ids: SELECT ... FROM webhooks WHERE account_id AND deleted_at IS NULL (one read,
                         outside the transaction); an id not among the enabled ones
                         -> 422 unknown_webhook at /webhook_ids/<i>, before the key is looked up
@@ -84,7 +85,8 @@ validator compiler      {messages: 1..1000 items}, each a strict per-channel sch
                         idempotency_key -> or 422 + pointers (no item or 1001 items: /messages)
 handler                 Idempotency-Key header missing -> 400 idempotency_key_missing
 submitBatch             parseIdempotencyKey(batch key), requireBatchSize; per item: parseIdempotencyKey
-                        and Message.create -> a message, or an invalid result with its field;
+                        and Message.create -> a message, or an invalid result with its field
+                        (expires_at not after the due time: validation_failed at /messages/<n>/expires_at);
                         batchFingerprint over the items as sent -- all before the transaction
   only when a valid item names webhook_ids: one SELECT ... FROM webhooks of the account, outside the
                         transaction; an item naming an id that is not an enabled webhook
@@ -206,7 +208,8 @@ deliverMessages(batch)              three phases for the whole batch (ADR 0015)
       sent, delivered, failed,
       rejected                   -> ack, no provider call                     (a redelivery)
       queued, deadline passed    -> fail(expired); ack
-                                    deadline = MESSAGE_TTL_SECONDS after scheduled_at ?? created_at
+                                    deadline = the earlier of expires_at and
+                                    MESSAGE_TTL_SECONDS after scheduled_at ?? created_at
       queued                     -> BreakerStore.read(route plan)       (Redis MGET, once per channel
                                     and batch; none when down)
                                     nextProvider(route plan, last provider, breakers)

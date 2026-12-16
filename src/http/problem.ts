@@ -84,6 +84,7 @@ const APPLICATION_ERROR_STATUS: Readonly<Record<ApplicationErrorCode, number>> =
   idempotency_key_reused: HttpStatus.unprocessableContent,
   invalid_signature: HttpStatus.unauthorized,
   unknown_webhook: HttpStatus.unprocessableContent,
+  validation_failed: HttpStatus.unprocessableContent,
   precondition_failed: HttpStatus.preconditionFailed,
   webhook_limit_reached: HttpStatus.unprocessableContent,
   webhook_url_not_allowed: HttpStatus.unprocessableContent,

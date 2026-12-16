@@ -269,6 +269,8 @@ interface TestAppOptions {
   deliveries?: InMemoryDeliveryUnitOfWork;
   /** The clock provider callbacks are checked and applied at; one that stands still when left out. */
   callbackClock?: Clock;
+  /** The global deadline, which bounds each message's `expires_at`; a day when left out. */
+  messageTtlSeconds?: number;
 }
 
 /** The app over fakes, with the test-only routes mounted; closed after the test. */
@@ -327,6 +329,7 @@ export function testApp(options: TestAppOptions = {}): FastifyInstance {
       ids: sequentialIds('msg'),
       webhooks,
     }),
+    messageTtlSeconds: options.messageTtlSeconds ?? 86_400,
     batches: messageBatchUseCases({
       unitOfWork,
       batches: unitOfWork.stores.batches,

@@ -8,6 +8,9 @@ import { newMessage } from '../../support/messages.js';
 
 const SCHEDULED_AT = new Date('2026-12-08T12:30:00.000Z');
 
+/** A day, as the default `MESSAGE_TTL_SECONDS`. */
+const DAY_SECONDS = 86_400;
+
 describe('messageRepresentation', () => {
   it('gives the dates as ISO strings and copies the named webhooks', () => {
     const webhookIds = ['wh-1'];
@@ -22,7 +25,10 @@ describe('messageRepresentation', () => {
       },
     );
 
-    const representation = messageRepresentation(representationSourceOf(message));
+    const representation = messageRepresentation(
+      representationSourceOf(message),
+      DAY_SECONDS,
+    );
 
     expect(representation).toEqual({
       id: message.id,
@@ -32,6 +38,7 @@ describe('messageRepresentation', () => {
       content: message.content,
       metadata: { orderId: 'A-1' },
       scheduledAt: '2026-12-08T12:30:00.000Z',
+      expiresAt: '2026-12-09T12:30:00.000Z',
       attempts: 0,
       createdAt: '2026-12-07T10:00:00.000Z',
       webhookIds: ['wh-1'],
@@ -41,10 +48,51 @@ describe('messageRepresentation', () => {
   });
 
   it('gives null for no schedule and no named webhook', () => {
-    expect(messageRepresentation(representationSourceOf(newMessage('acct_1')))).toMatchObject({
+    expect(messageRepresentation(
+      representationSourceOf(newMessage('acct_1')),
+      DAY_SECONDS,
+    )).toMatchObject({
       scheduledAt: null,
       webhookIds: null,
     });
+  });
+
+  it.each([
+    [
+      'the global deadline, counted from acceptance, without an expiry',
+      {},
+      '2026-12-08T10:00:00.000Z',
+    ],
+    [
+      'the expiry, when it comes before the global deadline',
+      { expiresAt: new Date('2026-12-07T11:00:00.000Z') },
+      '2026-12-07T11:00:00.000Z',
+    ],
+    [
+      'the global deadline, when it comes before the expiry',
+      { expiresAt: new Date('2026-12-20T00:00:00.000Z') },
+      '2026-12-08T10:00:00.000Z',
+    ],
+    [
+      'the global deadline counted from the schedule, when it comes before the expiry',
+      {
+        scheduledAt: SCHEDULED_AT,
+        expiresAt: new Date('2026-12-20T00:00:00.000Z'),
+      },
+      '2026-12-09T12:30:00.000Z',
+    ],
+  ])('gives as expiresAt %s', (
+    _case,
+    draft,
+    expected,
+  ) => {
+    expect(messageRepresentation(
+      representationSourceOf(newMessage(
+        'acct_1',
+        { draft },
+      )),
+      DAY_SECONDS,
+    ).expiresAt).toBe(expected);
   });
 });
 
