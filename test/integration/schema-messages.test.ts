@@ -291,6 +291,46 @@ describe('messages constraints', () => {
     })).resolves.toEqual(expect.any(String));
   });
 
+  it('has a nullable, commented expires_at timestamptz on the parent and every monthly partition', async () => {
+    const { rows: [column] } = await pool.query<{
+      data_type: string;
+      is_nullable: string;
+      comment: string | null;
+    }>(
+      `SELECT data_type, is_nullable, col_description('messages'::regclass, ordinal_position::integer) AS comment
+         FROM information_schema.columns
+        WHERE table_schema = current_schema() AND table_name = 'messages' AND column_name = 'expires_at'`,
+    );
+
+    expect(column).toMatchObject({
+      data_type: 'timestamp with time zone',
+      is_nullable: 'YES',
+    });
+
+    expect(column?.comment).toContain('stops being worth sending');
+
+    const { rows: partitions } = await pool.query<{ has_column: boolean }>(
+      `SELECT EXISTS (
+                SELECT 1 FROM pg_attribute
+                 WHERE attrelid = inherits.inhrelid AND attname = 'expires_at' AND NOT attisdropped
+              ) AS has_column
+         FROM pg_inherits inherits
+        WHERE inherits.inhparent = 'messages'::regclass`,
+    );
+
+    expect(partitions.length).toBeGreaterThan(0);
+    expect(partitions.every((partition) => partition.has_column)).toBe(true);
+
+    const id = await insertMessage();
+
+    const { rows: [stored] } = await pool.query<{ expires_at: Date | null }>(
+      'SELECT expires_at FROM messages WHERE id = $1',
+      [id],
+    );
+
+    expect(stored?.expires_at).toBeNull();
+  });
+
   it('has a nullable webhook_ids text[] that holds 1 to 10 ids', async () => {
     const { rows: [column] } = await pool.query<{
       data_type: string;

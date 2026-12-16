@@ -233,6 +233,82 @@ describe('Message.create', () => {
   });
 });
 
+describe('Message.create with an expiry', () => {
+  it('has no expiry when the draft names none', () => {
+    expect(Message.create(
+      smsDraft,
+      NOW,
+    ).expiresAt).toBeNull();
+  });
+
+  it('keeps an expiry after now, for a message without a schedule', () => {
+    expect(Message.create(
+      {
+        ...smsDraft,
+        expiresAt: later(1),
+      },
+      NOW,
+    ).expiresAt).toEqual(later(1));
+  });
+
+  it('keeps an expiry after the schedule', () => {
+    expect(Message.create(
+      {
+        ...smsDraft,
+        scheduledAt: later(60),
+        expiresAt: later(61),
+      },
+      NOW,
+    ).expiresAt).toEqual(later(61));
+  });
+
+  it.each([
+    [
+      'now, without a schedule',
+      { expiresAt: NOW },
+    ],
+    [
+      'before now, without a schedule',
+      { expiresAt: later(-1) },
+    ],
+    [
+      'the schedule',
+      {
+        scheduledAt: later(60),
+        expiresAt: later(60),
+      },
+    ],
+    [
+      'before the schedule, though after now',
+      {
+        scheduledAt: later(60),
+        expiresAt: later(30),
+      },
+    ],
+  ])('refuses an expiry at or before %s, naming expiresAt', (
+    _case,
+    override,
+  ) => {
+    expect(() => Message.create(
+      {
+        ...smsDraft,
+        ...override,
+      },
+      NOW,
+    )).toThrow(new InvalidMessageError('expiresAt is after the time the message is due, its scheduledAt or now'));
+  });
+
+  it('refuses an expiry that is not a valid date', () => {
+    expect(() => Message.create(
+      {
+        ...smsDraft,
+        expiresAt: new Date('not a date'),
+      },
+      NOW,
+    )).toThrow(new InvalidMessageError('expiresAt is not a valid date'));
+  });
+});
+
 describe('Message.create with webhook ids', () => {
   const idsOf = (count: number): string[] => Array.from(
     { length: count },
@@ -649,6 +725,7 @@ describe('Message.restore', () => {
       NOW,
     ).content,
     scheduledAt: later(60),
+    expiresAt: null,
     metadata: { orderId: 'A-1' },
     acceptedAt: NOW,
     status: 'sending',
@@ -676,6 +753,13 @@ describe('Message.restore', () => {
 
     expect(message.recipient).toEqual(PhoneNumber.parse('+5511987654321'));
     expect(message.webhookIds).toBeNull();
+  });
+
+  it('keeps the stored expiry as it is, without checking it again', () => {
+    expect(Message.restore({
+      ...snapshot,
+      expiresAt: later(30),
+    }).expiresAt).toEqual(later(30));
   });
 
   it('keeps the stored webhook ids, in a frozen copy', () => {
