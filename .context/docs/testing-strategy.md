@@ -69,7 +69,13 @@ budget) is mapped to the test that proves it in
   ack is a lost lease, `retry_later` and `release`, a `release` with a time that keeps the row from
   being claimed before it and counts no delivery, the graceful stop, a throwing handler, and the
   stats; on PostgreSQL each case gets a scratch database, `message-queue.postgres.test.ts`, and runs
-  through PgBouncer too in `pgbouncer.test.ts`). The queue's cases drive a `FakeClock` and a
+  through PgBouncer too in `pgbouncer.test.ts`), and one for the `WebhookDeliveryQueue` port
+  (`webhook-delivery-queue.contract.ts`: four consumers deliver 100 rows exactly once with one attempt
+  row each, an expired lease is claimed again and the old token's verdict is a lost lease that records
+  nothing, `settle` as `delivered`, `failed` and `cancelled`, `retry_later` and `release`, a row a
+  webhook delete cancels while claimed stays `cancelled`, a settled row is never claimed again, the
+  graceful stop and a throwing handler; on PostgreSQL, `webhook-delivery-queue.postgres.test.ts`, each
+  case gets a scratch database). The queues' cases drive a `FakeClock` and a
   `ManualTimer`, so none sleeps. Its fixture's `advance(ms)` moves the fake clock in memory and sleeps
   on Redis, whose `TIME` is the clock; the rate limiter runs in memory in the unit runner and on Redis
   in `test/integration/redis-rate-limiter.test.ts`. The `BreakerStore` contract

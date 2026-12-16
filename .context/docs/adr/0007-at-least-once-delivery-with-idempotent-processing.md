@@ -91,3 +91,6 @@ MessageQueue.stats() -> QueueSnapshot
 - Both adapters share the loop (`src/infrastructure/lease-consumer.ts`), and one contract suite runs
   on the PostgreSQL adapter, on the in-memory one in `test/support/`, and through PgBouncer.
 - The queue is not wired into `src/worker.ts` yet; the delivery sub-issue of #5 does that.
+- The lease loop now serves two queues: since #126 it is generic over the claimed row and the
+  verdict, and `PostgresWebhookDeliveryQueue` drains `webhook_deliveries` with it under the same
+  leases and fencing tokens, its verdicts fenced as well by the row still being `pending`.
