@@ -12,6 +12,7 @@ import { outboxContract } from '../contract/outbox.contract.js';
 import { queueStatsContract } from '../contract/queue-stats.contract.js';
 import { rateLimiterContract } from '../contract/rate-limiter.contract.js';
 import { submissionUnitOfWorkContract } from '../contract/submission-unit-of-work.contract.js';
+import { webhookDeliveryRepositoryContract } from '../contract/webhook-delivery-repository.contract.js';
 import { webhookRepositoryContract } from '../contract/webhook-repository.contract.js';
 import { FakeClock } from '../support/fakes.js';
 import { InMemoryDeliveryUnitOfWork } from '../support/in-memory-delivery.js';
@@ -30,7 +31,9 @@ import {
 } from '../support/in-memory-submission.js';
 import { InMemoryQueueStats } from '../support/in-memory-queue-stats.js';
 import { InMemoryRateLimiter } from '../support/in-memory-rate-limiter.js';
-import type { InMemoryWebhookDeliveries } from '../support/in-memory-webhook-deliveries.js';
+import { InMemoryWebhookDeliveries } from '../support/in-memory-webhook-deliveries.js';
+import { InMemoryWebhookDeliveryRepository } from '../support/in-memory-webhook-delivery-repository.js';
+import type { StoredWebhookDelivery } from '../support/in-memory-webhook-deliveries.js';
 import type { CommittedWebhookDelivery } from '../contract/webhook-scope.js';
 
 /** A new account id; in memory, nothing needs to exist for a row to belong to it. */
@@ -98,6 +101,61 @@ describe('WebhookRepository in memory', () => {
     await check({
       webhooks: new InMemoryWebhookRepository(),
       existingAccount,
+    });
+  });
+});
+
+describe('WebhookDeliveryRepository in memory', () => {
+  it.each(webhookDeliveryRepositoryContract)('$name', async ({ check }) => {
+    const webhooks = new InMemoryWebhookRepository();
+    const deliveries = new InMemoryWebhookDeliveries();
+
+    const rowOf = (deliveryId: string): StoredWebhookDelivery => {
+      const row = deliveries.rows.find((candidate) => candidate.id === deliveryId);
+
+      if (row === undefined) {
+        throw new Error(`no webhook delivery ${deliveryId}`);
+      }
+
+      return row;
+    };
+
+    await check({
+      repository: new InMemoryWebhookDeliveryRepository(
+        deliveries,
+        webhooks,
+      ),
+      webhooks,
+      existingAccount,
+      addDelivery: (delivery) => {
+        deliveries.rows.push({
+          ...delivery,
+          messageCreatedAt: delivery.createdAt,
+          attemptLimit: null,
+          deadlineAt: null,
+        });
+
+        return Promise.resolve();
+      },
+      addAttempt: (
+        deliveryId,
+        attempt,
+      ) => {
+        deliveries.attempts.push({
+          ...attempt,
+          deliveryId,
+        });
+
+        return Promise.resolve();
+      },
+      renewalOf: (deliveryId) => {
+        const row = rowOf(deliveryId);
+
+        return Promise.resolve({
+          attemptLimit: row.attemptLimit,
+          deadlineAt: row.deadlineAt,
+        });
+      },
     });
   });
 });

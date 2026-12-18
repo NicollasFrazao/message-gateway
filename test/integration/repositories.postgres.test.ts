@@ -12,6 +12,7 @@ import { PostgresOptOutRepository } from '../../src/infrastructure/postgres-opt-
 import { PostgresOutbox } from '../../src/infrastructure/postgres-outbox.js';
 import { PostgresQueueStats } from '../../src/infrastructure/postgres-queue-stats.js';
 import { PostgresSubmissionUnitOfWork } from '../../src/infrastructure/postgres-submission-unit-of-work.js';
+import { PostgresWebhookDeliveryRepository } from '../../src/infrastructure/postgres-webhook-delivery-repository.js';
 import { PostgresWebhookRepository } from '../../src/infrastructure/postgres-webhook-repository.js';
 import { accountRepositoryContract } from '../contract/account-repository.contract.js';
 import { apiKeyRepositoryContract } from '../contract/api-key-repository.contract.js';
@@ -23,6 +24,7 @@ import { deliveryUnitOfWorkContract } from '../contract/delivery-unit-of-work.co
 import { outboxContract } from '../contract/outbox.contract.js';
 import { queueStatsContract } from '../contract/queue-stats.contract.js';
 import { submissionUnitOfWorkContract } from '../contract/submission-unit-of-work.contract.js';
+import { webhookDeliveryRepositoryContract } from '../contract/webhook-delivery-repository.contract.js';
 import { webhookRepositoryContract } from '../contract/webhook-repository.contract.js';
 import { FakeClock } from '../support/fakes.js';
 import { newMessage } from '../support/messages.js';
@@ -108,6 +110,71 @@ describe('WebhookRepository in PostgreSQL', () => {
     await check({
       webhooks: new PostgresWebhookRepository(pool),
       existingAccount,
+    });
+  });
+});
+
+describe('WebhookDeliveryRepository in PostgreSQL', () => {
+  it.each(webhookDeliveryRepositoryContract)('$name', async ({ check }) => {
+    await check({
+      repository: new PostgresWebhookDeliveryRepository(pool),
+      webhooks: new PostgresWebhookRepository(pool),
+      existingAccount,
+      addDelivery: async (delivery) => {
+        await pool.query(
+          `INSERT INTO webhook_deliveries (id, account_id, webhook_id, event_id, event_type, message_id,
+                                           message_created_at, payload, attempts, available_at, status,
+                                           last_status_code, reason, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $7, $14)`,
+          [
+            delivery.id,
+            delivery.accountId,
+            delivery.webhookId,
+            delivery.eventId,
+            delivery.eventType,
+            delivery.messageId,
+            delivery.createdAt,
+            delivery.payload,
+            delivery.attempts,
+            delivery.availableAt,
+            delivery.status,
+            delivery.lastStatusCode,
+            delivery.reason,
+            delivery.updatedAt,
+          ],
+        );
+      },
+      addAttempt: async (
+        deliveryId,
+        attempt,
+      ) => {
+        await pool.query(
+          `INSERT INTO webhook_delivery_attempts (delivery_id, attempt, at, status_code, reason, duration_ms)
+           VALUES ($1, $2, $3, $4, $5, $6)`,
+          [
+            deliveryId,
+            attempt.attempt,
+            attempt.at,
+            attempt.statusCode,
+            attempt.reason,
+            attempt.durationMs,
+          ],
+        );
+      },
+      renewalOf: async (deliveryId) => {
+        const { rows: [row] } = await pool.query<{
+          attempt_limit: number | null;
+          deadline_at: Date | null;
+        }>(
+          'SELECT attempt_limit, deadline_at FROM webhook_deliveries WHERE id = $1',
+          [deliveryId],
+        );
+
+        return {
+          attemptLimit: row?.attempt_limit ?? null,
+          deadlineAt: row?.deadline_at ?? null,
+        };
+      },
     });
   });
 });
