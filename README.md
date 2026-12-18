@@ -96,7 +96,10 @@ example), are in [architecture.md](.context/docs/architecture.md#configuration).
 | `GET` | `/v1/webhooks/{id}` | Bearer | one webhook, without its secret, with its strong `ETag`; `404` for another account's |
 | `PATCH` | `/v1/webhooks/{id}` | Bearer | a JSON Merge Patch; needs `If-Match`: `200`, `412` for a stale `ETag`, `428` without one |
 | `DELETE` | `/v1/webhooks/{id}` | Bearer | `204`, then `404` |
-| `POST` | `/v1/webhooks/{id}/secret-rotations` | Bearer | `200` with a new `secret`; the old one keeps signing for 24 hours |
+| `POST` | `/v1/webhooks/{id}/secret-rotations` | Bearer | `201` with a new `secret`; the old one keeps signing for 24 hours |
+| `GET` | `/v1/webhooks/{id}/deliveries` | Bearer | the webhook's deliveries, newest first, paginated, with `status` and `event` filters and a weak `ETag`; `422` for an invalid filter |
+| `GET` | `/v1/webhooks/{id}/deliveries/{delivery_id}` | Bearer | one delivery with its `attempt_history`, oldest first, and a weak `ETag`; `404` through another webhook or account, or once the webhook is deleted |
+| `POST` | `/v1/webhooks/{id}/deliveries/{delivery_id}/attempts` | Bearer | one more attempt of a `failed` delivery, under a new 24-hour deadline: `202` with `Location` and the `pending` delivery; `409` `delivery_not_failed` otherwise |
 
 `GET /health` was replaced by `/health/live` and `/health/ready`. Errors are
 `application/problem+json` with a stable `code` and the `request_id`; bodies are snake_case JSON. The

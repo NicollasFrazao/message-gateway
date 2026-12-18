@@ -92,7 +92,7 @@ const PROBLEMS_OF_AN_IF_MATCH: readonly number[] = [
 ];
 
 /** The headers that tell an account where its rate limit stands, on every response to an authenticated request. */
-const RATE_LIMIT_HEADERS: Readonly<Record<string, string>> = {
+export const RATE_LIMIT_HEADERS: Readonly<Record<string, string>> = {
   'RateLimit-Policy': 'The account\'s policy: `"default";q=<burst>;w=1`, its burst of requests a second. Absent while the rate limiter is unavailable.',
   RateLimit: 'Where the account stands: `"default";r=<remaining>;t=<seconds until the bucket is full>`. Absent while the rate limiter is unavailable.',
 };

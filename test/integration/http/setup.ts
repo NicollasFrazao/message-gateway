@@ -9,6 +9,7 @@ import { messageUseCases } from '../../../src/application/messages.js';
 import { optOutUseCases } from '../../../src/application/opt-outs.js';
 import { providerCallbackUseCases } from '../../../src/application/provider-callbacks.js';
 import type { Clock, Metrics, QueueStats, RateLimiter, WebhookDestinationGuard } from '../../../src/application/ports.js';
+import { webhookDeliveryUseCases } from '../../../src/application/webhook-deliveries.js';
 import { webhookUseCases } from '../../../src/application/webhooks.js';
 import type { RateLimit } from '../../../src/domain/account.js';
 import { buildApp, type AppDependencies } from '../../../src/http/app.js';
@@ -23,6 +24,7 @@ import { PostgresMessageRepository } from '../../../src/infrastructure/postgres-
 import { PostgresOptOutRepository } from '../../../src/infrastructure/postgres-opt-out-repository.js';
 import { PostgresQueueStats } from '../../../src/infrastructure/postgres-queue-stats.js';
 import { PostgresSubmissionUnitOfWork } from '../../../src/infrastructure/postgres-submission-unit-of-work.js';
+import { PostgresWebhookDeliveryRepository } from '../../../src/infrastructure/postgres-webhook-delivery-repository.js';
 import { PostgresWebhookRepository } from '../../../src/infrastructure/postgres-webhook-repository.js';
 import { pingRedis } from '../../../src/infrastructure/redis.js';
 import { RedisRateLimiter } from '../../../src/infrastructure/redis-rate-limiter.js';
@@ -192,6 +194,11 @@ export async function integrationApp(
       ids: uuidIdGenerator,
       keys: cryptoKeyGenerator,
       urlRules: { allowLocalhost: false },
+    }),
+    webhookDeliveries: webhookDeliveryUseCases({
+      webhooks,
+      deliveries: new PostgresWebhookDeliveryRepository(pool),
+      clock: options.clock ?? systemClock,
     }),
     digest: (text) => cryptoKeyGenerator.sha256(text),
     probes: {

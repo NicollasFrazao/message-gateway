@@ -80,6 +80,7 @@ export class HttpProblem extends Error {
 const APPLICATION_ERROR_STATUS: Readonly<Record<ApplicationErrorCode, number>> = {
   unauthenticated: HttpStatus.unauthorized,
   not_found: HttpStatus.notFound,
+  delivery_not_failed: HttpStatus.conflict,
   idempotency_key_in_flight: HttpStatus.conflict,
   idempotency_key_reused: HttpStatus.unprocessableContent,
   invalid_signature: HttpStatus.unauthorized,

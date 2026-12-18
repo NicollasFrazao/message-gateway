@@ -62,6 +62,11 @@ const app = buildApp({
     delete: () => Promise.reject(new Error(NOT_CALLED)),
     rotateSecret: () => Promise.reject(new Error(NOT_CALLED)),
   },
+  webhookDeliveries: {
+    list: () => Promise.reject(new Error(NOT_CALLED)),
+    get: () => Promise.reject(new Error(NOT_CALLED)),
+    attempt: () => Promise.reject(new Error(NOT_CALLED)),
+  },
   digest: () => new Uint8Array(),
   probes: {},
   requestIds: { next: () => 'openapi-dump' },

@@ -1,6 +1,6 @@
 // Composition root of the API process: reads the configuration, opens the
 // pool and the Redis client, wires the repositories, the authenticator, the rate limits, the
-// backpressure, the provider callbacks, the webhooks and the probes into the HTTP app, and listens. The HTTP layer reaches the infrastructure only
+// backpressure, the provider callbacks, the webhooks and their deliveries and the probes into the HTTP app, and listens. The HTTP layer reaches the infrastructure only
 // through what this file hands it.
 import { Authenticator } from './application/authenticate.js';
 import { getAccount } from './application/get-account.js';
@@ -9,6 +9,7 @@ import { messageUseCases } from './application/messages.js';
 import { optOutUseCases } from './application/opt-outs.js';
 import { providerCallbackUseCases } from './application/provider-callbacks.js';
 import type { WebhookSkip } from './application/webhook-fan-out.js';
+import { webhookDeliveryUseCases } from './application/webhook-deliveries.js';
 import { webhookUseCases } from './application/webhooks.js';
 import { loadConfig } from './config.js';
 import { buildApp } from './http/app.js';
@@ -25,6 +26,7 @@ import { PostgresOptOutRepository } from './infrastructure/postgres-opt-out-repo
 import { PostgresQueueStats } from './infrastructure/postgres-queue-stats.js';
 import { InProcessMetrics } from './infrastructure/in-process-metrics.js';
 import { PostgresSubmissionUnitOfWork } from './infrastructure/postgres-submission-unit-of-work.js';
+import { PostgresWebhookDeliveryRepository } from './infrastructure/postgres-webhook-delivery-repository.js';
 import { PostgresWebhookRepository } from './infrastructure/postgres-webhook-repository.js';
 import { createRedis, pingRedis } from './infrastructure/redis.js';
 import { RedisRateLimiter } from './infrastructure/redis-rate-limiter.js';
@@ -129,6 +131,11 @@ const app = buildApp({
     ids: uuidIdGenerator,
     keys: cryptoKeyGenerator,
     urlRules: { allowLocalhost },
+  }),
+  webhookDeliveries: webhookDeliveryUseCases({
+    webhooks,
+    deliveries: new PostgresWebhookDeliveryRepository(pool),
+    clock: systemClock,
   }),
   digest: (text) => cryptoKeyGenerator.sha256(text),
   probes: {
