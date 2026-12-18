@@ -271,6 +271,7 @@ describe('007_partition_messages_by_month.sql', () => {
           '015_webhook_deliveries.sql',
           '016_message_expires_at.sql',
           '017_webhook_delivery_attempts.sql',
+          '018_webhook_delivery_manual_attempts.sql',
         ]);
 
         const after = await Promise.all(tables.map(([

@@ -106,6 +106,8 @@ function claimed(
     ),
     attempts: 0,
     createdAt: START,
+    attemptLimit: null,
+    deadlineAt: null,
     leaseExpiresAt: new Date(START.getTime() + 60_000),
     ...overrides,
   };
@@ -533,6 +535,117 @@ describe('dispatchWebhookDeliveries', () => {
     expect(await dispatchWebhookDeliveries(
       test.dependencies,
       [claimed('wh-a')],
+    )).toEqual([
+      {
+        kind: 'settle',
+        status: 'failed',
+        lastStatusCode: null,
+        reason: 'expired',
+      },
+    ]);
+
+    expect(test.sender.requests).toEqual([]);
+  });
+
+  it('gives a delivery with its own attempt limit one more post, and fails a 503 of it as attempts_exhausted', async () => {
+    const test = harness(
+      [live(webhook('wh-a'))],
+      [response(503)],
+    );
+
+    expect(await dispatchWebhookDeliveries(
+      test.dependencies,
+      [
+        claimed(
+          'wh-a',
+          {
+            attempts: 10,
+            attemptLimit: 11,
+          },
+        ),
+      ],
+    )).toMatchObject([
+      {
+        kind: 'settle',
+        status: 'failed',
+        lastStatusCode: 503,
+        reason: 'attempts_exhausted',
+        attempt: { reason: 'http_503' },
+      },
+    ]);
+
+    expect(test.sender.requests).toHaveLength(1);
+    expect(test.sender.requests[0]?.headers['X-Webhook-Attempt']).toBe('11');
+  });
+
+  it('retries past the dispatcher\'s maximum attempts while the delivery\'s own attempt limit allows it', async () => {
+    const test = harness(
+      [live(webhook('wh-a'))],
+      [response(503)],
+    );
+
+    expect(await dispatchWebhookDeliveries(
+      test.dependencies,
+      [
+        claimed(
+          'wh-a',
+          {
+            attempts: 10,
+            attemptLimit: 12,
+          },
+        ),
+      ],
+    )).toMatchObject([
+      {
+        kind: 'retry_later',
+        lastStatusCode: 503,
+        reason: 'http_503',
+      },
+    ]);
+  });
+
+  it('posts a delivery written two days ago whose own deadline is still ahead, and retries it under that deadline', async () => {
+    const test = harness(
+      [live(webhook('wh-a'))],
+      [response(503)],
+    );
+
+    expect(await dispatchWebhookDeliveries(
+      test.dependencies,
+      [
+        claimed(
+          'wh-a',
+          {
+            createdAt: new Date(START.getTime() - 2 * 86_400_000),
+            deadlineAt: new Date(START.getTime() + 86_400_000),
+          },
+        ),
+      ],
+    )).toMatchObject([
+      {
+        kind: 'retry_later',
+        lastStatusCode: 503,
+        reason: 'http_503',
+      },
+    ]);
+
+    expect(test.sender.requests).toHaveLength(1);
+  });
+
+  it('fails a delivery claimed past its own deadline as expired without posting it, though created_at plus 24 hours is ahead', async () => {
+    const test = harness(
+      [live(webhook('wh-a'))],
+      [],
+    );
+
+    expect(await dispatchWebhookDeliveries(
+      test.dependencies,
+      [
+        claimed(
+          'wh-a',
+          { deadlineAt: START },
+        ),
+      ],
     )).toEqual([
       {
         kind: 'settle',

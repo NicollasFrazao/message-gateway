@@ -71,6 +71,7 @@ const CLAIM_SQL = `
   RETURNING webhook_deliveries.id, webhook_deliveries.webhook_id, webhook_deliveries.account_id,
             webhook_deliveries.event_id, webhook_deliveries.event_type, webhook_deliveries.payload,
             webhook_deliveries.attempts, webhook_deliveries.available_at, webhook_deliveries.created_at,
+            webhook_deliveries.attempt_limit, webhook_deliveries.deadline_at,
             webhook_deliveries.locked_until, webhook_deliveries.claim_token::text AS claim_token`;
 
 /**
@@ -136,6 +137,8 @@ interface ClaimedRow {
   attempts: number;
   available_at: Date;
   created_at: Date;
+  attempt_limit: number | null;
+  deadline_at: Date | null;
   locked_until: Date;
   claim_token: string;
 }
@@ -274,6 +277,8 @@ export class PostgresWebhookDeliveryQueue implements WebhookDeliveryQueue {
           payload: row.payload,
           attempts: row.attempts,
           createdAt: row.created_at,
+          attemptLimit: row.attempt_limit,
+          deadlineAt: row.deadline_at,
           leaseExpiresAt: row.locked_until,
         },
         claimToken: row.claim_token,

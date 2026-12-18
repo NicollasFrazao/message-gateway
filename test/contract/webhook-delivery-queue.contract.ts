@@ -43,6 +43,11 @@ export interface WebhookDeliveryQueueFixture {
   timer: ManualTimer;
   /** Adds `count` pending deliveries of one webhook, due a millisecond apart up to the clock's now; gives their ids, earliest first. */
   addDue: (count: number) => Promise<string[]>;
+  /** Adds one pending delivery due at the clock's now, with its own attempt limit and deadline, as a manual attempt sets them; gives its id. */
+  addRenewed: (renewal: {
+    attemptLimit: number;
+    deadlineAt: Date;
+  }) => Promise<string>;
   /** Deletes the webhook of the deliveries, which cancels every one still pending. */
   deleteWebhook: () => Promise<void>;
   /** Every delivery of the store. */
@@ -397,8 +402,44 @@ export const webhookDeliveryQueueContract: readonly ContractCase<WebhookDelivery
         payload: expect.objectContaining({ event: 'message.delivered' }) as unknown,
         attempts: 0,
         createdAt: expect.any(Date) as unknown,
+        attemptLimit: null,
+        deadlineAt: null,
         leaseExpiresAt: new Date(clock.now().getTime() + QUEUE_TIMING.leaseMs),
       });
+    },
+  },
+  {
+    name: 'hands the handler the attempt limit and the deadline a delivery holds of its own',
+    check: async ({
+      newQueue,
+      clock,
+      addRenewed,
+    }) => {
+      const deadlineAt = new Date(clock.now().getTime() + 86_400_000);
+
+      const id = await addRenewed({
+        attemptLimit: 11,
+        deadlineAt,
+      });
+
+      const claimed: ClaimedWebhookDelivery[] = [];
+
+      await consumeOnce(
+        newQueue(),
+        (deliveries) => {
+          claimed.push(...deliveries);
+
+          return Promise.resolve(deliveries.map((): WebhookDeliveryVerdict => ({ kind: 'release' })));
+        },
+      );
+
+      expect(claimed).toEqual([
+        expect.objectContaining({
+          id,
+          attemptLimit: 11,
+          deadlineAt,
+        }),
+      ]);
     },
   },
   {

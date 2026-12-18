@@ -85,6 +85,43 @@ async function addDue(
   return ids;
 }
 
+/** Adds one pending delivery of {@link WEBHOOK_ID} due at `now`, with its own attempt limit and deadline; gives its id. */
+async function addRenewed(
+  pool: pg.Pool,
+  now: Date,
+  renewal: {
+    attemptLimit: number;
+    deadlineAt: Date;
+  },
+): Promise<string> {
+  const id = `whd-${randomUUID()}`;
+  const eventId = `evt-${randomUUID()}`;
+  const messageId = `msg-${randomUUID()}`;
+
+  await pool.query(
+    `INSERT INTO webhook_deliveries (id, account_id, webhook_id, event_id, event_type, message_id,
+                                     message_created_at, payload, available_at, created_at,
+                                     attempt_limit, deadline_at)
+     VALUES ($1, $2, $3, $4, 'message.delivered', $5, $6, $7, $6, $6, $8, $9)`,
+    [
+      id,
+      ACCOUNT_ID,
+      WEBHOOK_ID,
+      eventId,
+      messageId,
+      now,
+      deliveredPayload(
+        eventId,
+        messageId,
+      ),
+      renewal.attemptLimit,
+      renewal.deadlineAt,
+    ],
+  );
+
+  return id;
+}
+
 /** Creates the account and the webhook of the deliveries on `pool`, and gives the contract's fixture over it. */
 async function postgresFixture(pool: pg.Pool): Promise<WebhookDeliveryQueueFixture> {
   await pool.query(
@@ -118,6 +155,11 @@ async function postgresFixture(pool: pg.Pool): Promise<WebhookDeliveryQueueFixtu
       pool,
       clock.now(),
       count,
+    ),
+    addRenewed: (renewal) => addRenewed(
+      pool,
+      clock.now(),
+      renewal,
     ),
     deleteWebhook: async () => {
       expect(await new PostgresWebhookRepository(pool).delete({
