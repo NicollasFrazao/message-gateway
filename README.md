@@ -53,11 +53,13 @@ process with the variable's name.
 | `API_DATABASE_POOL_SIZE` | `10` | an integer ≥ 1: the most connections one API replica opens |
 | `WORKER_DATABASE_POOL_SIZE` | `4` | an integer ≥ 2: the most connections one worker opens, shared by maintenance, the outbox drain and the webhook dispatcher |
 | `WORKER_MAX_IN_FLIGHT` | `16` | an integer ≥ 1: the deliveries one worker handles at once, whatever their provider (`WORKER_CONCURRENCY`, its former name, is refused) |
-| `PROVIDER_<NAME>_KIND` | `simulated` | `simulated` or `ses`: how the provider named in `PROVIDERS` is built. `ses` sends e-mail through Amazon SES and delivers the `email` channel only; `aws_sms` is refused as not supported yet. A variable of the other kind set on a provider is refused |
-| `PROVIDER_<NAME>_REGION` | required when `ses` | an AWS region such as `eu-west-1`: the SES endpoint |
+| `PROVIDER_<NAME>_KIND` | `simulated` | `simulated`, `ses` or `aws_sms`: how the provider named in `PROVIDERS` is built. `ses` sends e-mail through Amazon SES and delivers the `email` channel only; `aws_sms` sends texts through AWS End User Messaging SMS and delivers the `sms` channel only. A variable of another kind set on a provider is refused |
+| `PROVIDER_<NAME>_REGION` | required when `ses` or `aws_sms` | an AWS region such as `eu-west-1`: the SES or the AWS End User Messaging SMS endpoint |
 | `PROVIDER_<NAME>_FROM_ADDRESS` | required when `ses` | an e-mail address verified in SES: what the e-mails are sent from |
 | `PROVIDER_<NAME>_CONFIGURATION_SET` | unset | letters, digits, `_` and `-`, at most 64: the SES configuration set the sends name |
-| `PROVIDER_<NAME>_TIMEOUT_MS` | `10000` | an integer from 1 to 30000: how long a connection and a request to SES may each take; a call past it is a `timeout`, retried, and SES may have sent it |
+| `PROVIDER_<NAME>_ORIGINATION_IDENTITY` | required when `aws_sms` | a phone number, sender id or pool, or one of their ids or ARNs: what the texts are sent from |
+| `PROVIDER_<NAME>_MESSAGE_TYPE` | `transactional` | `transactional` or `promotional`: the message type of an `aws_sms` provider's texts |
+| `PROVIDER_<NAME>_TIMEOUT_MS` | `10000` | an integer from 1 to 30000: how long a connection and a request to SES or AWS End User Messaging SMS may each take; a call past it is a `timeout`, retried, and the service may have sent it |
 | `PROVIDER_<NAME>_CONCURRENCY` | `8` | an integer ≥ 1: the most calls one worker may have in flight to that provider; a provider at its limit makes its messages wait in the queue while the others keep flowing |
 | `WORKER_SHUTDOWN_DEADLINE_MS` | `10000` | an integer ≥ 0: how long a stopping worker waits for deliveries in flight before releasing them |
 | `MESSAGE_TTL_SECONDS` | `86400` | an integer ≥ 1: how long after it is due a message may still be sent, then it fails as `expired`; a message's own `expires_at` applies when it comes first. The API and the worker must have the same value: the API counts each message's `expires_at` with it |
@@ -75,7 +77,7 @@ process with the variable's name.
 | `API_KEY_CACHE_TTL_SECONDS` | `30` | an integer ≥ 0: how long an API key lookup is cached (`0` turns it off), and so how long a revoked key keeps working |
 | `REDIS_URL` | `redis://localhost:6379` | a `redis://` or `rediss://` URL, or a Unix socket as `unix:///path/to/redis.sock`, optionally with `?db=N` |
 
-An `ses` provider takes its AWS credentials from the SDK's default chain only (the environment, the
+An `ses` or `aws_sms` provider takes its AWS credentials from the SDK's default chain only (the environment, the
 shared files, or the instance or task role); the gateway holds no AWS keys, and nothing reaches AWS
 until its first send. With no `KIND` set, every provider is simulated and nothing needs credentials.
 See [ADR 0020](.context/docs/adr/0020-real-providers-on-aws.md).

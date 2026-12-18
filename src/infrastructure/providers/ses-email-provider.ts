@@ -12,6 +12,7 @@ import type {
 } from '../../application/ports.js';
 import type { EmailContent } from '../../domain/content.js';
 import type { ProviderIdempotencyStore, ProviderSendKey } from '../provider-idempotency-store.js';
+import { type AwsErrorFields, isAwsTimeout, isServerError } from './aws-errors.js';
 import { IdempotentSend } from './idempotent-send.js';
 
 /** How long after a `TooManyRequestsException` the provider is asked again. */
@@ -21,8 +22,6 @@ const SES_RATE_LIMIT_BACKOFF_MS = 1000;
  * ended before another worker may take the claim over.
  */
 const SES_CLAIM_MARGIN_MS = 5000;
-/** The lowest HTTP status of a server fault. */
-const HTTP_SERVER_ERROR = 500;
 /** The reason a provider gives for a message of a channel it does not deliver. */
 const UNSUPPORTED_CHANNEL = 'unsupported_channel';
 /** The reason of an answer without the `MessageId` an accepted send carries. */
@@ -79,19 +78,6 @@ const SES_ERROR_ANSWERS: ReadonlyMap<string, ProviderResponse> = new Map<string,
     name,
     transient('ses_credentials_rejected'),
   ]),
-]);
-
-/** The error names of a call that ran out of time, its outcome unknown. */
-const TIMEOUT_NAMES: ReadonlySet<string> = new Set([
-  'TimeoutError',
-  'RequestTimeout',
-  'AbortError',
-]);
-
-/** The socket error codes of a call that ran out of time. */
-const TIMEOUT_CODES: ReadonlySet<string> = new Set([
-  'ETIMEDOUT',
-  'ESOCKETTIMEDOUT',
 ]);
 
 /** The one call of the SES client a {@link SesEmailProvider} makes, so a test can stub it. */
@@ -286,15 +272,12 @@ export function mapSesError(
     return undefined;
   }
 
+  const fields = error as AwsErrorFields;
+
   const {
     name,
-    code,
     $metadata: metadata,
-  } = error as {
-    name?: unknown;
-    code?: unknown;
-    $metadata?: { httpStatusCode?: unknown };
-  };
+  } = fields;
 
   if (name === 'TooManyRequestsException') {
     return {
@@ -309,10 +292,7 @@ export function mapSesError(
     return named;
   }
 
-  if (
-    TIMEOUT_NAMES.has(String(name))
-    || TIMEOUT_CODES.has(String(code))
-  ) {
+  if (isAwsTimeout(fields)) {
     return { kind: 'timeout' };
   }
 
@@ -321,11 +301,6 @@ export function mapSesError(
   }
 
   return transient(isServerError(metadata.httpStatusCode) ? 'ses_server_error' : 'ses_unexpected_error');
-}
-
-/** Whether an HTTP status says the service failed rather than the request. */
-function isServerError(status: unknown): boolean {
-  return typeof status === 'number' && status >= HTTP_SERVER_ERROR;
 }
 
 /** A `transient_error` with `reason`. */

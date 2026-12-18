@@ -1,7 +1,7 @@
 // Composition root of the worker process. It drains the outbox: claims due
 // rows under leases, in batches, and delivers each batch's messages through the providers of the
-// configuration, each built by its PROVIDER_<NAME>_KIND: simulated, or Amazon SES for e-mail, whose
-// sends are made idempotent across workers by the provider idempotency store (ADR 0020). Each batch
+// configuration, each built by its PROVIDER_<NAME>_KIND: simulated, Amazon SES for e-mail, or AWS End
+// User Messaging SMS for SMS, whose sends are made idempotent across workers by the provider idempotency store (ADR 0020). Each batch
 // gets one transaction before the calls and one after, routed past the providers whose circuit breaker,
 // shared with every worker in Redis, is open. At most WORKER_MAX_IN_FLIGHT
 // deliveries run at once, and at most PROVIDER_<NAME>_CONCURRENCY of them call
@@ -37,8 +37,10 @@ import { hmacWebhookSignatures } from './infrastructure/hmac-webhook-signatures.
 import { HttpWebhookSender } from './infrastructure/http-webhook-sender.js';
 import { PostgresMessageQueue } from './infrastructure/postgres-message-queue.js';
 import { PostgresProviderIdempotencyStore } from './infrastructure/postgres-provider-idempotency-store.js';
+import type { ProviderSendKey } from './infrastructure/provider-idempotency-store.js';
 import { PostgresWebhookDeliveryQueue } from './infrastructure/postgres-webhook-delivery-queue.js';
 import { PostgresWebhookDispatchReader } from './infrastructure/postgres-webhook-repository.js';
+import { AwsSmsProvider, createSmsClient } from './infrastructure/providers/aws-sms-provider.js';
 import { FetchCallbackSender } from './infrastructure/providers/fetch-callback-sender.js';
 import { createSesClient, SesEmailProvider } from './infrastructure/providers/ses-email-provider.js';
 import { SimulatedProvider } from './infrastructure/providers/simulated-provider.js';
@@ -107,6 +109,20 @@ const callbackSender = new FetchCallbackSender({
 // commits on its own, outside the delivery transactions.
 const providerIdempotencyStore = new PostgresProviderIdempotencyStore(pool);
 
+// The send happened; its claim expires by itself, and a retry may send once more (ADR 0020).
+function onProviderStoreError(
+  error: unknown,
+  key: ProviderSendKey,
+): void {
+  console.warn(
+    'worker provider idempotency store failed after a send',
+    {
+      key,
+      error,
+    },
+  );
+}
+
 /** Builds the provider a configured one's kind names. */
 function buildProvider(settings: Config['providers'][number]): Provider {
   switch (settings.kind) {
@@ -129,19 +145,21 @@ function buildProvider(settings: Config['providers'][number]): Provider {
         timeoutMs: settings.timeoutMs,
         store: providerIdempotencyStore,
         clock: systemClock,
-        // The send happened; its claim expires by itself, and a retry may send once more (ADR 0020).
-        onStoreError: (
-          error,
-          key,
-        ) => {
-          console.warn(
-            'worker provider idempotency store failed after a send',
-            {
-              key,
-              error,
-            },
-          );
-        },
+        onStoreError: onProviderStoreError,
+      });
+    }
+
+    case 'aws_sms': {
+      return new AwsSmsProvider({
+        name: settings.name,
+        originationIdentity: settings.originationIdentity,
+        messageType: settings.messageType,
+        // The default credential chain, as for SES.
+        client: createSmsClient(settings),
+        timeoutMs: settings.timeoutMs,
+        store: providerIdempotencyStore,
+        clock: systemClock,
+        onStoreError: onProviderStoreError,
       });
     }
   }

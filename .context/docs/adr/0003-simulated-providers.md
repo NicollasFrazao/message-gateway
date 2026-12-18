@@ -38,7 +38,8 @@ Option 1.
   > the simulated ones, behind the same `Provider` port. `PROVIDER_<NAME>_KIND` selects each
   > provider's kind, `simulated` by default, so this decision still holds for every provider that
   > does not set it, and the suite and CI still need no secrets. Amazon SES delivers e-mail
-  > (`KIND=ses`), with its errors mapped in ADR 0020; SMS and push stay simulated (TD-02).
+  > (`KIND=ses`) and AWS End User Messaging SMS delivers SMS (`KIND=aws_sms`, #129), with their
+  > errors mapped in ADR 0020; push stays simulated (TD-02).
 - The simulations must be honest: a transient failure must be retryable, a permanent one must not,
   and a timeout must look like one to the caller. Their behaviour is part of what the tests verify.
 - Nothing leaves the process, so the "sent" state means "accepted by the simulated provider".
@@ -53,7 +54,8 @@ simulation is `SimulatedProvider` in `src/infrastructure/providers/`, configured
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `PROVIDERS` | `email_primary,email_backup,sms_primary,sms_backup,push_primary,push_backup` | the providers, comma-separated; names are lower-case letters, digits and `_`, starting with a letter, each listed once |
-| `PROVIDER_<NAME>_CHANNEL` | the channel in the default name; required for any other name | `email`, `sms` or `push`, the only channel the provider delivers |
+| `PROVIDER_<NAME>_KIND` | `simulated` | `simulated` for the provider of this record; `ses` (e-mail) or `aws_sms` (SMS) builds a real one instead, with its own variables, and refuses the ones below ([ADR 0020](0020-real-providers-on-aws.md)) |
+| `PROVIDER_<NAME>_CHANNEL` | the channel in the default name; required for any other name | `email`, `sms` or `push`, the only channel the provider delivers; `email` only for `ses`, `sms` only for `aws_sms` |
 | `PROVIDER_<NAME>_LATENCY` | `normal:80,20` | `fixed:<ms>`, or `normal:<mean ms>,<deviation ms>`; a normal draw below 0 waits 0, every draw is rounded to the millisecond |
 | `PROVIDER_<NAME>_RETRYABLE_RATE` | `0.05` | the share of sends, 0 to 1, that answer `transient_error` |
 | `PROVIDER_<NAME>_PERMANENT_RATE` | `0.01` | the share of sends, 0 to 1, that answer `permanent_error`; with the retryable rate, at most 1 |

@@ -906,10 +906,6 @@ describe('loadConfig PROVIDER_<NAME>_KIND', () => {
     })).toThrow(/PROVIDER_X_KIND: /);
   });
 
-  it('refuses aws_sms as not supported yet', () => {
-    expect(() => loadConfig({ PROVIDER_SMS_PRIMARY_KIND: 'aws_sms' })).toThrow(/PROVIDER_SMS_PRIMARY_KIND: aws_sms is not supported yet \(#119\)/);
-  });
-
   it.each([
     [
       'LATENCY',
@@ -954,5 +950,172 @@ describe('loadConfig PROVIDER_<NAME>_KIND', () => {
       PORT: 'abc',
       PROVIDER_PUSH_BACKUP_KIND: 'pigeon',
     })).toThrow(/PORT: .*; PROVIDER_PUSH_BACKUP_KIND: /);
+  });
+});
+
+describe('loadConfig PROVIDER_<NAME>_KIND=aws_sms', () => {
+  /** An AWS End User Messaging SMS provider in front of the simulated SMS backup, with the required settings only. */
+  const AWS_SMS = {
+    PROVIDER_SMS_PRIMARY_KIND: 'aws_sms',
+    PROVIDER_SMS_PRIMARY_REGION: 'eu-west-1',
+    PROVIDER_SMS_PRIMARY_ORIGINATION_IDENTITY: '+15550100',
+  };
+
+  it('reads a valid aws_sms provider, transactional with the default timeout', () => {
+    const config = loadConfig(AWS_SMS);
+
+    expect(config.providers.find((provider) => provider.name === 'sms_primary')).toEqual({
+      kind: 'aws_sms',
+      name: 'sms_primary',
+      channel: 'sms',
+      concurrency: 8,
+      callbackSecret: null,
+      region: 'eu-west-1',
+      originationIdentity: '+15550100',
+      messageType: 'transactional',
+      timeoutMs: 10_000,
+    });
+
+    expect(config.routePlans.find((plan) => plan.channel === 'sms')).toEqual({
+      channel: 'sms',
+      providers: [
+        'sms_primary',
+        'sms_backup',
+      ],
+    });
+  });
+
+  it('reads every setting of an aws_sms provider', () => {
+    expect(loadConfig({
+      ...AWS_SMS,
+      PROVIDER_SMS_PRIMARY_CHANNEL: 'sms',
+      PROVIDER_SMS_PRIMARY_ORIGINATION_IDENTITY: 'arn:aws:sms-voice:eu-west-1:123456789012:pool/pool-1a2b',
+      PROVIDER_SMS_PRIMARY_MESSAGE_TYPE: 'promotional',
+      PROVIDER_SMS_PRIMARY_TIMEOUT_MS: '5000',
+      PROVIDER_SMS_PRIMARY_CONCURRENCY: '2',
+    }).providers.find((provider) => provider.name === 'sms_primary')).toEqual({
+      kind: 'aws_sms',
+      name: 'sms_primary',
+      channel: 'sms',
+      concurrency: 2,
+      callbackSecret: null,
+      region: 'eu-west-1',
+      originationIdentity: 'arn:aws:sms-voice:eu-west-1:123456789012:pool/pool-1a2b',
+      messageType: 'promotional',
+      timeoutMs: 5000,
+    });
+  });
+
+  it.each([
+    'REGION',
+    'ORIGINATION_IDENTITY',
+  ])('fails at startup, naming PROVIDER_SMS_PRIMARY_%s, when it is unset', (variable) => {
+    expect(() => loadConfig({
+      ...AWS_SMS,
+      [`PROVIDER_SMS_PRIMARY_${variable}`]: '',
+    })).toThrow(new RegExp(`PROVIDER_SMS_PRIMARY_${variable}: is required by a aws_sms provider`));
+  });
+
+  it.each([
+    [
+      'MESSAGE_TYPE',
+      'marketing',
+    ],
+    [
+      'MESSAGE_TYPE',
+      'TRANSACTIONAL',
+    ],
+    [
+      'REGION',
+      'Europe',
+    ],
+    [
+      'ORIGINATION_IDENTITY',
+      'has spaces',
+    ],
+    [
+      'TIMEOUT_MS',
+      '30001',
+    ],
+    [
+      'CONCURRENCY',
+      '0',
+    ],
+  ])('fails at startup when PROVIDER_SMS_PRIMARY_%s=%s, naming the variable and never the value', (
+    variable,
+    value,
+  ) => {
+    const load = () => loadConfig({
+      ...AWS_SMS,
+      [`PROVIDER_SMS_PRIMARY_${variable}`]: value,
+    });
+
+    expect(load).toThrow(new RegExp(`PROVIDER_SMS_PRIMARY_${variable}: `));
+    expect(load).not.toThrow(value);
+  });
+
+  it('names the message types an invalid one may be', () => {
+    expect(() => loadConfig({
+      ...AWS_SMS,
+      PROVIDER_SMS_PRIMARY_MESSAGE_TYPE: 'marketing',
+    })).toThrow(/PROVIDER_SMS_PRIMARY_MESSAGE_TYPE: is one of transactional, promotional/);
+  });
+
+  it('refuses an aws_sms provider of another channel', () => {
+    expect(() => loadConfig({
+      ...AWS_SMS,
+      PROVIDER_SMS_PRIMARY_CHANNEL: 'email',
+    })).toThrow(/PROVIDER_SMS_PRIMARY_CHANNEL: an aws_sms provider delivers sms only/);
+  });
+
+  it('refuses KIND=aws_sms on a default provider of another channel', () => {
+    expect(() => loadConfig({
+      PROVIDER_EMAIL_PRIMARY_KIND: 'aws_sms',
+      PROVIDER_EMAIL_PRIMARY_REGION: 'eu-west-1',
+      PROVIDER_EMAIL_PRIMARY_ORIGINATION_IDENTITY: '+15550100',
+    })).toThrow(/PROVIDER_EMAIL_PRIMARY_CHANNEL: an aws_sms provider delivers sms only/);
+  });
+
+  it.each([
+    [
+      'FROM_ADDRESS',
+      'noreply@example.com',
+    ],
+    [
+      'SEED',
+      '1',
+    ],
+  ])('refuses the setting PROVIDER_SMS_PRIMARY_%s of another kind', (
+    variable,
+    value,
+  ) => {
+    expect(() => loadConfig({
+      ...AWS_SMS,
+      [`PROVIDER_SMS_PRIMARY_${variable}`]: value,
+    })).toThrow(new RegExp(`PROVIDER_SMS_PRIMARY_${variable}: is not read by a aws_sms provider`));
+  });
+
+  it.each([
+    [
+      'ORIGINATION_IDENTITY',
+      '+15550100',
+    ],
+    [
+      'MESSAGE_TYPE',
+      'transactional',
+    ],
+  ])('refuses the aws_sms setting PROVIDER_%s on providers of other kinds', (
+    variable,
+    value,
+  ) => {
+    expect(() => loadConfig({ [`PROVIDER_SMS_BACKUP_${variable}`]: value })).toThrow(new RegExp(`PROVIDER_SMS_BACKUP_${variable}: is not read by a simulated provider`));
+
+    expect(() => loadConfig({
+      PROVIDERS: 'ses_primary,sms_primary,push_primary',
+      PROVIDER_SES_PRIMARY_KIND: 'ses',
+      PROVIDER_SES_PRIMARY_REGION: 'eu-west-1',
+      PROVIDER_SES_PRIMARY_FROM_ADDRESS: 'noreply@example.com',
+      [`PROVIDER_SES_PRIMARY_${variable}`]: value,
+    })).toThrow(new RegExp(`PROVIDER_SES_PRIMARY_${variable}: is not read by a ses provider`));
   });
 });
