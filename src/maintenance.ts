@@ -1,7 +1,8 @@
 // Entry point of `npm run maintenance`: creates the monthly partitions of the
 // current UTC month and the three after it, drops the ones older than
-// MESSAGE_RETENTION_MONTHS, and expires idempotency keys older than 24 hours,
-// in the database in DATABASE_URL. Safe to run any number of times, as from a
+// MESSAGE_RETENTION_MONTHS, expires idempotency keys older than 24 hours, and
+// deletes webhook deliveries delivered more than 30 days ago, with their
+// attempts, in the database in DATABASE_URL. Safe to run any number of times, as from a
 // daily cron job, and next to running workers: it takes the same lock they do,
 // and skips when one of them holds it. A month left alone is reported on stderr
 // but does not fail the run (ADR 0011).
@@ -45,6 +46,7 @@ try {
     }
 
     console.log(`idempotency keys expired: ${String(outcome.idempotencyKeys.deleted)} in ${String(outcome.idempotencyKeys.batches)} batches`);
+    console.log(`delivered webhook deliveries deleted: ${String(outcome.webhookDeliveries.deleted)} in ${String(outcome.webhookDeliveries.batches)} batches`);
   }
 
   for (const warning of maintenanceWarnings(outcome)) {

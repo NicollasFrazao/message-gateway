@@ -1,7 +1,7 @@
 import type pg from 'pg';
 import type {
+  BatchedDeletion,
   DatabaseMaintenance,
-  IdempotencyKeyExpiry,
   MonthlyPartitionOutcome,
   MonthlyPartitionStatus,
   PartitionDropOutcome,
@@ -42,6 +42,33 @@ const DEFAULT_PARTITION_DROP_LOCK_TIMEOUT_MS = 5000;
 
 /** How many expired idempotency keys one `DELETE` removes, unless the constructor is told otherwise. */
 const DEFAULT_IDEMPOTENCY_EXPIRY_BATCH_SIZE = 1000;
+
+/** How many delivered webhook deliveries one `DELETE` removes, unless the constructor is told otherwise. */
+const DEFAULT_WEBHOOK_DELIVERY_CLEANUP_BATCH_SIZE = 1000;
+
+/**
+ * Deletes one batch of the oldest deliveries delivered before `$1`, at most `$2`, with their attempts.
+ *
+ * @remarks
+ * One statement, so a batch goes whole or not at all: the attempts are deleted in a sibling CTE, and
+ * the foreign key of `webhook_delivery_attempts` is checked at the end of the statement, once they
+ * are gone. The ids go as an array rather than an `IN` subquery, so both deletes probe their primary
+ * keys instead of hashing a whole table. A delivered row is final, so no lock is taken: nothing else
+ * writes it again.
+ */
+const DELETE_DELIVERED_WEBHOOK_DELIVERIES_SQL = `
+  WITH doomed AS (
+    SELECT id FROM webhook_deliveries
+     WHERE status = 'delivered'
+       AND updated_at < $1
+     ORDER BY updated_at
+     LIMIT $2
+  ), attempts AS (
+    DELETE FROM webhook_delivery_attempts
+     WHERE delivery_id = ANY (ARRAY(SELECT id FROM doomed))
+  )
+  DELETE FROM webhook_deliveries
+   WHERE id = ANY (ARRAY(SELECT id FROM doomed))`;
 
 /** The SQLSTATE of `foreign_key_violation`: a `DETACH` whose rows are still referenced. */
 const FOREIGN_KEY_VIOLATION = '23503';
@@ -117,6 +144,8 @@ interface MonthlyPartition {
 export interface PostgresDatabaseMaintenanceOptions {
   /** How many expired idempotency keys one `DELETE` removes; a positive integer, 1000 when left out. */
   readonly idempotencyExpiryBatchSize?: number;
+  /** How many delivered webhook deliveries one `DELETE` removes; a positive integer, 1000 when left out. */
+  readonly webhookDeliveryCleanupBatchSize?: number;
   /** How long, in milliseconds, a partition drop waits for its table's lock; a positive integer, 5000 when left out. */
   readonly partitionDropLockTimeoutMs?: number;
 }
@@ -127,6 +156,8 @@ export class PostgresDatabaseMaintenance implements DatabaseMaintenance {
 
   readonly #idempotencyExpiryBatchSize: number;
 
+  readonly #webhookDeliveryCleanupBatchSize: number;
+
   readonly #partitionDropLockTimeoutMs: number;
 
   /**
@@ -134,7 +165,8 @@ export class PostgresDatabaseMaintenance implements DatabaseMaintenance {
    *
    * @param pool - Where the statements run. `runExclusively` holds one of its connections for the
    * whole run while the work runs on others, so it needs at least two.
-   * @param options - The batch size of the idempotency key expiry and the lock timeout of a partition drop.
+   * @param options - The batch sizes of the idempotency key expiry and of the webhook delivery cleanup,
+   * and the lock timeout of a partition drop.
    *
    * @throws {@link RangeError} When an option is not a positive integer.
    */
@@ -147,6 +179,11 @@ export class PostgresDatabaseMaintenance implements DatabaseMaintenance {
     this.#idempotencyExpiryBatchSize = positiveInteger(
       'idempotencyExpiryBatchSize',
       options.idempotencyExpiryBatchSize ?? DEFAULT_IDEMPOTENCY_EXPIRY_BATCH_SIZE,
+    );
+
+    this.#webhookDeliveryCleanupBatchSize = positiveInteger(
+      'webhookDeliveryCleanupBatchSize',
+      options.webhookDeliveryCleanupBatchSize ?? DEFAULT_WEBHOOK_DELIVERY_CLEANUP_BATCH_SIZE,
     );
 
     this.#partitionDropLockTimeoutMs = positiveInteger(
@@ -276,30 +313,62 @@ export class PostgresDatabaseMaintenance implements DatabaseMaintenance {
    * Each `DELETE` is its own short statement on the pool, picking the oldest keys through
    * `idempotency_keys_created_at`, so no run holds locks on many rows or one long transaction.
    */
-  async expireIdempotencyKeys(createdBefore: Date): Promise<IdempotencyKeyExpiry> {
+  async expireIdempotencyKeys(createdBefore: Date): Promise<BatchedDeletion> {
+    return await this.#deleteInBatches(
+      `DELETE FROM idempotency_keys
+        WHERE ctid IN (
+          SELECT ctid FROM idempotency_keys
+           WHERE created_at < $1
+           ORDER BY created_at
+           LIMIT $2
+        )`,
+      createdBefore,
+      this.#idempotencyExpiryBatchSize,
+    );
+  }
+
+  /**
+   * {@inheritDoc DatabaseMaintenance.deleteDeliveredWebhookDeliveries}
+   *
+   * @remarks
+   * A delivered row's `updated_at` is the moment it was delivered. Each batch is its own short
+   * statement on the pool, picking the oldest delivered rows through
+   * `webhook_deliveries_delivered_updated_at`, then deleting them and their attempts by primary key.
+   */
+  async deleteDeliveredWebhookDeliveries(deliveredBefore: Date): Promise<BatchedDeletion> {
+    return await this.#deleteInBatches(
+      DELETE_DELIVERED_WEBHOOK_DELIVERIES_SQL,
+      deliveredBefore,
+      this.#webhookDeliveryCleanupBatchSize,
+    );
+  }
+
+  /**
+   * Runs `sql`, a `DELETE` of at most `$2` rows older than `$1`, until a statement deletes fewer rows
+   * than a batch holds.
+   */
+  async #deleteInBatches(
+    sql: string,
+    before: Date,
+    batchSize: number,
+  ): Promise<BatchedDeletion> {
     let deleted = 0;
     let batches = 0;
     let deletedInBatch: number;
 
     do {
       const result = await this.#pool.query(
-        `DELETE FROM idempotency_keys
-          WHERE ctid IN (
-            SELECT ctid FROM idempotency_keys
-             WHERE created_at < $1
-             ORDER BY created_at
-             LIMIT $2
-          )`,
+        sql,
         [
-          createdBefore,
-          this.#idempotencyExpiryBatchSize,
+          before,
+          batchSize,
         ],
       );
 
       deletedInBatch = result.rowCount ?? 0;
       deleted += deletedInBatch;
       batches += 1;
-    } while (deletedInBatch === this.#idempotencyExpiryBatchSize);
+    } while (deletedInBatch === batchSize);
 
     return {
       deleted,

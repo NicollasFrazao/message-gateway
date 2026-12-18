@@ -7,8 +7,8 @@ import {
   runMaintenance,
 } from '../../../src/application/maintenance.js';
 import type {
+  BatchedDeletion,
   DatabaseMaintenance,
-  IdempotencyKeyExpiry,
   MonthlyPartitionOutcome,
   PartitionDropOutcome,
 } from '../../../src/application/ports.js';
@@ -23,6 +23,8 @@ class RecordingMaintenance implements DatabaseMaintenance {
   droppedBefore = '';
 
   expiredBefore: Date | undefined;
+
+  deliveredBefore: Date | undefined;
 
   constructor(private readonly answers: {
     blockedMonths?: readonly string[];
@@ -54,13 +56,23 @@ class RecordingMaintenance implements DatabaseMaintenance {
     return Promise.resolve(this.answers.retention ?? []);
   }
 
-  expireIdempotencyKeys(createdBefore: Date): Promise<IdempotencyKeyExpiry> {
+  expireIdempotencyKeys(createdBefore: Date): Promise<BatchedDeletion> {
     this.calls.push('expireIdempotencyKeys');
     this.expiredBefore = createdBefore;
 
     return Promise.resolve({
       deleted: 3,
       batches: 1,
+    });
+  }
+
+  deleteDeliveredWebhookDeliveries(deliveredBefore: Date): Promise<BatchedDeletion> {
+    this.calls.push('deleteDeliveredWebhookDeliveries');
+    this.deliveredBefore = deliveredBefore;
+
+    return Promise.resolve({
+      deleted: 7,
+      batches: 2,
     });
   }
 }
@@ -176,7 +188,7 @@ describe('oldestRetainedMonth', () => {
 });
 
 describe('runMaintenance', () => {
-  it('ensures the months ahead, drops the months past the retention, then expires the keys, under the lock', async () => {
+  it('ensures the months ahead, drops the months past the retention, expires the keys, then deletes old delivered webhook deliveries, under the lock', async () => {
     const maintenance = new RecordingMaintenance();
 
     const report = await ranReport(
@@ -189,6 +201,7 @@ describe('runMaintenance', () => {
       'ensureMonthlyPartitions',
       'dropMonthlyPartitionsBefore',
       'expireIdempotencyKeys',
+      'deleteDeliveredWebhookDeliveries',
     ]);
 
     expect(maintenance.ensuredMonths).toEqual([
@@ -200,12 +213,18 @@ describe('runMaintenance', () => {
 
     expect(maintenance.droppedBefore).toBe('2026-06');
     expect(maintenance.expiredBefore).toEqual(new Date('2026-11-19T08:00:00Z'));
+    expect(maintenance.deliveredBefore).toEqual(new Date('2026-10-21T08:00:00Z'));
     expect(report.partitions).toHaveLength(4);
     expect(report.blocked).toEqual([]);
 
     expect(report.idempotencyKeys).toEqual({
       deleted: 3,
       batches: 1,
+    });
+
+    expect(report.webhookDeliveries).toEqual({
+      deleted: 7,
+      batches: 2,
     });
   });
 

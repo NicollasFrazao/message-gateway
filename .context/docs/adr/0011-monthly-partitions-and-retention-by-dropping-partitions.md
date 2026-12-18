@@ -5,6 +5,7 @@
 - Updated: 2026-12-09, retention, idempotency key expiry and the scheduling in the worker (#53)
 - Updated: 2026-12-09, the indexes of the hot queries (#54), the pool sizes and PgBouncer (#55), and
   the tests that prove each criterion of #10 (#56)
+- Updated: 2026-12-18, the retention of delivered webhook deliveries (#58)
 
 ## Context
 
@@ -114,6 +115,8 @@ schedule        the worker, hourly, one instance at a time (pg_try_advisory_xact
 | `accounts`, `api_keys` | Small state tables, read by id. |
 | `outbox` | A queue: a row lives from submission until the drain finishes the message, so the table stays as small as the backlog. Its rows go away one by one, the very pattern partition drops do not serve. |
 | `idempotency_keys` | Its rows expire by age **one by one**, after 24 hours, in batches (`idempotency_keys_created_at`), and its primary key (`account_id`, `namespace`, `key`) must stay unique across all time ranges, which a partition by time cannot enforce. |
+| `webhooks` | State, not a log: a webhook lives until it is deleted, and a deleted one is kept, soft-deleted, as the target its deliveries reference. Never partitioned, never dropped, never trimmed by age. |
+| `webhook_deliveries`, `webhook_delivery_attempts` | Only the **delivered** deliveries age out, 30 days after they were delivered; pending ones are still owed, failed ones may be retried by hand, and cancelled ones record why they were not sent, so those are kept whatever their age. A month holds a mix of all four, so there is no month to drop whole: maintenance deletes the delivered rows one by one, in batches of 1000, oldest `updated_at` first through the partial `webhook_deliveries_delivered_updated_at` (`020`), each batch's attempts in the same statement. |
 | `message_batches` | Partition-ready (its key holds `created_at`), but left for later: see TD-12 in [tech-debt.md](../tech-debt.md). |
 
 ## Consequences
@@ -142,7 +145,7 @@ schedule        the worker, hourly, one instance at a time (pg_try_advisory_xact
 
 ## How it is proven
 
-Each criterion of #10 that does not depend on webhooks has a named test:
+Each criterion of #10 has a named test:
 
 | Criterion | Test |
 | --- | --- |
@@ -152,10 +155,12 @@ Each criterion of #10 that does not depend on webhooks has a named test:
 | A month with undelivered work is never dropped | the same file, "skips and reports a month with a pending outbox row, and drops the others" |
 | A month is dropped once the drain has removed its outbox rows | the same file, "drops a month once the drain has delivered its messages and removed their outbox rows" (the drain is `PostgresMessageQueue` with `deliverMessage`, as `src/worker.ts` runs it) |
 | Idempotency keys expire after 24 hours, in batches | the same file, "idempotency key expiry" |
+| Delivered webhook deliveries older than 30 days are deleted, with their attempts, in batches; newer ones, and pending, failed or cancelled ones of any age, stay | the same file, "delivered webhook delivery cleanup" |
 | One maintenance run at a time | the same file, "one maintenance run at a time" |
 | The months ahead are created, and a missed month degrades to the default partition | `test/integration/schema-partitions.test.ts`, "npm run maintenance" and "stores a row whose month has no partition in the default partition" |
 | The hot queries stay on index scans with 100,000 seeded messages | `test/integration/hot-query-plans.test.ts`, "the hot queries, with 100,000 seeded messages" and "the indexes of the tables the hot queries read" |
+| The cleanup of delivered webhook deliveries plans an index scan | the same file, "maintenance: delete delivered webhook deliveries", over 20,000 seeded deliveries with their attempts |
 | The pools fit the connection budget, and nothing on the pooled path keeps session state | `test/unit/config.test.ts` (pool sizes), `test/unit/infrastructure/session-state.test.ts`, and `test/integration/pgbouncer.test.ts` where `PGBOUNCER_URL` is set (TD-14) |
 
-The criteria that depend on webhooks wait for the last sub-issue of #10; they are listed in
-[tech-debt.md](../tech-debt.md), TD-16. Those of the worker drain (TD-15) were closed by #66.
+The criteria that depended on webhooks (TD-16) were closed by #58, and those of the worker drain
+(TD-15) by #66.

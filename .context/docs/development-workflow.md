@@ -20,7 +20,7 @@ Requirements: Node.js 22, and Docker for PostgreSQL 16 and Redis 7 (or both reac
 npm ci                         # also installs the git hooks (husky, via "prepare")
 docker compose up -d --wait    # PostgreSQL 16 on localhost:5432 (user/password/db: gateway), PgBouncer on 6432, Redis 7 on 6379
 npm run migrate                # applies migrations/ to the development database, directly on 5432
-npm run maintenance            # partitions ahead, retention, idempotency key expiry; safe to rerun
+npm run maintenance            # partitions ahead, retention, idempotency key and delivered webhook delivery expiry; safe to rerun
 npm run account:create -- --name "Acme"   # prints an API key, once
 npm run start:api              # http://localhost:3000/health/ready
 npm run start:worker           # the worker process, in another terminal

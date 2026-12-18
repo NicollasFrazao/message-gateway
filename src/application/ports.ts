@@ -1070,10 +1070,10 @@ export interface PartitionDropOutcome {
   readonly status: PartitionDropStatus;
 }
 
-/** How many expired idempotency keys a run deleted, and in how many statements. */
-export interface IdempotencyKeyExpiry {
+/** How many rows a batched cleanup deleted, and in how many statements. */
+export interface BatchedDeletion {
   readonly deleted: number;
-  /** The `DELETE` statements run, the last one being the first to find fewer keys than a batch holds. */
+  /** The `DELETE` statements run, the last one being the first to find fewer rows than a batch holds. */
   readonly batches: number;
 }
 
@@ -1111,7 +1111,18 @@ export interface DatabaseMaintenance {
    *
    * @throws Whatever the store throws when it cannot be reached.
    */
-  expireIdempotencyKeys(createdBefore: Date): Promise<IdempotencyKeyExpiry>;
+  expireIdempotencyKeys(createdBefore: Date): Promise<BatchedDeletion>;
+
+  /**
+   * Deletes the webhook deliveries delivered before `deliveredBefore`, with their attempts, a batch at
+   * a time until none is left.
+   *
+   * @remarks
+   * Only delivered deliveries go: pending, failed and cancelled ones are kept whatever their age.
+   *
+   * @throws Whatever the store throws when it cannot be reached.
+   */
+  deleteDeliveredWebhookDeliveries(deliveredBefore: Date): Promise<BatchedDeletion>;
 
   /**
    * Makes sure every table partitioned by month has a partition for each of `months`, given as UTC `YYYY-MM`.

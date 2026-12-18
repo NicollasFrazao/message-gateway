@@ -9,7 +9,7 @@
 // callback secret reports what became of its accepted sends by calling back
 // the API at CALLBACK_BASE_URL, signed, as a real provider would. It also checks the database
 // at startup and on an interval, and runs maintenance (partitions ahead, retention, idempotency key
-// expiry) at startup and every hour, one instance at a time across the fleet.
+// expiry, delivered webhook deliveries past 30 days) at startup and every hour, one instance at a time across the fleet.
 // A second loop dispatches the webhook deliveries the status events wrote: it claims due rows of
 // webhook_deliveries under leases, signs each one, posts it through a sender that checks the address
 // it connects to, and settles, retries or releases it (ADR 0019), at most WEBHOOK_MAX_IN_FLIGHT at once.
@@ -412,6 +412,7 @@ function startMaintenance(): void {
           {
             dropped: outcome.retention.length - outcome.kept.length,
             idempotencyKeysExpired: outcome.idempotencyKeys.deleted,
+            webhookDeliveriesDeleted: outcome.webhookDeliveries.deleted,
           },
         );
       }

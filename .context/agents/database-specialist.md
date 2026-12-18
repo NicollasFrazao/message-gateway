@@ -104,6 +104,14 @@ the idempotency design in [ADR 0005](../docs/adr/0005-idempotency-stored-with-th
   created_at LIMIT $2)`, autocommitted, looped until a batch deletes fewer than its size (1000 by
   default, the constructor's `idempotencyExpiryBatchSize`). The inner select walks
   `idempotency_keys_created_at`.
+- Webhook deliveries delivered more than 30 days ago go in batches with their attempts
+  (`deleteDeliveredWebhookDeliveries`): one statement, a CTE `doomed` selecting the oldest delivered
+  ids (`status = 'delivered' AND updated_at < $1 ORDER BY updated_at LIMIT $2`, through the partial
+  `webhook_deliveries_delivered_updated_at`), a sibling CTE deleting their `webhook_delivery_attempts`,
+  then the deliveries; both deletes take the ids as `= ANY (ARRAY(SELECT id FROM doomed))`, since an
+  `IN` subquery plans a hash join over a sequential scan of each table. Looped until a batch deletes
+  fewer than its size (1000 by default, the constructor's `webhookDeliveryCleanupBatchSize`). Pending,
+  failed and cancelled deliveries are never deleted by age, and `webhooks` never is.
 - One run at a time: `runExclusively` opens a transaction on a connection of its own, takes
   `pg_try_advisory_xact_lock(hashtextextended('message-gateway:maintenance', 0))`, runs the work on
   other connections of the pool, and commits. `false` means another instance runs: skip, do not wait.
@@ -120,7 +128,8 @@ the idempotency design in [ADR 0005](../docs/adr/0005-idempotency-stored-with-th
 `test/integration/hot-query-plans.test.ts` seeds a scratch database with `INSERT … SELECT
 generate_series` (100,000 messages over six months, half of them in one large account, three events
 each, 5,000 outbox rows of which 200 are due, 20,000 opt-outs, 50,000 idempotency keys over 41 hours,
-200 accounts with two API keys each), runs `ANALYZE`, runs each hot query once through its repository
+200 accounts with two API keys each, 20,000 webhook deliveries over 60 days with one attempt each),
+runs `ANALYZE`, runs each hot query once through its repository
 (a proxy records the exact statement and parameters), and asserts on `EXPLAIN (FORMAT JSON)` of each.
 The result, on PostgreSQL 16:
 
@@ -136,6 +145,7 @@ The result, on PostgreSQL 16:
 | `PostgresQueueStats` | `outbox_available_at`, over the due rows only |
 | the drain's claim (`PostgresMessageQueue.consume`) | `outbox_available_at`, earliest first, stopping at `LIMIT`; the release that ends the test's run finds its row through `outbox_pkey` |
 | idempotency expiry (`expireIdempotencyKeys`) | `idempotency_keys_created_at`, in `created_at` order, for the batch the `DELETE` removes |
+| delivered webhook delivery cleanup (`deleteDeliveredWebhookDeliveries`) | `webhook_deliveries_delivered_updated_at` for the batch, oldest first; then a Bitmap Index Scan on `webhook_delivery_attempts_pkey` and on `webhook_deliveries_pkey` for the deletes |
 
 - **A lookup by id without `created_at` probes every partition.** `FIND_BY_ID` and `LIST_EVENTS`
   know the message's id but not its month, so nothing prunes `messages`: the plan probes each

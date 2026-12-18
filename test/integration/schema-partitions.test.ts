@@ -273,6 +273,7 @@ describe('007_partition_messages_by_month.sql', () => {
           '017_webhook_delivery_attempts.sql',
           '018_webhook_delivery_manual_attempts.sql',
           '019_provider_idempotency_keys.sql',
+          '020_webhook_deliveries_delivered_index.sql',
         ]);
 
         const after = await Promise.all(tables.map(([

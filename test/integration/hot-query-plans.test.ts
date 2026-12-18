@@ -26,9 +26,10 @@ import type { ScratchDatabase, Statement } from './helpers.js';
 import { createScratchDatabase, recording, testPool } from './helpers.js';
 
 // The hot queries of the repositories, planned against 100,000 messages spread over six months, with
-// their events, outbox rows, opt-outs, idempotency keys and API keys. Each query runs once through
-// its repository, which records the statement it sends; the test then asks PostgreSQL for the plan of
-// that exact statement and parameters, and reads pg_stat_user_indexes before and after the run.
+// their events, outbox rows, opt-outs, idempotency keys and API keys, and 20,000 webhook deliveries
+// with their attempts. Each query runs once through its repository, which records the statement it
+// sends; the test then asks PostgreSQL for the plan of that exact statement and parameters, and reads
+// pg_stat_user_indexes before and after the run.
 
 const MESSAGE_COUNT = 100_000;
 const ACCOUNT_COUNT = 200;
@@ -53,6 +54,8 @@ const REVIEWED_TABLES = [
   'message_events',
   'outbox',
   'idempotency_keys',
+  'webhook_deliveries',
+  'webhook_delivery_attempts',
 ];
 
 /**
@@ -284,6 +287,17 @@ const HOT_QUERIES: readonly HotQuery[] = [
     expectedIndexes: ['idempotency_keys_created_at'],
     // An hour and a half of the 41 and a half the seed spans: one batch, as an hourly run deletes.
     run: ({ maintenance }) => maintenance.expireIdempotencyKeys(new Date(NOW.getTime() - 40 * 60 * 60 * 1000)),
+  },
+  {
+    name: 'maintenance: delete delivered webhook deliveries',
+    // The batch is picked by the partial index, oldest delivered first; it and its attempts go by primary key.
+    expectedIndexes: [
+      'webhook_deliveries_delivered_updated_at',
+      'webhook_delivery_attempts_pkey',
+      'webhook_deliveries_pkey',
+    ],
+    // A day of the 60 the seed spans, past the 30 days: one batch, as an hourly run deletes after a backlog.
+    run: ({ maintenance }) => maintenance.deleteDeliveredWebhookDeliveries(new Date(NOW.getTime() - 59 * DAY_MS)),
   },
   {
     name: 'delivery: load by provider message',
@@ -540,6 +554,29 @@ async function seed(db: pg.Pool): Promise<void> {
       NOW,
     ],
   );
+
+  await db.query(
+    `INSERT INTO webhooks (id, account_id, url, secret)
+     VALUES ('wh-0', 'acct-0', 'https://example.com/hooks', 'whsec_secret')`,
+  );
+
+  // One delivery every 260 seconds over about 60 days, each with one attempt: nine in ten delivered,
+  // the others failed or still pending.
+  await db.query(
+    `INSERT INTO webhook_deliveries (id, account_id, webhook_id, event_id, event_type, message_id, message_created_at,
+                                     payload, attempts, available_at, status, created_at, updated_at)
+     SELECT 'whd-' || i, 'acct-0', 'wh-0', 'evt-' || i, 'message.delivered', 'msg-' || i, at, '{}', 1, at,
+            CASE WHEN i % 10 = 0 THEN 'failed' WHEN i % 10 = 5 THEN 'pending' ELSE 'delivered' END,
+            at, at
+       FROM generate_series(1, 20000) AS i,
+            LATERAL (SELECT $1::timestamptz - (20000 - i) * interval '260 seconds' AS at) AS seeded`,
+    [NOW],
+  );
+
+  await db.query(`
+    INSERT INTO webhook_delivery_attempts (delivery_id, attempt, at, status_code, duration_ms)
+    SELECT id, 1, updated_at, 200, 12
+      FROM webhook_deliveries`);
 
   await db.query('ANALYZE');
 }
