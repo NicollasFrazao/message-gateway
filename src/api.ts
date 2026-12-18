@@ -25,6 +25,7 @@ import { PostgresOptOutRepository } from './infrastructure/postgres-opt-out-repo
 import { PostgresQueueStats } from './infrastructure/postgres-queue-stats.js';
 import { InProcessMetrics } from './infrastructure/in-process-metrics.js';
 import { PostgresSubmissionUnitOfWork } from './infrastructure/postgres-submission-unit-of-work.js';
+import { PostgresWebhookDeliveryRepository } from './infrastructure/postgres-webhook-delivery-repository.js';
 import { PostgresWebhookRepository } from './infrastructure/postgres-webhook-repository.js';
 import { createRedis, pingRedis } from './infrastructure/redis.js';
 import { RedisRateLimiter } from './infrastructure/redis-rate-limiter.js';
@@ -44,6 +45,10 @@ const accounts = new PostgresAccountRepository(pool);
 const optOuts = new PostgresOptOutRepository(pool);
 const unitOfWork = new PostgresSubmissionUnitOfWork(pool);
 const webhooks = new PostgresWebhookRepository(pool);
+
+// TODO(#140): the routes of a webhook's deliveries read and requeue through it.
+// eslint-disable-next-line @typescript-eslint/no-unused-vars -- built ahead of the routes of #140, its only reader.
+const webhookDeliveries = new PostgresWebhookDeliveryRepository(pool);
 const metrics = new InProcessMetrics();
 
 // What the status events of the API's transactions need to write the deliveries they owe their

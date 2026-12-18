@@ -1405,3 +1405,101 @@ export interface WebhookDeliveryQueue {
     options: ConsumeOptions<ClaimedWebhookDelivery>,
   ): Promise<ConsumeSummary>;
 }
+
+/** Where a page of webhook deliveries resumes: just before the delivery created at `createdAt` with this id. */
+export interface WebhookDeliveryCursor {
+  readonly createdAt: Date;
+  readonly id: string;
+}
+
+/** Which deliveries of one webhook to list, newest first by (`createdAt`, `id`). */
+export interface WebhookDeliveryListQuery {
+  readonly accountId: string;
+  readonly webhookId: string;
+  /** Only the deliveries in this status; every status when left out. */
+  readonly status?: WebhookDeliveryStatus;
+  /** Only the deliveries of this event type; every type when left out. */
+  readonly event?: WebhookEventType;
+  /** The most deliveries returned. */
+  readonly limit: number;
+  /** Only the deliveries older than this one; from the newest when left out. */
+  readonly before?: WebhookDeliveryCursor;
+}
+
+/** A webhook delivery as the API lists it: where it stands, without its payload or its attempts. */
+export interface WebhookDeliverySummary {
+  readonly id: string;
+  readonly webhookId: string;
+  /** The id of the status event, the same for every webhook that receives it. */
+  readonly eventId: string;
+  readonly eventType: WebhookEventType;
+  readonly status: WebhookDeliveryStatus;
+  /** The posts recorded so far. */
+  readonly attempts: number;
+  /** The HTTP status of the last answered post, or `null` when none was answered or none was made. */
+  readonly lastStatusCode: number | null;
+  /** Why the delivery last failed or was cancelled, or `null`. */
+  readonly reason: string | null;
+  /** When the delivery is, or was last, due. */
+  readonly availableAt: Date;
+  readonly createdAt: Date;
+  readonly updatedAt: Date;
+}
+
+/** One recorded post of a webhook delivery, with its number from 1, as the API shows it. */
+export interface WebhookAttemptView extends WebhookAttemptRecord {
+  /** The number of the attempt, from 1, without gaps. */
+  readonly attempt: number;
+}
+
+/** A webhook delivery as the API reads it alone: its summary and every recorded attempt, in attempt order. */
+export interface WebhookDeliveryDetail extends WebhookDeliverySummary {
+  readonly attemptHistory: readonly WebhookAttemptView[];
+}
+
+/** One delivery of one webhook of one account. */
+export interface WebhookDeliveryKey {
+  readonly accountId: string;
+  readonly webhookId: string;
+  readonly id: string;
+}
+
+/** The delivery a manual attempt makes due again, when, and the attempt limit and deadline it renews. */
+export interface WebhookDeliveryRequeue extends WebhookDeliveryKey {
+  /** When the delivery becomes due and is updated. */
+  readonly now: Date;
+  /** The highest attempt number the delivery may reach, as `manualAttemptRenewal` gives it. */
+  readonly attemptLimit: number;
+  /** The last moment a retry may be due, as `manualAttemptRenewal` gives it. */
+  readonly deadline: Date;
+}
+
+/**
+ * Where the API reads the deliveries of a webhook and makes a failed one due again.
+ *
+ * @remarks
+ * Every method takes the account and the webhook, so an account never reaches another account's
+ * deliveries, nor a webhook another webhook's, even with a valid id. Apart from {@link
+ * WebhookDeliveryRepository.requeue}, it does not check that the webhook is live: the caller does.
+ * A port of its own rather than part of {@link WebhookDeliveryQueue}, which drains across accounts.
+ */
+export interface WebhookDeliveryRepository {
+  /** Lists at most `limit` deliveries of the webhook, newest first by (`createdAt`, `id`). */
+  list(query: WebhookDeliveryListQuery): Promise<WebhookDeliverySummary[]>;
+
+  /** Finds the delivery of the webhook with this id, with its attempts, or `null` when it has none. */
+  findById(key: WebhookDeliveryKey): Promise<WebhookDeliveryDetail | null>;
+
+  /**
+   * Makes a `failed` delivery `pending` and due at `now`, with its own attempt limit and deadline,
+   * keeping its last status code and reason, and gives it back with its attempts.
+   *
+   * @remarks
+   * The status and the webhook are checked in the same write that changes the row, so two requeues
+   * of one delivery never both succeed.
+   *
+   * @returns `null` when the delivery is not `failed`, is of another account or webhook, does not
+   * exist, or its webhook was deleted.
+   */
+  requeue(requeue: WebhookDeliveryRequeue): Promise<WebhookDeliveryDetail | null>;
+}

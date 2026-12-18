@@ -18,6 +18,8 @@ export interface StoredWebhookDelivery extends NewWebhookDelivery {
   attemptLimit: number | null;
   /** The delivery's own deadline, or `null` for `createdAt` plus 24 hours. */
   deadlineAt: Date | null;
+  /** When the row last changed; a settle and a requeue move it. */
+  updatedAt: Date;
   /** The current claim, absent when the row is not claimed. */
   claim?: WebhookDeliveryClaim;
 }
@@ -57,6 +59,7 @@ export class InMemoryWebhookDeliveries implements WebhookDeliveryWriter {
       lastStatusCode: null,
       attemptLimit: null,
       deadlineAt: null,
+      updatedAt: delivery.createdAt,
     })));
 
     return Promise.resolve();

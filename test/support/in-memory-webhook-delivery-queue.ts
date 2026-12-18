@@ -131,6 +131,7 @@ export class InMemoryWebhookDeliveryQueue implements WebhookDeliveryQueue {
     }
 
     delete row.claim;
+    row.updatedAt = this.#options.clock.now();
 
     if (verdict.kind === 'release') {
       row.availableAt = verdict.at ?? row.availableAt;
