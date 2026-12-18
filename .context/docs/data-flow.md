@@ -350,6 +350,35 @@ recorded. On SIGTERM the loop stops claiming, waits up to `WORKER_SHUTDOWN_DEADL
 posts in flight, and releases the rows of those that have not finished, alongside the outbox's
 drain.
 
+## Today: a status change, end to end to the receiver and back through the API
+
+The whole path of one status event, each step told in full in the section it links to:
+
+```
+a status change                POST /v1/messages, a drain's transactions, a provider callback
+                               (see "POST /v1/messages", "the worker drains the outbox",
+                               "POST /v1/providers/{provider}/callbacks")
+  fan-out, same transaction    one webhook_deliveries row per receiving webhook, pending, under one
+                               event id (see "from a status change to the delivery rows");
+                               a webhook deleted later -> its pending rows cancelled, webhook_deleted
+dispatcher                     claims the due rows and posts each one, signed
+                               (see "from a delivery row to the receiver")
+  receiver                     verifies X-Webhook-Signature with verify of src/webhook-verify.ts
+                               and answers: 2xx -> delivered; 408, 429, 5xx -> pending again at the
+                               backoff; another status -> failed http_<code>
+  attempt rows                 one webhook_delivery_attempts row per post, in the settle's transaction
+GET /v1/webhooks/{id}/deliveries[/{delivery_id}]
+                               the client lists them, or reads one with its attempt_history
+                               (API conventions, "Webhook deliveries")
+POST /v1/webhooks/{id}/deliveries/{delivery_id}/attempts
+                               a failed one back to pending, due now, for one more post under a new
+                               24-hour deadline (ADR 0016); the dispatcher's next claim posts it
+```
+
+`test/integration/webhooks-end-to-end.test.ts` runs this path whole: four webhooks on one local
+receiver (always 2xx, 503 once, 400, deleted partway), three messages naming all, two or two of them,
+the drain, the callbacks and the dispatcher in rounds on one `FakeClock`, then a manual attempt.
+
 ## The message path the phases build
 
 The target design, recorded here so each phase fits into it; the details land with the phases
