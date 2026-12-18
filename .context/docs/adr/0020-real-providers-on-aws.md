@@ -11,7 +11,8 @@ failures are drawn on demand. A real provider brings what the simulation never h
 credentials, its answers have names and status codes that must be mapped, and a call that times out
 leaves its outcome unknown.
 
-Amazon SES is the first real provider (#128, in three parts: #142, #143, #144). Its API v2
+Amazon SES is the first real provider (#128, in three parts: #142, #143, #144). AWS End User
+Messaging SMS is the second, for SMS (#129, part 2 of #119). Its API v2
 `SendEmail` takes no idempotency token. Delivery already gives each attempt the key
 `messageId:attempt` and makes the same attempt again with the same key after a crash
 ([ADR 0007](0007-at-least-once-delivery-with-idempotent-processing.md)). SES alone cannot tell such
@@ -48,8 +49,8 @@ Option 1 for the selection and option 1 for idempotency.
 
 ### Selection
 
-`PROVIDER_<NAME>_KIND` is `simulated` when unset, or `ses`. `src/config.ts` reads the kind first and
-then only that kind's variables. `ProviderSettings` is a union on `kind`.
+`PROVIDER_<NAME>_KIND` is `simulated` when unset, `ses` or `aws_sms`. `src/config.ts` reads the kind
+first and then only that kind's variables. `ProviderSettings` is a union on `kind`.
 
 - **`ses`** requires `REGION` (an AWS region name) and `FROM_ADDRESS` (an e-mail address).
   `CONFIGURATION_SET` is optional. `TIMEOUT_MS` defaults to 10 000 and is at most 30 000, so a call,
@@ -57,17 +58,24 @@ then only that kind's variables. `ProviderSettings` is a union on `kind`.
 - **An `ses` provider delivers `email` only.** Its `CHANNEL` defaults to `email`, and any other
   channel stops startup, as does `KIND=ses` on a default provider of another channel such as
   `sms_primary`.
-- **`aws_sms` is refused** with a message that names it as not supported yet. Any other unknown kind
-  is refused with the list of kinds.
+- **`aws_sms`** (added by #129) requires `REGION` and `ORIGINATION_IDENTITY` (a phone number, a
+  sender id, a pool, or one of their ids or ARNs). `MESSAGE_TYPE` is `transactional` (the default) or
+  `promotional`, sent as `TRANSACTIONAL` or `PROMOTIONAL`. `TIMEOUT_MS` follows the same rules as for
+  `ses`.
+- **An `aws_sms` provider delivers `sms` only.** Its `CHANNEL` defaults to `sms`, and any other
+  channel stops startup, as does `KIND=aws_sms` on a default provider of another channel such as
+  `email_primary`.
+- Any other unknown kind is refused with the list of kinds.
 - **A variable of the other kind is refused**, not ignored, as `WORKER_CONCURRENCY` is: a simulated
-  provider's `LATENCY` or `SEED` set on an `ses` provider, or an `ses` provider's `REGION` set on a
-  simulated one. A setting that does nothing must not look as if it did.
+  provider's `LATENCY` or `SEED` set on an `ses` provider, an `ses` provider's `REGION` set on a
+  simulated one, or `FROM_ADDRESS` set on an `aws_sms` one. A setting that does nothing must not look as if it did.
 - Every error names the variable and never its value.
 - Routes are unchanged: `ROUTE_EMAIL=ses_primary,email_backup` puts SES first and a simulated backup
   after it.
 
 `src/worker.ts` builds each provider by its kind. An `ses` provider is a `SesEmailProvider` over
-`createSesClient(settings)` and one `PostgresProviderIdempotencyStore` on the worker's pool. A store
+`createSesClient(settings)`, and an `aws_sms` provider an `AwsSmsProvider` over
+`createSmsClient(settings)`; both share one `PostgresProviderIdempotencyStore` on the worker's pool. A store
 failure after a send is logged at `warn`. With no `KIND` set, the worker builds what it built before,
 and neither the suite nor CI needs a secret.
 
@@ -144,18 +152,58 @@ gateway does not recognise never fails a message for good.
 answers a 5xx on the route `ses_primary,email_backup`, its breaker opens, and the retry is sent by the
 simulated backup.
 
+### SMS errors
+
+`AwsSmsProvider` (`src/infrastructure/providers/aws-sms-provider.ts`) sends with `SendTextMessage` of
+`@aws-sdk/client-pinpoint-sms-voice-v2`: `DestinationPhoneNumber` is the E.164 recipient,
+`MessageBody` the text, `OriginationIdentity` and `MessageType` come from the settings, and the
+answer's `MessageId` is the provider message id. `SendTextMessage` takes no idempotency token either,
+so each send goes through `IdempotentSend` over the same store, with the same claim of the timeout
+plus five seconds and the same timeout window. Its client, built by `createSmsClient`, has the SDK's
+retries off, the request timeout on and credentials from the default chain only, as SES's does.
+
+`mapSmsError(error, now)` is pure, and each row has a test:
+
+| SMS error | Answer |
+| --- | --- |
+| `ThrottlingException` with a `Retry-After` header (seconds or an HTTP date) | `rate_limited`, retried at the time it gives |
+| `ThrottlingException` without a readable `Retry-After` | `transient_error` `throttled` |
+| `ServiceQuotaExceededException` | `transient_error` `service_quota_exceeded` |
+| `ValidationException` | `permanent_error`, the reason its `Reason` in snake case (`INVALID_PARAMETER` → `invalid_parameter`), else `validation_error` |
+| `ConflictException` `DESTINATION_PHONE_NUMBER_OPTED_OUT` | `permanent_error` `destination_phone_number_opted_out` |
+| `ConflictException` of any other reason | `permanent_error`, the reason its `Reason` in snake case, else `conflict` |
+| `ResourceNotFoundException` (the origination identity) | `permanent_error` `origination_identity_not_found` |
+| `AccessDeniedException` | `transient_error` `access_denied` |
+| `InternalServerException`, any other service error with status ≥ 500 | `transient_error` `server_error` |
+| a network error: `ECONNREFUSED`, `ECONNRESET`, `ECONNABORTED`, `EPIPE`, `ENOTFOUND`, `EAI_AGAIN`, `EHOSTUNREACH`, `ENETUNREACH` | `transient_error` `network_error` |
+| `TimeoutError`, `RequestTimeout`, `AbortError`, `ETIMEDOUT`, `ESOCKETTIMEDOUT` | `timeout`: the service may have sent |
+| any other service error | `transient_error` `unexpected_error` |
+| anything else, without the service's `$metadata` or a network code | rethrown: a breaker failure, the row retried after the failure delay |
+
+Two choices differ from SES. **A missing origination identity is a `permanent_error`**, as the plan
+on #119 asks, although it is a fault of the configuration rather than of the message: every message
+routed to the provider fails at once instead of opening the breaker and failing over, so a wrong
+`ORIGINATION_IDENTITY` shows at the first send. **A network error is answered `transient_error`**
+rather than rethrown, so it counts against the breaker as a 5xx does and the message follows the
+retry policy and failover instead of the flat failure delay.
+
+`test/unit/infrastructure/aws-sms-provider-failover.test.ts` proves the failover through delivery:
+the provider answers a 5xx on the route `sms_primary,sms_backup`, its breaker opens, and the retry is
+sent by the simulated backup.
+
 ### Out of scope
 
 **Status events of real providers.** SES reports deliveries, bounces and complaints through a
 configuration set's event destination (SNS or EventBridge), not through the signed callbacks of
 [ADR 0014](0014-provider-callbacks-signed-with-hmac-over-the-timestamp-and-raw-body.md). Nothing
 receives them yet, so an `ses` provider has no callback secret and its messages stay `sent`
-([tech-debt.md](../tech-debt.md), TD-20). SMS and push stay simulated (TD-02).
+([tech-debt.md](../tech-debt.md), TD-20). The same holds for `aws_sms`, whose events also go to a
+configuration set's event destination. Push stays simulated (TD-02).
 
 ## Consequences
 
 - A deployment opts in per provider, and the default stays all simulated, so CI needs no secrets
-  and no test calls AWS: the SES tests stub the client.
+  and no test calls AWS: the SES and SMS tests stub their clients.
 - `@aws-sdk` is confined to `src/infrastructure/` by a dependency-cruiser rule, as `pg` and `ioredis`
   are.
 - Every SES send costs a few statements on the worker's pool, each committed on its own and
@@ -164,5 +212,6 @@ receives them yet, so an `ses` provider has no callback secret and its messages 
 - `provider_idempotency_keys` grows by one row per send and nothing expires it yet (TD-19).
 - The recipient may get an e-mail twice after a timeout, or after a crash between SES's answer and the
   settle. This is the at least once of ADR 0007, narrowed and not removed.
-- `sent` now means "accepted by SES" for an `ses` provider. Without status events (TD-20), it stays
+- `sent` now means "accepted by SES" for an `ses` provider, and "accepted by AWS End User Messaging
+  SMS" for an `aws_sms` one. Without status events (TD-20), it stays
   the last state such a message reaches.

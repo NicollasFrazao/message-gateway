@@ -89,19 +89,32 @@ const DEFAULT_PROVIDER_CALLBACK_DELAY_MS = 1000;
  * provider that hangs can hold at most half of a worker (ADR 0008).
  */
 const DEFAULT_PROVIDER_CONCURRENCY = 8;
-/** How long an SES call may take, connecting and then answering, unless `PROVIDER_<NAME>_TIMEOUT_MS` says otherwise. */
-const DEFAULT_SES_TIMEOUT_MS = 10_000;
 /**
- * The longest SES timeout: thirty seconds, so a call, and the claim that outlasts it by a few
+ * How long a call to an AWS provider (SES or AWS End User Messaging SMS) may take, connecting and then
+ * answering, unless `PROVIDER_<NAME>_TIMEOUT_MS` says otherwise.
+ */
+const DEFAULT_AWS_TIMEOUT_MS = 10_000;
+/**
+ * The longest AWS provider timeout: thirty seconds, so a call, and the claim that outlasts it by a few
  * seconds, end well within the worker's 60-second lease of a delivery.
  */
-const MAX_SES_TIMEOUT_MS = 30_000;
+const MAX_AWS_TIMEOUT_MS = 30_000;
 /** An AWS region name, such as `eu-west-1` or `us-gov-west-1`. */
 const AWS_REGION_PATTERN = /^[a-z]{2}(-[a-z]+)+-\d+$/;
 /** An SES configuration set name: letters, digits, `_` and `-`, at most 64 characters. */
 const SES_CONFIGURATION_SET_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
-/** The provider kind that is planned but not built yet, refused by name rather than as unknown. */
-const UNSUPPORTED_AWS_SMS_KIND = 'aws_sms';
+/**
+ * An origination identity of AWS End User Messaging SMS: a phone number, a sender id, a pool or one of
+ * their ids or ARNs, as the API's own pattern allows.
+ */
+const ORIGINATION_IDENTITY_PATTERN = /^[A-Za-z0-9_:/+-]{1,256}$/;
+
+/** The message types `PROVIDER_<NAME>_MESSAGE_TYPE` selects, in lower case. */
+const SMS_MESSAGE_TYPES = [
+  'transactional',
+  'promotional',
+] as const;
+
 /** The largest seed, as the generator reads its seed as a 32-bit unsigned integer. */
 const MAX_PROVIDER_SEED = 4_294_967_295;
 const FNV_OFFSET_BASIS = 0x81_1C_9D_C5;
@@ -316,22 +329,23 @@ const providerNames = z.preprocess(
   return names;
 });
 
-/** The kinds of provider `PROVIDER_<NAME>_KIND` selects: the simulation, or Amazon SES for e-mail. */
+/**
+ * The kinds of provider `PROVIDER_<NAME>_KIND` selects: the simulation, Amazon SES for e-mail, or AWS
+ * End User Messaging SMS for SMS.
+ */
 const PROVIDER_KINDS = [
   'simulated',
   'ses',
+  'aws_sms',
 ] as const;
 
 /** A kind of provider. */
 type ProviderKind = typeof PROVIDER_KINDS[number];
 
-/** The `PROVIDER_<NAME>_KIND` variable: `simulated` when unset; `aws_sms` is named as not supported yet. */
+/** The `PROVIDER_<NAME>_KIND` variable: `simulated` when unset. */
 const providerKind = z.preprocess(
   unsetWhenEmpty,
-  z.enum(
-    PROVIDER_KINDS,
-    { error: (issue) => (issue.input === UNSUPPORTED_AWS_SMS_KIND ? `${UNSUPPORTED_AWS_SMS_KIND} is not supported yet (#119)` : undefined) },
-  ).default('simulated'),
+  z.enum(PROVIDER_KINDS).default('simulated'),
 );
 
 /** The variables every kind reads, after `PROVIDER_<NAME>_`. */
@@ -360,6 +374,14 @@ const SES_PROVIDER_VARIABLES = [
   'TIMEOUT_MS',
 ] as const;
 
+/** The variables only an AWS End User Messaging SMS provider reads, after `PROVIDER_<NAME>_`. */
+const AWS_SMS_PROVIDER_VARIABLES = [
+  'REGION',
+  'ORIGINATION_IDENTITY',
+  'MESSAGE_TYPE',
+  'TIMEOUT_MS',
+] as const;
+
 /** The variables each kind reads, after `PROVIDER_<NAME>_`, `KIND` aside. */
 const PROVIDER_VARIABLES: Readonly<Record<ProviderKind, readonly string[]>> = {
   simulated: [
@@ -370,7 +392,18 @@ const PROVIDER_VARIABLES: Readonly<Record<ProviderKind, readonly string[]>> = {
     ...SHARED_PROVIDER_VARIABLES,
     ...SES_PROVIDER_VARIABLES,
   ],
+  aws_sms: [
+    ...SHARED_PROVIDER_VARIABLES,
+    ...AWS_SMS_PROVIDER_VARIABLES,
+  ],
 };
+
+/** Every variable of a kind, `KIND` and the shared ones aside, once each. */
+const KIND_PROVIDER_VARIABLES: readonly string[] = [...new Set([
+  ...SIMULATED_PROVIDER_VARIABLES,
+  ...SES_PROVIDER_VARIABLES,
+  ...AWS_SMS_PROVIDER_VARIABLES,
+])];
 
 /** The message of a required provider variable left unset. */
 const requiredBy = (kind: ProviderKind) => `is required by a ${kind} provider`;
@@ -440,13 +473,7 @@ function sesProviderSchema(name: string) {
       { error: 'a ses provider delivers email only' },
     ),
     CONCURRENCY: positiveInteger(DEFAULT_PROVIDER_CONCURRENCY),
-    REGION: z.preprocess(
-      unsetWhenEmpty,
-      z.string({ error: requiredBy('ses') }).regex(
-        AWS_REGION_PATTERN,
-        { error: 'is an AWS region, such as eu-west-1' },
-      ),
-    ),
+    REGION: awsRegion('ses'),
     FROM_ADDRESS: z.preprocess(
       unsetWhenEmpty,
       z.email({ error: (issue) => (issue.input === undefined ? requiredBy('ses') : 'is an e-mail address') }),
@@ -458,14 +485,68 @@ function sesProviderSchema(name: string) {
         { error: 'is letters, digits, _ and -, at most 64 characters' },
       ).optional(),
     ),
-    TIMEOUT_MS: z.preprocess(
-      unsetWhenEmpty,
-      z.coerce.number().int().min(1).max(
-        MAX_SES_TIMEOUT_MS,
-        { error: `is at most ${MAX_SES_TIMEOUT_MS}, so a call ends well within the worker's lease of a delivery` },
-      ).default(DEFAULT_SES_TIMEOUT_MS),
-    ),
+    TIMEOUT_MS: awsTimeoutMs(),
   });
+}
+
+/**
+ * Builds the schema of one AWS End User Messaging SMS provider's variables, read without their
+ * `PROVIDER_<NAME>_` prefix.
+ *
+ * @remarks
+ * The service delivers SMS only here, so `CHANNEL` defaults to `sms` (or to the channel a default
+ * provider's name implies) and anything else is refused. `MESSAGE_TYPE` is `transactional` unless set.
+ * No error message repeats the value it refuses.
+ */
+function awsSmsProviderSchema(name: string) {
+  return z.object({
+    CHANNEL: z.preprocess(
+      unsetWhenEmpty,
+      z.enum(CHANNELS).default(DEFAULT_PROVIDERS[name] ?? 'sms'),
+    ).refine(
+      (channel) => channel === 'sms',
+      { error: 'an aws_sms provider delivers sms only' },
+    ),
+    CONCURRENCY: positiveInteger(DEFAULT_PROVIDER_CONCURRENCY),
+    REGION: awsRegion('aws_sms'),
+    ORIGINATION_IDENTITY: z.preprocess(
+      unsetWhenEmpty,
+      z.string({ error: requiredBy('aws_sms') }).regex(
+        ORIGINATION_IDENTITY_PATTERN,
+        { error: 'is a phone number, a sender id, a pool, or one of their ids or ARNs' },
+      ),
+    ),
+    MESSAGE_TYPE: z.preprocess(
+      unsetWhenEmpty,
+      z.enum(
+        SMS_MESSAGE_TYPES,
+        { error: `is one of ${SMS_MESSAGE_TYPES.join(', ')}` },
+      ).default('transactional'),
+    ),
+    TIMEOUT_MS: awsTimeoutMs(),
+  });
+}
+
+/** The required `PROVIDER_<NAME>_REGION` of an AWS provider of `kind`. */
+function awsRegion(kind: ProviderKind) {
+  return z.preprocess(
+    unsetWhenEmpty,
+    z.string({ error: requiredBy(kind) }).regex(
+      AWS_REGION_PATTERN,
+      { error: 'is an AWS region, such as eu-west-1' },
+    ),
+  );
+}
+
+/** The `PROVIDER_<NAME>_TIMEOUT_MS` of an AWS provider, capped so a call ends within the worker's lease. */
+function awsTimeoutMs() {
+  return z.preprocess(
+    unsetWhenEmpty,
+    z.coerce.number().int().min(1).max(
+      MAX_AWS_TIMEOUT_MS,
+      { error: `is at most ${MAX_AWS_TIMEOUT_MS}, so a call ends well within the worker's lease of a delivery` },
+    ).default(DEFAULT_AWS_TIMEOUT_MS),
+  );
 }
 
 /** Formats zod issues as `<variable>: <message>`, the variable being the issue path after `prefix`. */
@@ -499,10 +580,7 @@ function foreignVariableProblems(
 ): string[] {
   const own = new Set(PROVIDER_VARIABLES[kind]);
 
-  return [
-    ...SIMULATED_PROVIDER_VARIABLES,
-    ...SES_PROVIDER_VARIABLES,
-  ]
+  return KIND_PROVIDER_VARIABLES
     .filter((variable) => !own.has(variable) && unsetWhenEmpty(env[`${prefix}${variable}`]) !== undefined)
     .map((variable) => `${prefix}${variable}: is not read by a ${kind} provider`);
 }
@@ -584,6 +662,53 @@ function parseSesProvider(
   };
 }
 
+/** Reads an AWS End User Messaging SMS provider's settings, or adds to `problems` when one does not parse. */
+function parseAwsSmsProvider(
+  name: string,
+  env: NodeJS.ProcessEnv,
+  problems: string[],
+): AwsSmsProviderSettings | undefined {
+  const prefix = `PROVIDER_${name.toUpperCase()}_`;
+
+  const parsed = awsSmsProviderSchema(name).safeParse(providerVariables(
+    env,
+    prefix,
+    PROVIDER_VARIABLES.aws_sms,
+  ));
+
+  if (!parsed.success) {
+    problems.push(...describeIssues(
+      parsed.error.issues,
+      prefix,
+    ));
+
+    return undefined;
+  }
+
+  return {
+    kind: 'aws_sms',
+    name,
+    channel: 'sms',
+    concurrency: parsed.data.CONCURRENCY,
+    callbackSecret: null,
+    region: parsed.data.REGION,
+    originationIdentity: parsed.data.ORIGINATION_IDENTITY,
+    messageType: parsed.data.MESSAGE_TYPE,
+    timeoutMs: parsed.data.TIMEOUT_MS,
+  };
+}
+
+/** The reader of each kind's settings. */
+const PROVIDER_PARSERS: Readonly<Record<ProviderKind, (
+  name: string,
+  env: NodeJS.ProcessEnv,
+  problems: string[],
+) => ProviderSettings | undefined>> = {
+  simulated: parseSimulatedProvider,
+  ses: parseSesProvider,
+  aws_sms: parseAwsSmsProvider,
+};
+
 /**
  * Reads one provider: its `PROVIDER_<NAME>_KIND` first, then the variables of that kind.
  *
@@ -615,17 +740,11 @@ function parseProvider(
 
   problems.push(...foreign);
 
-  const provider = kind.data === 'ses'
-    ? parseSesProvider(
-        name,
-        env,
-        problems,
-      )
-    : parseSimulatedProvider(
-        name,
-        env,
-        problems,
-      );
+  const provider = PROVIDER_PARSERS[kind.data](
+    name,
+    env,
+    problems,
+  );
 
   return foreign.length === 0 ? provider : undefined;
 }
@@ -882,8 +1001,22 @@ interface SesProviderSettings extends ProviderSettingsBase {
   readonly timeoutMs: number;
 }
 
+/** How one AWS End User Messaging SMS provider sends, read from `PROVIDER_<NAME>_*` with `KIND=aws_sms`. */
+interface AwsSmsProviderSettings extends ProviderSettingsBase {
+  readonly kind: 'aws_sms';
+  readonly channel: 'sms';
+  /** The AWS region of the AWS End User Messaging SMS endpoint, such as `eu-west-1`. */
+  readonly region: string;
+  /** The phone number, sender id or pool the texts are sent from, or one of their ids or ARNs. */
+  readonly originationIdentity: string;
+  /** Whether the texts are sent as `transactional` or `promotional`. */
+  readonly messageType: typeof SMS_MESSAGE_TYPES[number];
+  /** How long, in milliseconds, a connection and a request to the service may each take. */
+  readonly timeoutMs: number;
+}
+
 /** How one provider is built, by its `kind`. */
-type ProviderSettings = SimulatedProviderSettings | SesProviderSettings;
+type ProviderSettings = SimulatedProviderSettings | SesProviderSettings | AwsSmsProviderSettings;
 
 /** How the worker's webhook dispatcher runs, read from `WEBHOOK_*`. */
 interface WebhookDispatchSettings {
