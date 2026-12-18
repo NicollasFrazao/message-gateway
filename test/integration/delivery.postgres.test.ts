@@ -1140,3 +1140,198 @@ describe('delivery through the PostgreSQL outbox', () => {
     });
   });
 });
+
+/** A webhook of the account subscribed to `events` alone. */
+function subscribedWebhook(
+  id: string,
+  events: readonly string[],
+): Webhook {
+  return Webhook.create({
+    id,
+    accountId: ACCOUNT_ID,
+    url: `https://hooks.example.com/${id}`,
+    events,
+    secret: `whsec_${id}`,
+    now: ACCEPTED_AT,
+    allowLocalhost: false,
+  });
+}
+
+/** The webhook deliveries written for the message, as `webhook event status message-status`, in webhook order. */
+async function webhookDeliveriesOf(
+  pool: pg.Pool,
+  messageId: string,
+): Promise<string[]> {
+  const { rows } = await pool.query<{ delivery: string }>(
+    `SELECT webhook_id || ' ' || event_type || ' ' || status || ' ' || (payload #>> '{data,message,status}') AS delivery
+       FROM webhook_deliveries
+      WHERE message_id = $1
+      ORDER BY webhook_id, event_type`,
+    [messageId],
+  );
+
+  return rows.map((row) => row.delivery);
+}
+
+describe('delivery through the PostgreSQL outbox, with a message past its own expiresAt', () => {
+  // A webhook that receives the failure, and one that receives only a send the message never has.
+  const FAILED_ONLY = 'wh-expiry-failed';
+  const SENT_ONLY = 'wh-expiry-sent';
+
+  /** Creates the two webhooks of the account. */
+  async function addWebhooks(pool: pg.Pool): Promise<void> {
+    const webhooks = new PostgresWebhookRepository(pool);
+
+    await webhooks.create(
+      subscribedWebhook(
+        FAILED_ONLY,
+        ['message.failed'],
+      ),
+      10,
+    );
+
+    await webhooks.create(
+      subscribedWebhook(
+        SENT_ONLY,
+        ['message.sent'],
+      ),
+      10,
+    );
+  }
+
+  it('fails a message past its expiresAt before its first attempt, and writes one pending message.failed delivery to the subscribed webhook only', async () => {
+    await withCase(async ({
+      pool,
+      clock,
+      timer,
+      addQueued,
+      eventTypes,
+      statusOf,
+    }) => {
+      await addWebhooks(pool);
+
+      const [id = ''] = await addQueued(
+        1,
+        { expiresAt: new Date(ACCEPTED_AT.getTime() + 1000) },
+      );
+
+      const [claim] = await claimsOfEveryMessage(pool);
+      const providers = smsProviders();
+
+      clock.advance(1000);
+
+      expect(await deliverMessages(
+        deliveryDependencies({
+          pool,
+          clock,
+          timer,
+          providers,
+        }),
+        claim === undefined ? [] : [claim],
+      )).toEqual([{ kind: 'ack' }]);
+
+      expect(providers[0].calls).toEqual([]);
+      expect(await statusOf(id)).toBe('failed');
+
+      expect(await eventTypes(id)).toEqual([
+        'accepted',
+        'queued',
+        'failed',
+      ]);
+
+      const { rows: [event] } = await pool.query<{ reason: string }>(
+        'SELECT reason FROM message_events WHERE message_id = $1 ORDER BY seq DESC LIMIT 1',
+        [id],
+      );
+
+      expect(event?.reason).toBe('expired');
+
+      expect(await webhookDeliveriesOf(
+        pool,
+        id,
+      )).toEqual([`${FAILED_ONLY} message.failed pending failed`]);
+    });
+  });
+
+  it('fails a retried message once its expiresAt has passed, and writes one pending message.failed delivery to the subscribed webhook only', async () => {
+    await withCase(async ({
+      pool,
+      clock,
+      timer,
+      addQueued,
+      eventTypes,
+      statusOf,
+    }) => {
+      await addWebhooks(pool);
+
+      const [id = ''] = await addQueued(
+        1,
+        { expiresAt: new Date(ACCEPTED_AT.getTime() + 1000) },
+      );
+
+      const [claim] = await claimsOfEveryMessage(pool);
+      const providers = smsProviders([TRANSIENT]);
+
+      const dependencies = deliveryDependencies({
+        pool,
+        clock,
+        timer,
+        providers,
+      });
+
+      const [first] = await deliverMessages(
+        dependencies,
+        claim === undefined ? [] : [claim],
+      );
+
+      expect(first?.kind).toBe('retry_later');
+      expect(await statusOf(id)).toBe('queued');
+
+      expect(await webhookDeliveriesOf(
+        pool,
+        id,
+      )).toEqual([]);
+
+      clock.advance(1000);
+
+      expect(await deliverMessages(
+        dependencies,
+        claim === undefined
+          ? []
+          : [
+              {
+                ...claim,
+                attempts: 1,
+              },
+            ],
+      )).toEqual([{ kind: 'ack' }]);
+
+      expect(providers.map((provider) => provider.calls.length)).toEqual([
+        1,
+        0,
+      ]);
+
+      expect(await statusOf(id)).toBe('failed');
+
+      expect(await eventTypes(id)).toEqual([
+        'accepted',
+        'queued',
+        'sending',
+        'queued',
+        'failed',
+      ]);
+
+      const { rows: [event] } = await pool.query<{ reason: string }>(
+        'SELECT reason FROM message_events WHERE message_id = $1 ORDER BY seq DESC LIMIT 1',
+        [id],
+      );
+
+      expect(event?.reason).toBe('expired');
+
+      expect(await webhookDeliveriesOf(
+        pool,
+        id,
+      )).toEqual([`${FAILED_ONLY} message.failed pending failed`]);
+    });
+  });
+});
