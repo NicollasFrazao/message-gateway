@@ -4,7 +4,7 @@ import type {
   ProviderSendClaim,
   ProviderSendKey,
   ProviderSendOutcome,
-} from '../../src/infrastructure/provider-idempotency-store.js';
+} from './provider-idempotency-store.js';
 
 /** A send as the map keeps it, the in-memory row of `provider_idempotency_keys`. */
 interface StoredSend {

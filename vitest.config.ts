@@ -15,6 +15,7 @@ export default defineConfig({
         'src/migrate.ts',
         'src/create-account.ts',
         'src/maintenance.ts',
+        'src/smoke-aws.ts',
       ],
       reporter: [
         'text',

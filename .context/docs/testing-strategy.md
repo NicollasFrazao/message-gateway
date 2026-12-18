@@ -20,7 +20,7 @@ Vitest 5, three projects in `vitest.config.ts`:
 
 `npm test` runs all three; `npm run test:coverage` adds the V8 coverage gate: **80% on lines,
 branches, functions and statements** over `src/`. The entry points `src/api.ts`, `src/worker.ts`,
-`src/migrate.ts`, `src/create-account.ts` and `src/maintenance.ts` are excluded: they only wire tested parts together and
+`src/migrate.ts`, `src/create-account.ts`, `src/maintenance.ts` and `src/smoke-aws.ts` are excluded: they only wire tested parts together and
 start the process.
 
 Every acceptance criterion of #10 (partitions, retention, the hot queries at scale, the connection

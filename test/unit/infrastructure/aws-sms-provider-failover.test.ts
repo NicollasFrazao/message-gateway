@@ -14,7 +14,7 @@ import { deliverOne, FAILURE_RETRY_DELAY_MS } from '../../support/deliver-one.js
 import { FakeClock, testWebhookFanOut } from '../../support/fakes.js';
 import { InMemoryBreakerStore } from '../../support/in-memory-breaker-store.js';
 import { InMemoryDeliveryUnitOfWork } from '../../support/in-memory-delivery.js';
-import { InMemoryProviderIdempotencyStore } from '../../support/in-memory-provider-idempotency-store.js';
+import { InMemoryProviderIdempotencyStore } from '../../../src/infrastructure/in-memory-provider-idempotency-store.js';
 import { ACCEPTED_AT, newMessage } from '../../support/messages.js';
 
 /** A timer whose every wait is over at once: the simulated backup's latency is 0. */

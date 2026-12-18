@@ -33,6 +33,7 @@ src/
   migrate.ts       entry point of `npm run migrate`                          imports config, infrastructure
   create-account.ts entry point of `npm run account:create`                  imports everything it wires
   maintenance.ts   entry point of `npm run maintenance`                      imports everything it wires
+  smoke-aws.ts     entry point of `npm run smoke:aws`, opt-in                imports config, infrastructure
 ```
 
 See "What exists today" below for what each layer holds so far. The rules below hold for every
@@ -47,7 +48,7 @@ Checked by `npm run check:architecture` (dependency-cruiser, `.dependency-cruise
 | `domain-imports-nothing` | The message rules are testable in microseconds and cannot depend on I/O by accident. |
 | `application-imports-only-domain` | Use cases depend on interfaces (ports), so persistence, providers and time are swappable and visible in one place. |
 | `adapters-do-not-import-each-other` | `src/http/` and `src/worker/` reach `src/infrastructure/` only through what the composition roots `src/api.ts` and `src/worker.ts` hand them. |
-| `config-only-in-composition-roots` | The environment is read in one place, once, at startup. The roots are `src/api.ts`, `src/worker.ts`, `src/migrate.ts`, `src/create-account.ts` and `src/maintenance.ts`. |
+| `config-only-in-composition-roots` | The environment is read in one place, once, at startup. The roots are `src/api.ts`, `src/worker.ts`, `src/migrate.ts`, `src/create-account.ts`, `src/maintenance.ts` and `src/smoke-aws.ts`. |
 | `no-circular` | A cycle makes module load order matter. Type-only imports count too. |
 | `redis-only-in-infrastructure` | `ioredis` is an adapter detail: the rest of `src/` reaches Redis through the `RateLimiter` port and the `redis` probe. |
 | `pg-only-in-infrastructure` | `pg` is an adapter detail: the rest of `src/` reaches PostgreSQL through the application's ports and the database probe ([ADR 0012](adr/0012-postgresql-through-pg-and-plain-sql-without-an-orm.md)). |
@@ -256,6 +257,21 @@ stubbed `AwsSmsProvider` and a simulated `sms_backup`.
   holds the lock, writes each `maintenanceWarnings` line on stderr, exits 0 either way, and closes
   the pool. Excluded from coverage, a knip entry point through its script, and one of
   dependency-cruiser's `COMPOSITION_ROOTS`, like `src/create-account.ts`.
+- `src/smoke-aws.ts` is the entry point of `npm run smoke:aws -- --email <provider>:<address> --sms
+  <provider>:<number>`, which the owner runs by hand against a real AWS account; it is in neither CI
+  nor the gate. It hands `loadConfig().providers`, the real SDK clients (`awsSmokeClients`), the
+  UUID generator and the system clock to `runAwsSmoke` (`src/infrastructure/providers/aws-smoke.ts`)
+  and exits with the code it returns. `runAwsSmoke` checks every target before it sends anything:
+  the arguments, the configuration, that each named provider is configured, of a real kind and of
+  the option's channel, and that the SDK's default chain resolves credentials in each region (a
+  `CredentialsProviderError` is reported as "no AWS credentials found in the default chain
+  (environment, profile or role)"). It then builds `SesEmailProvider` and `AwsSmsProvider` as the
+  worker does, over an `InMemoryProviderIdempotencyStore` and a fresh idempotency key per send, so it
+  needs no database and never replays an earlier run, and prints each accepted `MessageId`, or the
+  answer and its reason. Credentials are resolved by the SDK and never printed. Excluded from
+  coverage (`runAwsSmoke` is unit tested with stubbed clients), a knip entry point through its
+  script (so `knip.json` does not repeat it), and one of
+  dependency-cruiser's `COMPOSITION_ROOTS`.
 - `src/worker.ts` reads the configuration, opens the pool (`WORKER_DATABASE_POOL_SIZE` connections
   on `DATABASE_URL`), builds each provider by its kind (`buildProvider`, a `switch` on
   `settings.kind`): a `simulated` one is a `SimulatedProvider` with the one `FetchCallbackSender`

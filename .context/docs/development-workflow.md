@@ -77,6 +77,7 @@ REDIS_URL='unix:///var/run/redis/redis.sock?db=2' npm run start:api
 | Lint the OpenAPI document | `npm run lint:openapi` |
 | Regenerate the agent surfaces | `npm run export:context` |
 | Run maintenance once: partitions ahead, retention, key expiry (idempotent; the worker runs it hourly) | `npm run maintenance` |
+| Check the real AWS providers end to end, by hand: one e-mail and one SMS, each `MessageId` printed (needs AWS credentials, costs a message, never in CI; see the README's "Real providers on AWS") | `npm run smoke:aws -- --email <provider>:<verified address> --sms <provider>:<verified number>` |
 
 Before committing, the full gate in [development-conventions.md](development-conventions.md#quality-gate).
 

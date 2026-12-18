@@ -15,6 +15,7 @@
     "migrate": "tsx src/migrate.ts",
     "account:create": "tsx src/create-account.ts",
     "maintenance": "tsx src/maintenance.ts",
+    "smoke:aws": "tsx src/smoke-aws.ts",
     "lint": "eslint . --max-warnings 0",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
