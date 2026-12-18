@@ -158,12 +158,14 @@ interface Registered {
 
 /** The dispatcher over the real queue, reader, signatures and sender, on the test's clock. */
 function dispatcher(): () => Promise<ConsumeSummary> {
+  const timer = new ManualTimer();
+
   const queue = new PostgresWebhookDeliveryQueue(
     pool,
     {
       ...QUEUE_TIMING,
       clock,
-      timer: new ManualTimer(),
+      timer,
     },
   );
 
@@ -194,9 +196,14 @@ function dispatcher(): () => Promise<ConsumeSummary> {
     },
   };
 
-  // One round claims every due delivery as one batch, then stops once their verdicts are settled.
+  // One round claims every due delivery as one batch, then stops once their verdicts are settled; a
+  // round that finds nothing due stops at its first idle poll.
   return async () => {
     const controller = new AbortController();
+
+    void timer.waitingFor(QUEUE_TIMING.pollIntervalMs).then(() => {
+      controller.abort();
+    });
 
     return queue.consume(
       (claimed) => {
@@ -492,7 +499,15 @@ describe('webhooks end to end, from a submission to the receiver and back throug
 
     expect(await round()).toMatchObject({ acked: bCount });
 
+    // Past the 24-hour window, a final round finds nothing left to claim.
     clock.advance(WEBHOOK_DELIVERY_DEADLINE_MS + 1000);
+
+    expect(await round()).toEqual({
+      acked: 0,
+      retried: 0,
+      released: 0,
+      lostLeases: 0,
+    });
 
     const settled = await deliveries();
 
