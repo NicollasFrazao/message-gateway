@@ -51,6 +51,7 @@ Checked by `npm run check:architecture` (dependency-cruiser, `.dependency-cruise
 | `no-circular` | A cycle makes module load order matter. Type-only imports count too. |
 | `redis-only-in-infrastructure` | `ioredis` is an adapter detail: the rest of `src/` reaches Redis through the `RateLimiter` port and the `redis` probe. |
 | `pg-only-in-infrastructure` | `pg` is an adapter detail: the rest of `src/` reaches PostgreSQL through the application's ports and the database probe ([ADR 0012](adr/0012-postgresql-through-pg-and-plain-sql-without-an-orm.md)). |
+| `aws-sdk-only-in-infrastructure` | `@aws-sdk/*` is an adapter detail: the rest of `src/` reaches a real provider through the `Provider` port. See [Real providers](#real-providers). |
 | `no-orphans`, `not-to-unresolvable`, `no-dev-dependencies-in-src`, `src-does-not-import-tests` | Dead modules, broken imports, production code that needs a devDependency, and tests leaking into the build. |
 
 ## What exists today
@@ -60,7 +61,7 @@ Checked by `npm run check:architecture` (dependency-cruiser, `.dependency-cruise
 | `src/domain/` | The rules of delivery and the account, as pure code (below) |
 | `src/application/` | The ports and the account use cases (below) |
 | `src/worker/` | Nothing yet: the drain's loop is `lease-consumer.ts` in `src/infrastructure/`, and `src/worker.ts` wires it to `deliverMessages` |
-| `src/infrastructure/` | The `pg` pool, the database probe, the migration runner, the PostgreSQL repositories, the Redis client and probe (`redis.ts`), the token bucket (`redis-rate-limiter.ts`), the circuit breakers (`redis-breaker-store.ts`), the `EVALSHA` runner both share (`redis-script.ts`), the in-process counters (`in-process-metrics.ts`, exposed nowhere yet: TD-11), the database maintenance (`postgres-database-maintenance.ts`), the `node:crypto` adapters (`crypto-key-generator.ts`, `hmac-callback-signatures.ts`, and `hmac-webhook-signatures.ts`, which delegates to `src/webhook-verify.ts`), the webhook destination guard (`dns-webhook-destination-guard.ts`) and the webhook sender (`http-webhook-sender.ts`, `HttpWebhookSender` over `node:http` and `node:https`: one `timeoutMs` for connecting and the status line, no redirect followed, the body discarded past 64 KiB, and a custom `lookup` that refuses a blocked address at connect time), both over the private and reserved ranges of `blocked-addresses.ts`, and the system clock |
+| `src/infrastructure/` | The `pg` pool, the database probe, the migration runner, the PostgreSQL repositories, the Redis client and probe (`redis.ts`), the token bucket (`redis-rate-limiter.ts`), the circuit breakers (`redis-breaker-store.ts`), the `EVALSHA` runner both share (`redis-script.ts`), the in-process counters (`in-process-metrics.ts`, exposed nowhere yet: TD-11), the database maintenance (`postgres-database-maintenance.ts`), the `node:crypto` adapters (`crypto-key-generator.ts`, `hmac-callback-signatures.ts`, and `hmac-webhook-signatures.ts`, which delegates to `src/webhook-verify.ts`), the webhook destination guard (`dns-webhook-destination-guard.ts`) and the webhook sender (`http-webhook-sender.ts`, `HttpWebhookSender` over `node:http` and `node:https`: one `timeoutMs` for connecting and the status line, no redirect followed, the body discarded past 64 KiB, and a custom `lookup` that refuses a blocked address at connect time), both over the private and reserved ranges of `blocked-addresses.ts`, the simulated providers and the first real one, `SesEmailProvider`, over the `idempotent-send.ts` helper (see [Real providers](#real-providers)), and the system clock |
 | `src/http/` | The Fastify app, the API conventions and the routes (below) |
 
 ### The domain
@@ -143,6 +144,68 @@ or a `Uint8Array`. The gateway's adapter of the `WebhookSignatures` port, `hmacW
 `src/infrastructure/hmac-webhook-signatures.ts`, delegates to its `sign`, so the dispatcher and its
 receivers share one implementation of the format. Nothing in `src/` imports `verify`, so the file is
 an entry point for dependency-cruiser's `no-orphans` and for knip.
+
+### Real providers
+
+A real provider adapter implements the same `Provider` port as the simulated ones, in
+`src/infrastructure/providers/`. None is wired yet: `src/worker.ts` builds only simulated providers
+until `PROVIDER_<NAME>_KIND` selects one (#144). Nothing in the tests calls AWS: the SES tests stub
+the client.
+
+- **`idempotent-send.ts`**, `IdempotentSend`, makes a real provider idempotent by
+  `ProviderRequest.idempotencyKey` over the provider idempotency store
+  (`ProviderIdempotencyStore`, `provider_idempotency_keys`, see [Database](#database)), for a
+  provider API that takes no idempotency token of its own. `send(idempotencyKey, call)` claims the
+  key for `claimTtlMs`, on the injected `Clock`, and then:
+  - a settled key answers its stored `accepted` or `permanent_error` without a call;
+  - a claim another worker holds answers `transient_error` `send_in_progress`, without a call;
+  - a free key, or one whose claim expired, is the caller's, who calls the provider: `accepted` and
+    `permanent_error` are settled, `transient_error`, `timeout` and `rate_limited` released, so a
+    retry with the same key calls again;
+  - a call that throws releases its claim, and the error is rethrown; a claim that throws is
+    rethrown with nothing sent;
+  - a settle or a release that throws after the call goes to `onStoreError`, and the provider's
+    answer is still returned: the send happened, and the claim expires by itself;
+  - an overlapping `send` of the same key in the same instance joins the promise in flight, as
+    `SimulatedProvider` does, rather than answering `send_in_progress`, a `transient_error` that
+    would count against the breaker.
+
+  A `timeout` is released though the provider may have sent: the retry may send twice, the at least
+  once of [ADR 0007](adr/0007-at-least-once-delivery-with-idempotent-processing.md).
+- **`ses-email-provider.ts`**, `SesEmailProvider`, delivers e-mail through Amazon SES with the API v2
+  `SendEmail` (`@aws-sdk/client-sesv2`), through an `IdempotentSend` whose claims hold for the
+  request timeout plus a margin of 5 s. It sends `FromEmailAddress`, the recipient as the one
+  `ToAddresses`, a `Simple` content of `Subject`, `Body.Text` and `Body.Html` when the content has
+  one, all in UTF-8, and `ConfigurationSetName` when one is set. The `MessageId` SES answers is the
+  provider message id; an answer without one is `transient_error` `ses_missing_message_id`. A request
+  of another channel is `permanent_error` `unsupported_channel`, without a claim. Its client comes
+  from `createSesClient({ region, timeoutMs })`: the SDK's own retries off (`maxAttempts: 1`), since
+  delivery's retry policy and the breakers own the retries; `timeoutMs` as the connection and the
+  request timeout, with `throwOnRequestTimeout` so a late request fails rather than only being
+  logged; and no credentials, so the SDK takes them from its default chain only. The client is
+  injected as `SesSendClient`, its one `send`, so the tests stub it.
+- **`mapSesError(error, now)`**, pure, turns what the client threw into an answer, or `undefined` for
+  an error the provider rethrows:
+
+  | SES error | Answer |
+  | --- | --- |
+  | `MessageRejected` | `permanent_error` `ses_message_rejected` |
+  | `BadRequestException` | `permanent_error` `ses_bad_request` |
+  | `TooManyRequestsException` | `rate_limited`, `retryAt` one second after `now` |
+  | `LimitExceededException` | `transient_error` `ses_limit_exceeded` |
+  | `AccountSuspendedException` | `transient_error` `ses_account_suspended` |
+  | `SendingPausedException` | `transient_error` `ses_sending_paused` |
+  | `MailFromDomainNotVerifiedException` | `transient_error` `ses_mail_from_domain_not_verified` |
+  | `NotFoundException` (the configuration set) | `transient_error` `ses_configuration_set_not_found` |
+  | `AccessDeniedException`, `UnrecognizedClientException`, `InvalidClientTokenId`, `ExpiredTokenException`, `CredentialsProviderError` | `transient_error` `ses_credentials_rejected` |
+  | `TimeoutError`, `RequestTimeout`, `AbortError`, or the code `ETIMEDOUT` or `ESOCKETTIMEDOUT` | `timeout`: SES may have sent |
+  | any other service error with `$metadata.httpStatusCode` ≥ 500 | `transient_error` `ses_server_error` |
+  | any other service error (with `$metadata`) | `transient_error` `ses_unexpected_error`: an unknown answer never fails a message for good |
+  | anything else, such as a refused connection | `undefined`: rethrown, a breaker failure and the row retried after `failureRetryDelayMs` |
+
+  The faults of the account (quota, suspension, paused sending, an unverified domain, a missing
+  configuration set, rejected credentials) are `transient_error` rather than `permanent_error`: they
+  are not the message's fault, so the breaker opens and the route fails over to the next provider.
 
 ## Composition roots
 
@@ -523,7 +586,7 @@ submission path, the idempotency keys and the maintenance lock through PgBouncer
 | `webhooks` | `013_webhooks.sql` | `id` (1 to 128, primary key), `account_id` → `accounts`, `url` (1 to 2048, normalised), `events` (a non-empty `text[]`, or null for every event type), `enabled`, `secret`, `previous_secret` and `previous_secret_expires_at` (both set or both null: the overlap of a rotation), `version` ≥ 1 (the fence of conditional writes), `created_at`, `updated_at`, `deleted_at` (soft delete); indexed by (`account_id`, `created_at`, `id`) `WHERE deleted_at IS NULL`, which serves the list, the count under the limit of 10 live webhooks per account and the lookup by account. `PostgresWebhookRepository` takes a per-account `pg_advisory_xact_lock` before counting and inserting, so concurrent creates never pass the limit; a transaction lock, as a session lock would leak behind PgBouncer in transaction mode |
 | `webhook_deliveries` | `015_webhook_deliveries.sql`, `018_webhook_delivery_manual_attempts.sql` | One row per status event and receiving webhook, written by the fan-out in the event's transaction, and its `pending` rows set to `cancelled` with the reason `webhook_deleted` when its webhook is deleted: `id` (1 to 128, primary key), `account_id`, `webhook_id` → `webhooks`, `event_id` (1 to 128, the same for every webhook of one event), `event_type` (`message.*`), `message_id` and `message_created_at` **without a foreign key** to the partitioned `messages`, so a month's partition can still be dropped, `payload` (`jsonb`, the snake_case body), `attempts` ≥ 0, `available_at`, `status` (`pending`, `delivered`, `failed` or `cancelled`, default `pending`), `last_status_code`, `reason`, `locked_until` and `claim_token` (both set or both null, as on the outbox since `010`), `attempt_limit` (nullable, ≥ 1, the highest attempt number a manual attempt allows; `NULL` means `WEBHOOK_MAX_ATTEMPTS`) and `deadline_at` (nullable, the deadline a manual attempt sets; `NULL` means `created_at` plus 24 hours), both since 018 ([ADR 0019](adr/0019-webhook-delivery-retries-classified-by-response-under-a-24-hour-deadline.md)), `created_at`, `updated_at`; indexed by (`available_at`) `WHERE status = 'pending'`, the dispatcher's drain, and by (`webhook_id`, `created_at`, `id`), which the cancel on delete reads and the API's list walks backwards. Not partitioned and outside the retention yet (TD-16) |
 | `webhook_delivery_attempts` | `017_webhook_delivery_attempts.sql` | One row per post of a webhook delivery, written in the transaction that settles or requeues it and only when that claim held: `delivery_id` → `webhook_deliveries`, `attempt` ≥ 1 (the delivery's `attempts` once this one is counted), primary key (`delivery_id`, `attempt`), `at`, `status_code` (null when no answer arrived), `reason` (null on success, else `http_<code>`, `timeout`, `connection_error` or `blocked_address`, [ADR 0019](adr/0019-webhook-delivery-retries-classified-by-response-under-a-24-hour-deadline.md)), `duration_ms` ≥ 0. No index for the 24-hour deadline: the dispatcher reads `created_at` from the row it claimed. Not partitioned and outside the retention yet (TD-16) |
-| `provider_idempotency_keys` | `019_provider_idempotency_keys.sql` | One row per send to a real provider, by provider and idempotency key (#142, plan on #128): `provider` (a configured provider name), `idempotency_key` (1 to 255, `messageId:attempt`), primary key (`provider`, `idempotency_key`), `status` (`claimed`, `accepted` or `permanent_error`), `provider_message_id` (1 to 256, set only when `accepted`) and `reason` (1 to 256, set only when `permanent_error`), `claimed_at` and `claim_expires_at` (later than `claimed_at`). Written by `PostgresProviderIdempotencyStore` outside any delivery transaction, one statement per operation: `claim` inserts the row, or takes over a claim expired at its time, in one `INSERT … ON CONFLICT DO UPDATE … WHERE`, so of two concurrent claims exactly one wins, and otherwise reports the claim `in_flight` or the `settled` answer to replay; `settle` and `release` (a delete) act only while the row is still `claimed` at the caller's `claimed_at`, the fence of a claim taken over. No other index: every statement reads one row by its key. Nothing uses it yet; the real provider adapters wire it in #143 |
+| `provider_idempotency_keys` | `019_provider_idempotency_keys.sql` | One row per send to a real provider, by provider and idempotency key (#142, plan on #128): `provider` (a configured provider name), `idempotency_key` (1 to 255, `messageId:attempt`), primary key (`provider`, `idempotency_key`), `status` (`claimed`, `accepted` or `permanent_error`), `provider_message_id` (1 to 256, set only when `accepted`) and `reason` (1 to 256, set only when `permanent_error`), `claimed_at` and `claim_expires_at` (later than `claimed_at`). Written by `PostgresProviderIdempotencyStore` outside any delivery transaction, one statement per operation: `claim` inserts the row, or takes over a claim expired at its time, in one `INSERT … ON CONFLICT DO UPDATE … WHERE`, so of two concurrent claims exactly one wins, and otherwise reports the claim `in_flight` or the `settled` answer to replay; `settle` and `release` (a delete) act only while the row is still `claimed` at the caller's `claimed_at`, the fence of a claim taken over. No other index: every statement reads one row by its key. `IdempotentSend` claims, settles and releases its rows around each call of a real provider ([Real providers](#real-providers)); no worker uses one until #144 wires them |
 
 `accounts` and `api_keys` are small, so they keep a plain primary key and are not partitioned.
 `messages` and `message_events` are partitioned by month (below). `outbox` and `message_batches`
