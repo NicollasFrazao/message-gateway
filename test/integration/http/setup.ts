@@ -87,6 +87,8 @@ interface IntegrationAppOptions {
   maxQueueLagSeconds?: number;
   /** Tells whether a webhook URL may be called; one that allows every host, without resolving it, when left out. */
   guard?: WebhookDestinationGuard;
+  /** Whether a webhook may be registered at `http://localhost`, as in development; refused when left out. */
+  allowLocalhost?: boolean;
 }
 
 /**
@@ -193,7 +195,7 @@ export async function integrationApp(
       clock: options.clock ?? systemClock,
       ids: uuidIdGenerator,
       keys: cryptoKeyGenerator,
-      urlRules: { allowLocalhost: false },
+      urlRules: { allowLocalhost: options.allowLocalhost ?? false },
     }),
     webhookDeliveries: webhookDeliveryUseCases({
       webhooks,

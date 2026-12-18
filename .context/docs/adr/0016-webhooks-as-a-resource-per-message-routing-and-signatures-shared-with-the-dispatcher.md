@@ -154,3 +154,11 @@ So the webhooks sign through a port of their own, `WebhookSignatures`, built in 
   **deleted webhook**, whose deliveries are a 404 as an unknown id is. A retryable failure of the
   manual post fails the delivery again rather than starting a new retry schedule, so a client cannot
   turn one request into a day of retries against a receiver that is down.
+
+## How it is proven
+
+| Claim | Test |
+| --- | --- |
+| Every status event reaches each webhook that receives it once, none duplicated and none missing, and every delivery ends `delivered`, `failed` or `cancelled`: a 2xx delivered, a 503 retried then delivered, a 400 failed as `http_400`, a deleted webhook's rows `cancelled` as `webhook_deleted`; every delivered body verifies with `verify` of `src/webhook-verify.ts`; a manual attempt delivers a failed one with its second attempt row | `test/integration/webhooks-end-to-end.test.ts`, from `POST /v1/messages` through the drain, the provider callbacks and the dispatcher to a local receiver (#141, dated 2026-12-18) |
+| The deliveries are listed and read with their attempts through the API, and the manual attempt is allowed only from `failed` and never for a deleted webhook | `test/integration/http/webhook-deliveries.test.ts` |
+| The repositories and the queue behave alike in PostgreSQL and in memory | the contract suite: `test/contract/webhook-repository.contract.ts`, `webhook-delivery-queue.contract.ts`, `webhook-delivery-repository.contract.ts` and `webhook-scope.ts` |
