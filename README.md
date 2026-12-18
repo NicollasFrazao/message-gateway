@@ -41,6 +41,54 @@ curl -i -H "Authorization: Bearer mgw_..." -H "Idempotency-Key: $(uuidgen)" \
 # every message answers expires_at, its effective deadline
 ```
 
+### Real providers on AWS
+
+Every provider is simulated unless its `PROVIDER_<NAME>_KIND` says otherwise. To send e-mail through
+Amazon SES and SMS through AWS End User Messaging SMS, give the providers of those channels a real
+kind and its settings (see [Configuration](#configuration)), for example:
+
+```bash
+export PROVIDER_EMAIL_PRIMARY_KIND=ses
+export PROVIDER_EMAIL_PRIMARY_REGION=eu-west-1
+export PROVIDER_EMAIL_PRIMARY_FROM_ADDRESS=noreply@example.com   # verified in SES
+export PROVIDER_SMS_PRIMARY_KIND=aws_sms
+export PROVIDER_SMS_PRIMARY_REGION=eu-west-1
+export PROVIDER_SMS_PRIMARY_ORIGINATION_IDENTITY=+15550100       # a number, sender id or pool of the account
+```
+
+What the AWS account owner sets up first:
+
+- **SES**: the sender address or its domain verified in the region. While the account is in the SES
+  sandbox, every recipient must be verified too, and sending is capped.
+- **AWS End User Messaging SMS**: an origination identity (a phone number, sender id or pool) in the
+  region. While the account is in the SMS sandbox, every destination number must be verified.
+- **Credentials**: a least-privilege IAM role (or user) that allows only `ses:SendEmail` and
+  `sms-voice:SendTextMessage`, reached through the SDK's default chain (the environment, a profile
+  of the shared files, or the instance or task role). The gateway never takes AWS keys in its own
+  settings.
+- **Cost**: an AWS Budgets alert on the account, since every send through a real provider is billed.
+
+A message sent through a real provider stays `sent` once the provider accepts it: its `delivered`
+or `failed` status events from AWS are not received yet, so only a simulated provider's callbacks
+move a message past `sent` today.
+
+Before routing traffic to them, check both providers by hand with the opt-in smoke script, which
+sends one e-mail and one SMS and prints each provider's name and `MessageId`:
+
+```bash
+npm run smoke:aws -- --email email_primary:ana@example.com --sms sms_primary:+5511987654321
+# email_primary (email) accepted: MessageId 0102018f...
+# sms_primary (sms) accepted: MessageId 5f1c...
+```
+
+Either part may be left out. The script reads the same configuration as the worker, through
+`loadConfig`, and needs no database: each send carries a fresh idempotency key over an in-memory
+idempotency store. It exits 1, with the reason, when a named provider is not configured or is
+simulated, a setting is missing (the variable is named), the default chain finds no AWS
+credentials, or a send answers anything other than `accepted` (the answer and its reason are
+printed). It never prints credentials. It costs a message each run, so it is in neither CI nor
+`npm run gate`.
+
 ## Configuration
 
 Read from the environment and validated at startup by `src/config.ts`; an invalid value stops the

@@ -3,7 +3,7 @@ import type { ProviderResponse } from '../../../src/application/ports.js';
 import type { ProviderSendKey } from '../../../src/infrastructure/provider-idempotency-store.js';
 import { IdempotentSend } from '../../../src/infrastructure/providers/idempotent-send.js';
 import { deferred, FakeClock } from '../../support/fakes.js';
-import { InMemoryProviderIdempotencyStore } from '../../support/in-memory-provider-idempotency-store.js';
+import { InMemoryProviderIdempotencyStore } from '../../../src/infrastructure/in-memory-provider-idempotency-store.js';
 
 const KEY = 'msg-1:1';
 const CLAIM_TTL_MS = 15_000;

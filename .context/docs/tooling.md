@@ -27,6 +27,7 @@ scaffoldVersion: "2.0.0"
 | `migrate`, `start:api`, `start:worker` | `tsx` on `src/migrate.ts`, `src/api.ts`, `src/worker.ts` | — |
 | `account:create` | `tsx src/create-account.ts --name <name>` | — |
 | `maintenance` | `tsx src/maintenance.ts` | creates the monthly partitions of `messages` and `message_events` for the current UTC month and the three after it; idempotent, prints a `blocked:` line on stderr for a month whose rows sit in a default partition and still exits 0 ([ADR 0011](adr/0011-monthly-partitions-and-retention-by-dropping-partitions.md)) |
+| `smoke:aws` | `tsx src/smoke-aws.ts --email <provider>:<verified address> --sms <provider>:<verified number>` | a real provider that cannot send: sends one e-mail and one SMS through the named `ses` and `aws_sms` providers of the configuration, with the default AWS credential chain, and prints each provider's name and `MessageId`; exits 1 with the reason on an unknown or simulated provider, a missing setting, no AWS credentials, or an answer other than `accepted`. Opt-in, run by the owner against a real AWS account, and in neither CI nor `gate`: each run costs a message |
 
 ## ESLint (`eslint.config.js`)
 

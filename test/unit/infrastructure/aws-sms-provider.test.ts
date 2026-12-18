@@ -14,7 +14,7 @@ import {
   createSmsClient,
 } from '../../../src/infrastructure/providers/aws-sms-provider.js';
 import { deferred, FakeClock } from '../../support/fakes.js';
-import { InMemoryProviderIdempotencyStore } from '../../support/in-memory-provider-idempotency-store.js';
+import { InMemoryProviderIdempotencyStore } from '../../../src/infrastructure/in-memory-provider-idempotency-store.js';
 
 const TIMEOUT_MS = 10_000;
 /** The request timeout plus the provider's margin of 5 s. */
