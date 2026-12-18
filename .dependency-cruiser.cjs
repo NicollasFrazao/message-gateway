@@ -57,6 +57,13 @@ module.exports = {
       to: { path: 'node_modules/(pg|pg-[^/]+)/' },
     },
     {
+      name: 'aws-sdk-only-in-infrastructure',
+      severity: 'error',
+      comment: 'AWS is an adapter detail: the rest of src/ reaches a real provider through the Provider port.',
+      from: { path: '^src/', pathNot: '^src/infrastructure/' },
+      to: { path: 'node_modules/@aws-sdk/' },
+    },
+    {
       name: 'src-does-not-import-tests',
       severity: 'error',
       from: { path: '^src/' },
