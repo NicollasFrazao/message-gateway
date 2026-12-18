@@ -1,7 +1,7 @@
 import type {
+  BatchedDeletion,
   Clock,
   DatabaseMaintenance,
-  IdempotencyKeyExpiry,
   MonthlyPartitionOutcome,
   PartitionDropOutcome,
 } from './ports.js';
@@ -18,6 +18,9 @@ const YEAR_DIGITS = 4;
 /** How long an idempotency key is kept: a retry after that is a new request (ADR 0005). */
 const IDEMPOTENCY_KEY_LIFETIME_MS = 86_400_000;
 
+/** How long a delivered webhook delivery is kept, with its attempts, once it was delivered: 30 days. */
+const DELIVERED_WEBHOOK_DELIVERY_RETENTION_MS = 2_592_000_000;
+
 /** What a maintenance run did, and what it could not do. */
 export interface MaintenanceReport {
   readonly status: 'ran';
@@ -29,7 +32,9 @@ export interface MaintenanceReport {
   readonly retention: readonly PartitionDropOutcome[];
   /** The retention outcomes that are not `dropped`: months kept past the retention, for now. */
   readonly kept: readonly PartitionDropOutcome[];
-  readonly idempotencyKeys: IdempotencyKeyExpiry;
+  readonly idempotencyKeys: BatchedDeletion;
+  /** The webhook deliveries delivered more than 30 days ago, deleted with their attempts. */
+  readonly webhookDeliveries: BatchedDeletion;
 }
 
 /** A maintenance run that did nothing, because another instance was running one. */
@@ -40,7 +45,7 @@ export interface MaintenanceBusy {
 /** What `runMaintenance` needs. */
 export interface MaintenanceDependencies {
   readonly maintenance: DatabaseMaintenance;
-  /** What the current month and the age of an idempotency key are read from. */
+  /** What the current month and the age of an idempotency key or a delivered webhook delivery are read from. */
   readonly clock: Clock;
   /** How many months of messages are kept, the current month included; a positive integer. */
   readonly retentionMonths: number;
@@ -136,16 +141,17 @@ export function oldestRetainedMonth(
 }
 
 /**
- * Prepares the months ahead, drops the months past the retention and expires old idempotency keys,
- * unless another instance is doing it at the same moment.
+ * Prepares the months ahead, drops the months past the retention, expires old idempotency keys and
+ * deletes old delivered webhook deliveries, unless another instance is doing it at the same moment.
  *
  * @remarks
  * Safe to run any number of times, at any moment, from any number of instances: one runs and the
  * others answer `busy`. Partitions are ensured from the current UTC month through the three after it;
  * partitions of months before the `retentionMonths` most recent ones are dropped whole; idempotency
- * keys older than 24 hours are deleted. A month the database reports as blocked, referenced or locked
- * is returned in `blocked` or `kept` instead of failing the run, so one stuck month never keeps the
- * rest of the work from being done.
+ * keys older than 24 hours are deleted; webhook deliveries delivered more than 30 days ago are deleted
+ * with their attempts, while pending, failed and cancelled ones are kept whatever their age. A month
+ * the database reports as blocked, referenced or locked is returned in `blocked` or `kept` instead of
+ * failing the run, so one stuck month never keeps the rest of the work from being done.
  *
  * @throws {@link RangeError} When `retentionMonths` is not a positive integer.
  * @throws Whatever the maintenance port throws when the database cannot be reached.
@@ -173,6 +179,9 @@ export async function runMaintenance(
     const keysCreatedBefore = new Date(now.getTime() - IDEMPOTENCY_KEY_LIFETIME_MS);
     const idempotencyKeys = await maintenance.expireIdempotencyKeys(keysCreatedBefore);
 
+    const deliveredBefore = new Date(now.getTime() - DELIVERED_WEBHOOK_DELIVERY_RETENTION_MS);
+    const webhookDeliveries = await maintenance.deleteDeliveredWebhookDeliveries(deliveredBefore);
+
     return {
       status: 'ran',
       partitions,
@@ -180,6 +189,7 @@ export async function runMaintenance(
       retention,
       kept: retention.filter((outcome) => outcome.status !== 'dropped'),
       idempotencyKeys,
+      webhookDeliveries,
     };
   });
 

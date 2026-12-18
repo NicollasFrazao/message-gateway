@@ -559,6 +559,184 @@ describe('idempotency key expiry', () => {
   });
 });
 
+/** Inserts a webhook of `accountId` with raw SQL and gives its id. */
+async function insertWebhook(
+  db: pg.Pool,
+  accountId: string,
+): Promise<string> {
+  const id = `wh-${randomUUID()}`;
+
+  await db.query(
+    "INSERT INTO webhooks (id, account_id, url, secret) VALUES ($1, $2, 'https://example.com/hooks', 'whsec_secret')",
+    [
+      id,
+      accountId,
+    ],
+  );
+
+  return id;
+}
+
+/** A webhook delivery to seed: its id, status and how many days ago it was last updated. */
+interface SeededDelivery {
+  readonly id: string;
+  readonly status: 'pending' | 'delivered' | 'failed' | 'cancelled';
+  readonly ageDays: number;
+}
+
+/** Inserts `delivery` for `webhookId` with raw SQL, created and last updated `ageDays` ago, with one attempt row. */
+async function insertDelivery(
+  db: pg.Pool,
+  webhookId: string,
+  delivery: SeededDelivery,
+): Promise<void> {
+  const at = new Date(NOW.getTime() - (delivery.ageDays * 24 * 60 * 60 * 1000));
+
+  await db.query(
+    `INSERT INTO webhook_deliveries (id, account_id, webhook_id, event_id, event_type, message_id,
+                                     message_created_at, payload, attempts, available_at, status,
+                                     created_at, updated_at)
+     VALUES ($1, 'acct', $2, $3, 'message.delivered', $4, $5, '{"id":"evt"}', 1, $5, $6, $5, $5)`,
+    [
+      delivery.id,
+      webhookId,
+      `evt-${delivery.id}`,
+      `msg-${delivery.id}`,
+      at,
+      delivery.status,
+    ],
+  );
+
+  await db.query(
+    `INSERT INTO webhook_delivery_attempts (delivery_id, attempt, at, status_code, duration_ms)
+     VALUES ($1, 1, $2, 200, 12)`,
+    [
+      delivery.id,
+      at,
+    ],
+  );
+}
+
+describe('delivered webhook delivery cleanup', () => {
+  it('deletes the deliveries delivered more than 30 days ago with their attempts, in batches, and keeps every other', async () => {
+    await withScratchDatabase(
+      pool,
+      async (scratch) => {
+        await migrate(scratch);
+
+        const webhookId = await insertWebhook(
+          scratch,
+          await insertAccount(scratch),
+        );
+
+        const deliveries: SeededDelivery[] = [
+          {
+            id: 'delivered-31d',
+            status: 'delivered',
+            ageDays: 31,
+          },
+          {
+            id: 'delivered-45d',
+            status: 'delivered',
+            ageDays: 45,
+          },
+          {
+            id: 'delivered-400d',
+            status: 'delivered',
+            ageDays: 400,
+          },
+          {
+            id: 'delivered-29d',
+            status: 'delivered',
+            ageDays: 29,
+          },
+          {
+            id: 'delivered-1d',
+            status: 'delivered',
+            ageDays: 1,
+          },
+          {
+            id: 'pending-90d',
+            status: 'pending',
+            ageDays: 90,
+          },
+          {
+            id: 'failed-90d',
+            status: 'failed',
+            ageDays: 90,
+          },
+          {
+            id: 'cancelled-90d',
+            status: 'cancelled',
+            ageDays: 90,
+          },
+          {
+            id: 'failed-1d',
+            status: 'failed',
+            ageDays: 1,
+          },
+        ];
+
+        for (const delivery of deliveries) {
+          await insertDelivery(
+            scratch,
+            webhookId,
+            delivery,
+          );
+        }
+
+        const outcome = await runMaintenance({
+          maintenance: new PostgresDatabaseMaintenance(
+            scratch,
+            { webhookDeliveryCleanupBatchSize: 2 },
+          ),
+          clock: new FakeClock(NOW),
+          retentionMonths: 6,
+        });
+
+        expect(outcome).toMatchObject({
+          status: 'ran',
+          webhookDeliveries: {
+            deleted: 3,
+            batches: 2,
+          },
+        });
+
+        const kept = [
+          'cancelled-90d',
+          'delivered-1d',
+          'delivered-29d',
+          'failed-1d',
+          'failed-90d',
+          'pending-90d',
+        ];
+
+        const { rows: remaining } = await scratch.query<{ id: string }>('SELECT id FROM webhook_deliveries ORDER BY id');
+
+        expect(remaining.map((row) => row.id)).toEqual(kept);
+
+        const { rows: attempts } = await scratch.query<{ deliveryId: string }>('SELECT delivery_id AS "deliveryId" FROM webhook_delivery_attempts ORDER BY delivery_id');
+
+        expect(attempts.map((row) => row.deliveryId)).toEqual(kept);
+
+        const { rows: webhooks } = await scratch.query<{ id: string }>('SELECT id FROM webhooks');
+
+        expect(webhooks.map((row) => row.id)).toEqual([webhookId]);
+      },
+    );
+  });
+
+  it.each([
+    0,
+    1.5,
+  ])('refuses a batch size of %s', (size) => {
+    expect(() => new PostgresDatabaseMaintenance(
+      pool,
+      { webhookDeliveryCleanupBatchSize: size },
+    )).toThrow(RangeError);
+  });
+});
+
 describe('one maintenance run at a time', () => {
   it('skips a run while another instance holds the lock, and runs once it is released', async () => {
     await withScratchDatabase(

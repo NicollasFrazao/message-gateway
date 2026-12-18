@@ -75,4 +75,4 @@ function of the policy, the result, the attempt number, the time and the deadlin
   the deliveries expire.
 - Delivery is at least once: a receiver may get an event twice and deduplicates on `X-Webhook-Id`,
   the event id, which is the same across attempts and webhooks.
-- `webhook_delivery_attempts` grows with every post. Its retention is TD-16's.
+- `webhook_delivery_attempts` grows with every post. Since #58, maintenance deletes a delivered delivery's attempts with it, 30 days after it was delivered; those of pending, failed and cancelled deliveries are kept ([ADR 0011](0011-monthly-partitions-and-retention-by-dropping-partitions.md)).

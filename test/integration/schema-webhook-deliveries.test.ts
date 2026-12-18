@@ -248,7 +248,7 @@ describe('webhook_deliveries constraints', () => {
     expect(rows.map((row) => row.referenced)).toEqual(['webhooks']);
   });
 
-  it('indexes the pending rows by available_at, and the rows of a webhook in (created_at, id) order', async () => {
+  it('indexes the delivered rows by updated_at, the pending rows by available_at, and the rows of a webhook in (created_at, id) order', async () => {
     const { rows } = await pool.query<{
       name: string;
       definition: string;
@@ -260,11 +260,13 @@ describe('webhook_deliveries constraints', () => {
     );
 
     expect(rows.map((row) => row.name)).toEqual([
+      'webhook_deliveries_delivered_updated_at',
       'webhook_deliveries_pending_available_at',
       'webhook_deliveries_webhook_created',
     ]);
 
-    expect(rows[0]?.definition).toMatch(/\(available_at\) WHERE \(status = 'pending'::text\)$/u);
-    expect(rows[1]?.definition).toMatch(/\(webhook_id, created_at, id\)$/u);
+    expect(rows[0]?.definition).toMatch(/\(updated_at\) WHERE \(status = 'delivered'::text\)$/u);
+    expect(rows[1]?.definition).toMatch(/\(available_at\) WHERE \(status = 'pending'::text\)$/u);
+    expect(rows[2]?.definition).toMatch(/\(webhook_id, created_at, id\)$/u);
   });
 });
