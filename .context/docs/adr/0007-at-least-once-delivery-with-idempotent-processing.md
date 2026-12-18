@@ -94,3 +94,10 @@ MessageQueue.stats() -> QueueSnapshot
 - The lease loop now serves two queues: since #126 it is generic over the claimed row and the
   verdict, and `PostgresWebhookDeliveryQueue` drains `webhook_deliveries` with it under the same
   leases and fencing tokens, its verdicts fenced as well by the row still being `pending`.
+
+> Noted 2026-12-18, [ADR 0020](0020-real-providers-on-aws.md): a real provider with no idempotency
+> token of its own (Amazon SES) is made idempotent by the provider idempotency store
+> (`provider_idempotency_keys`): each send claims its `messageId:attempt` key, and a key SES answered
+> for good is never sent again, by any worker. The window this record accepts is narrowed, not
+> closed: a call that times out is released and retried, and SES may already have sent it, so the
+> recipient may get the message twice.

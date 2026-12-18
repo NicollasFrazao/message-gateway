@@ -1,6 +1,6 @@
 # 0003. Simulated providers instead of real integrations
 
-- Status: accepted
+- Status: accepted, amended by [0020](0020-real-providers-on-aws.md)
 - Date: 2026-12-05
 
 ## Context
@@ -33,6 +33,12 @@ Option 1.
 - The project says nothing about a specific provider's API, quotas or error codes; mapping a real
   provider's errors onto transient and permanent ones is left to whoever adds one
   ([tech-debt.md](../tech-debt.md), TD-02).
+
+  > Amended by [ADR 0020](0020-real-providers-on-aws.md) (2026-12-18): real adapters now sit beside
+  > the simulated ones, behind the same `Provider` port. `PROVIDER_<NAME>_KIND` selects each
+  > provider's kind, `simulated` by default, so this decision still holds for every provider that
+  > does not set it, and the suite and CI still need no secrets. Amazon SES delivers e-mail
+  > (`KIND=ses`), with its errors mapped in ADR 0020; SMS and push stay simulated (TD-02).
 - The simulations must be honest: a transient failure must be retryable, a permanent one must not,
   and a timeout must look like one to the caller. Their behaviour is part of what the tests verify.
 - Nothing leaves the process, so the "sent" state means "accepted by the simulated provider".

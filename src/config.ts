@@ -89,6 +89,19 @@ const DEFAULT_PROVIDER_CALLBACK_DELAY_MS = 1000;
  * provider that hangs can hold at most half of a worker (ADR 0008).
  */
 const DEFAULT_PROVIDER_CONCURRENCY = 8;
+/** How long an SES call may take, connecting and then answering, unless `PROVIDER_<NAME>_TIMEOUT_MS` says otherwise. */
+const DEFAULT_SES_TIMEOUT_MS = 10_000;
+/**
+ * The longest SES timeout: thirty seconds, so a call, and the claim that outlasts it by a few
+ * seconds, end well within the worker's 60-second lease of a delivery.
+ */
+const MAX_SES_TIMEOUT_MS = 30_000;
+/** An AWS region name, such as `eu-west-1` or `us-gov-west-1`. */
+const AWS_REGION_PATTERN = /^[a-z]{2}(-[a-z]+)+-\d+$/;
+/** An SES configuration set name: letters, digits, `_` and `-`, at most 64 characters. */
+const SES_CONFIGURATION_SET_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+/** The provider kind that is planned but not built yet, refused by name rather than as unknown. */
+const UNSUPPORTED_AWS_SMS_KIND = 'aws_sms';
 /** The largest seed, as the generator reads its seed as a 32-bit unsigned integer. */
 const MAX_PROVIDER_SEED = 4_294_967_295;
 const FNV_OFFSET_BASIS = 0x81_1C_9D_C5;
@@ -303,13 +316,72 @@ const providerNames = z.preprocess(
   return names;
 });
 
+/** The kinds of provider `PROVIDER_<NAME>_KIND` selects: the simulation, or Amazon SES for e-mail. */
+const PROVIDER_KINDS = [
+  'simulated',
+  'ses',
+] as const;
+
+/** A kind of provider. */
+type ProviderKind = typeof PROVIDER_KINDS[number];
+
+/** The `PROVIDER_<NAME>_KIND` variable: `simulated` when unset; `aws_sms` is named as not supported yet. */
+const providerKind = z.preprocess(
+  unsetWhenEmpty,
+  z.enum(
+    PROVIDER_KINDS,
+    { error: (issue) => (issue.input === UNSUPPORTED_AWS_SMS_KIND ? `${UNSUPPORTED_AWS_SMS_KIND} is not supported yet (#119)` : undefined) },
+  ).default('simulated'),
+);
+
+/** The variables every kind reads, after `PROVIDER_<NAME>_`. */
+const SHARED_PROVIDER_VARIABLES = [
+  'CHANNEL',
+  'CONCURRENCY',
+] as const;
+
+/** The variables only a simulated provider reads, after `PROVIDER_<NAME>_`. */
+const SIMULATED_PROVIDER_VARIABLES = [
+  'LATENCY',
+  'RETRYABLE_RATE',
+  'PERMANENT_RATE',
+  'RATE_LIMIT_PER_SECOND',
+  'SEED',
+  'CALLBACK_DELIVERED_RATE',
+  'CALLBACK_DELAY_MS',
+  'CALLBACK_SECRET',
+] as const;
+
+/** The variables only an SES provider reads, after `PROVIDER_<NAME>_`. */
+const SES_PROVIDER_VARIABLES = [
+  'REGION',
+  'FROM_ADDRESS',
+  'CONFIGURATION_SET',
+  'TIMEOUT_MS',
+] as const;
+
+/** The variables each kind reads, after `PROVIDER_<NAME>_`, `KIND` aside. */
+const PROVIDER_VARIABLES: Readonly<Record<ProviderKind, readonly string[]>> = {
+  simulated: [
+    ...SHARED_PROVIDER_VARIABLES,
+    ...SIMULATED_PROVIDER_VARIABLES,
+  ],
+  ses: [
+    ...SHARED_PROVIDER_VARIABLES,
+    ...SES_PROVIDER_VARIABLES,
+  ],
+};
+
+/** The message of a required provider variable left unset. */
+const requiredBy = (kind: ProviderKind) => `is required by a ${kind} provider`;
+
 /**
- * Builds the schema of one provider's variables, read without their `PROVIDER_<NAME>_` prefix.
+ * Builds the schema of one simulated provider's variables, read without their `PROVIDER_<NAME>_` prefix.
  *
  * @remarks
  * `CHANNEL` is required, except for the default providers, which know theirs.
  */
-function providerSchema(name: string) {
+function simulatedProviderSchema(name: string) {
   const knownChannel = DEFAULT_PROVIDERS[name];
   const channel = z.enum(CHANNELS);
 
@@ -351,19 +423,50 @@ function providerSchema(name: string) {
   );
 }
 
-/** The variable suffixes of a provider, after `PROVIDER_<NAME>_`. */
-const PROVIDER_VARIABLES = [
-  'CHANNEL',
-  'LATENCY',
-  'RETRYABLE_RATE',
-  'PERMANENT_RATE',
-  'RATE_LIMIT_PER_SECOND',
-  'SEED',
-  'CALLBACK_DELIVERED_RATE',
-  'CALLBACK_DELAY_MS',
-  'CONCURRENCY',
-  'CALLBACK_SECRET',
-] as const;
+/**
+ * Builds the schema of one SES provider's variables, read without their `PROVIDER_<NAME>_` prefix.
+ *
+ * @remarks
+ * SES delivers e-mail only, so `CHANNEL` defaults to `email` (or to the channel a default provider's
+ * name implies) and anything else is refused. No error message repeats the value it refuses.
+ */
+function sesProviderSchema(name: string) {
+  return z.object({
+    CHANNEL: z.preprocess(
+      unsetWhenEmpty,
+      z.enum(CHANNELS).default(DEFAULT_PROVIDERS[name] ?? 'email'),
+    ).refine(
+      (channel) => channel === 'email',
+      { error: 'a ses provider delivers email only' },
+    ),
+    CONCURRENCY: positiveInteger(DEFAULT_PROVIDER_CONCURRENCY),
+    REGION: z.preprocess(
+      unsetWhenEmpty,
+      z.string({ error: requiredBy('ses') }).regex(
+        AWS_REGION_PATTERN,
+        { error: 'is an AWS region, such as eu-west-1' },
+      ),
+    ),
+    FROM_ADDRESS: z.preprocess(
+      unsetWhenEmpty,
+      z.email({ error: (issue) => (issue.input === undefined ? requiredBy('ses') : 'is an e-mail address') }),
+    ),
+    CONFIGURATION_SET: z.preprocess(
+      unsetWhenEmpty,
+      z.string().regex(
+        SES_CONFIGURATION_SET_PATTERN,
+        { error: 'is letters, digits, _ and -, at most 64 characters' },
+      ).optional(),
+    ),
+    TIMEOUT_MS: z.preprocess(
+      unsetWhenEmpty,
+      z.coerce.number().int().min(1).max(
+        MAX_SES_TIMEOUT_MS,
+        { error: `is at most ${MAX_SES_TIMEOUT_MS}, so a call ends well within the worker's lease of a delivery` },
+      ).default(DEFAULT_SES_TIMEOUT_MS),
+    ),
+  });
+}
 
 /** Formats zod issues as `<variable>: <message>`, the variable being the issue path after `prefix`. */
 function describeIssues(
@@ -371,6 +474,160 @@ function describeIssues(
   prefix: string,
 ): string[] {
   return issues.map((issue) => `${prefix}${issue.path.join('.')}: ${issue.message}`);
+}
+
+/** Reads the variables `PROVIDER_<NAME>_` + each of `variables` into an object keyed by the suffix. */
+function providerVariables(
+  env: NodeJS.ProcessEnv,
+  prefix: string,
+  variables: readonly string[],
+): Record<string, string | undefined> {
+  return Object.fromEntries(variables.map((variable) => [
+    variable,
+    env[`${prefix}${variable}`],
+  ]));
+}
+
+/**
+ * Lists the variables of another kind set on a provider of `kind`: refused rather than ignored, so a
+ * setting that would do nothing does not look as if it did.
+ */
+function foreignVariableProblems(
+  env: NodeJS.ProcessEnv,
+  prefix: string,
+  kind: ProviderKind,
+): string[] {
+  const own = new Set(PROVIDER_VARIABLES[kind]);
+
+  return [
+    ...SIMULATED_PROVIDER_VARIABLES,
+    ...SES_PROVIDER_VARIABLES,
+  ]
+    .filter((variable) => !own.has(variable) && unsetWhenEmpty(env[`${prefix}${variable}`]) !== undefined)
+    .map((variable) => `${prefix}${variable}: is not read by a ${kind} provider`);
+}
+
+/** Reads a simulated provider's settings, or adds to `problems` when one does not parse. */
+function parseSimulatedProvider(
+  name: string,
+  env: NodeJS.ProcessEnv,
+  problems: string[],
+): SimulatedProviderSettings | undefined {
+  const prefix = `PROVIDER_${name.toUpperCase()}_`;
+
+  const parsed = simulatedProviderSchema(name).safeParse(providerVariables(
+    env,
+    prefix,
+    PROVIDER_VARIABLES.simulated,
+  ));
+
+  if (!parsed.success) {
+    problems.push(...describeIssues(
+      parsed.error.issues,
+      prefix,
+    ));
+
+    return undefined;
+  }
+
+  return {
+    kind: 'simulated',
+    name,
+    channel: parsed.data.CHANNEL,
+    latency: parsed.data.LATENCY,
+    retryableRate: parsed.data.RETRYABLE_RATE,
+    permanentRate: parsed.data.PERMANENT_RATE,
+    rateLimitPerSecond: parsed.data.RATE_LIMIT_PER_SECOND,
+    seed: parsed.data.SEED,
+    callback: {
+      deliveredRate: parsed.data.CALLBACK_DELIVERED_RATE,
+      delayMs: parsed.data.CALLBACK_DELAY_MS,
+    },
+    concurrency: parsed.data.CONCURRENCY,
+    callbackSecret: parsed.data.CALLBACK_SECRET ?? null,
+  };
+}
+
+/** Reads an SES provider's settings, or adds to `problems` when one does not parse. */
+function parseSesProvider(
+  name: string,
+  env: NodeJS.ProcessEnv,
+  problems: string[],
+): SesProviderSettings | undefined {
+  const prefix = `PROVIDER_${name.toUpperCase()}_`;
+
+  const parsed = sesProviderSchema(name).safeParse(providerVariables(
+    env,
+    prefix,
+    PROVIDER_VARIABLES.ses,
+  ));
+
+  if (!parsed.success) {
+    problems.push(...describeIssues(
+      parsed.error.issues,
+      prefix,
+    ));
+
+    return undefined;
+  }
+
+  return {
+    kind: 'ses',
+    name,
+    channel: 'email',
+    concurrency: parsed.data.CONCURRENCY,
+    callbackSecret: null,
+    region: parsed.data.REGION,
+    fromAddress: parsed.data.FROM_ADDRESS,
+    configurationSet: parsed.data.CONFIGURATION_SET ?? null,
+    timeoutMs: parsed.data.TIMEOUT_MS,
+  };
+}
+
+/**
+ * Reads one provider: its `PROVIDER_<NAME>_KIND` first, then the variables of that kind.
+ *
+ * @returns The provider's settings, or `undefined` after adding to `problems` when its kind is
+ * unknown, a variable of its kind does not parse, or a variable of another kind is set.
+ */
+function parseProvider(
+  name: string,
+  env: NodeJS.ProcessEnv,
+  problems: string[],
+): ProviderSettings | undefined {
+  const prefix = `PROVIDER_${name.toUpperCase()}_`;
+  const kind = providerKind.safeParse(env[`${prefix}KIND`]);
+
+  if (!kind.success) {
+    problems.push(...describeIssues(
+      kind.error.issues,
+      `${prefix}KIND`,
+    ));
+
+    return undefined;
+  }
+
+  const foreign = foreignVariableProblems(
+    env,
+    prefix,
+    kind.data,
+  );
+
+  problems.push(...foreign);
+
+  const provider = kind.data === 'ses'
+    ? parseSesProvider(
+        name,
+        env,
+        problems,
+      )
+    : parseSimulatedProvider(
+        name,
+        env,
+        problems,
+      );
+
+  return foreign.length === 0 ? provider : undefined;
 }
 
 /**
@@ -397,36 +654,14 @@ function parseProviders(
   const providers: ProviderSettings[] = [];
 
   for (const name of names.data) {
-    const prefix = `PROVIDER_${name.toUpperCase()}_`;
+    const provider = parseProvider(
+      name,
+      env,
+      problems,
+    );
 
-    const variables = Object.fromEntries(PROVIDER_VARIABLES.map((variable) => [
-      variable,
-      env[`${prefix}${variable}`],
-    ]));
-
-    const parsed = providerSchema(name).safeParse(variables);
-
-    if (parsed.success) {
-      providers.push({
-        name,
-        channel: parsed.data.CHANNEL,
-        latency: parsed.data.LATENCY,
-        retryableRate: parsed.data.RETRYABLE_RATE,
-        permanentRate: parsed.data.PERMANENT_RATE,
-        rateLimitPerSecond: parsed.data.RATE_LIMIT_PER_SECOND,
-        seed: parsed.data.SEED,
-        callback: {
-          deliveredRate: parsed.data.CALLBACK_DELIVERED_RATE,
-          delayMs: parsed.data.CALLBACK_DELAY_MS,
-        },
-        concurrency: parsed.data.CONCURRENCY,
-        callbackSecret: parsed.data.CALLBACK_SECRET ?? null,
-      });
-    } else {
-      problems.push(...describeIssues(
-        parsed.error.issues,
-        prefix,
-      ));
+    if (provider !== undefined) {
+      providers.push(provider);
     }
   }
 
@@ -597,11 +832,24 @@ type NodeEnvironment = typeof NODE_ENVIRONMENTS[number];
 /** A level the logger accepts. */
 type LogLevel = typeof LOG_LEVELS[number];
 
-/** How one simulated provider behaves, read from `PROVIDER_<NAME>_*`. */
-interface ProviderSettings {
+/** What every kind of provider is configured with, read from `PROVIDER_<NAME>_*`. */
+interface ProviderSettingsBase {
   /** The name `PROVIDERS` and the routes list it by, lower case. */
   readonly name: string;
   readonly channel: Channel;
+  /** The most calls one worker may have in flight to the provider: its bulkhead. */
+  readonly concurrency: number;
+  /**
+   * The secret the provider signs its status callbacks with, at least 32 characters, or `null` when
+   * unset: the simulated provider then does not call back, and every callback in its name is refused.
+   * Always `null` for a real provider, whose status events are not received yet.
+   */
+  readonly callbackSecret: string | null;
+}
+
+/** How one simulated provider behaves, read from `PROVIDER_<NAME>_*` with `KIND` unset or `simulated`. */
+interface SimulatedProviderSettings extends ProviderSettingsBase {
+  readonly kind: 'simulated';
   readonly latency: LatencyDistribution;
   /** The share of sends, from 0 to 1, that answer a transient error. */
   readonly retryableRate: number;
@@ -618,14 +866,24 @@ interface ProviderSettings {
     /** How long after acceptance the callback comes. */
     readonly delayMs: number;
   };
-  /** The most calls one worker may have in flight to the provider: its bulkhead. */
-  readonly concurrency: number;
-  /**
-   * The secret the provider signs its status callbacks with, at least 32 characters, or `null` when
-   * unset: the simulated provider then does not call back, and every callback in its name is refused.
-   */
-  readonly callbackSecret: string | null;
 }
+
+/** How one Amazon SES provider sends, read from `PROVIDER_<NAME>_*` with `KIND=ses`. */
+interface SesProviderSettings extends ProviderSettingsBase {
+  readonly kind: 'ses';
+  readonly channel: 'email';
+  /** The AWS region of the SES endpoint, such as `eu-west-1`. */
+  readonly region: string;
+  /** The verified address the e-mails are sent from. */
+  readonly fromAddress: string;
+  /** The SES configuration set the sends name, or `null` for none. */
+  readonly configurationSet: string | null;
+  /** How long, in milliseconds, a connection and a request to SES may each take. */
+  readonly timeoutMs: number;
+}
+
+/** How one provider is built, by its `kind`. */
+type ProviderSettings = SimulatedProviderSettings | SesProviderSettings;
 
 /** How the worker's webhook dispatcher runs, read from `WEBHOOK_*`. */
 interface WebhookDispatchSettings {
@@ -725,7 +983,7 @@ export interface Config {
   callbackBaseUrl: string;
   /** How the worker posts webhook deliveries, how often it retries them, and how many at once. */
   webhookDispatch: WebhookDispatchSettings;
-  /** The simulated providers, in `PROVIDERS` order. */
+  /** The providers, simulated or real by their kind, in `PROVIDERS` order. */
   providers: readonly ProviderSettings[];
   /** The providers of each channel in the order they are tried, one plan per channel. */
   routePlans: readonly RoutePlan[];
