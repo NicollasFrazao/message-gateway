@@ -8,7 +8,7 @@ New records take the next number and today's date.
 | --- | --- | --- |
 | [0001](0001-record-architecture-decisions.md) | Record architecture decisions in `.context/docs/adr/` | Accepted |
 | [0002](0002-transactional-outbox-in-postgresql.md) | Transactional outbox in PostgreSQL instead of a message broker | Accepted |
-| [0003](0003-simulated-providers.md) | Simulated providers instead of real integrations | Accepted |
+| [0003](0003-simulated-providers.md) | Simulated providers instead of real integrations | Accepted, amended by 0020 |
 | [0004](0004-delivery-state-machine-with-recorded-events.md) | Delivery state machine with recorded events | Accepted |
 | [0005](0005-idempotency-stored-with-the-response.md) | Idempotency stored with the response, in the submission transaction | Accepted |
 | [0006](0006-distributed-rate-limits-in-redis-failing-open.md) | Distributed rate limits in Redis, failing open | Accepted |
@@ -23,3 +23,4 @@ New records take the next number and today's date.
 | [0017](0017-messages-may-name-their-webhooks-routing-filtered-at-each-event.md) | Messages may name their webhooks; routing filtered at each event | Accepted |
 | [0018](0018-a-message-may-carry-its-own-expiry-under-the-global-deadline.md) | A message may carry its own expiry, under the global deadline | Accepted |
 | [0019](0019-webhook-delivery-retries-classified-by-response-under-a-24-hour-deadline.md) | Webhook delivery retries, classified by response, under a 24-hour deadline | Accepted |
+| [0020](0020-real-providers-on-aws.md) | Real providers on AWS: selected by `PROVIDER_<NAME>_KIND`, made idempotent by a provider store, SES errors mapped so the breaker and failover act | Accepted |

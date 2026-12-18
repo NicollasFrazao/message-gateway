@@ -1,9 +1,11 @@
 // Composition root of the worker process. It drains the outbox: claims due
-// rows under leases, in batches, and delivers each batch's messages through the simulated providers
-// of the configuration, with one transaction before the calls and one after, routed past the providers whose circuit breaker,
+// rows under leases, in batches, and delivers each batch's messages through the providers of the
+// configuration, each built by its PROVIDER_<NAME>_KIND: simulated, or Amazon SES for e-mail, whose
+// sends are made idempotent across workers by the provider idempotency store (ADR 0020). Each batch
+// gets one transaction before the calls and one after, routed past the providers whose circuit breaker,
 // shared with every worker in Redis, is open. At most WORKER_MAX_IN_FLIGHT
 // deliveries run at once, and at most PROVIDER_<NAME>_CONCURRENCY of them call
-// the same provider; the others wait in the queue. Each provider with a
+// the same provider; the others wait in the queue. Each simulated provider with a
 // callback secret reports what became of its accepted sends by calling back
 // the API at CALLBACK_BASE_URL, signed, as a real provider would. It also checks the database
 // at startup and on an interval, and runs maintenance (partitions ahead, retention, idempotency key
@@ -15,12 +17,16 @@
 // up to WORKER_SHUTDOWN_DEADLINE_MS, release the rows of what has not
 // finished, and only then is the pool closed.
 import { Bulkheads } from './application/bulkheads.js';
-import type { ClaimedDelivery, ClaimedWebhookDelivery } from './application/ports.js';
+import type {
+  ClaimedDelivery,
+  ClaimedWebhookDelivery,
+  Provider,
+} from './application/ports.js';
 import { deliverMessages } from './application/deliver-message.js';
 import { dispatchWebhookDeliveries } from './application/dispatch-webhook-deliveries.js';
 import type { WebhookSkip } from './application/webhook-fan-out.js';
 import { maintenanceWarnings, runMaintenance } from './application/maintenance.js';
-import { loadConfig } from './config.js';
+import { type Config, loadConfig } from './config.js';
 import { uuidIdGenerator } from './infrastructure/crypto-key-generator.js';
 import { createPool, pingDatabase } from './infrastructure/database.js';
 import { InProcessMetrics } from './infrastructure/in-process-metrics.js';
@@ -30,9 +36,11 @@ import { hmacCallbackSignatures } from './infrastructure/hmac-callback-signature
 import { hmacWebhookSignatures } from './infrastructure/hmac-webhook-signatures.js';
 import { HttpWebhookSender } from './infrastructure/http-webhook-sender.js';
 import { PostgresMessageQueue } from './infrastructure/postgres-message-queue.js';
+import { PostgresProviderIdempotencyStore } from './infrastructure/postgres-provider-idempotency-store.js';
 import { PostgresWebhookDeliveryQueue } from './infrastructure/postgres-webhook-delivery-queue.js';
 import { PostgresWebhookDispatchReader } from './infrastructure/postgres-webhook-repository.js';
 import { FetchCallbackSender } from './infrastructure/providers/fetch-callback-sender.js';
+import { createSesClient, SesEmailProvider } from './infrastructure/providers/ses-email-provider.js';
 import { SimulatedProvider } from './infrastructure/providers/simulated-provider.js';
 import { createRedis } from './infrastructure/redis.js';
 import { RedisBreakerStore } from './infrastructure/redis-breaker-store.js';
@@ -95,15 +103,54 @@ const callbackSender = new FetchCallbackSender({
   },
 });
 
-// The simulated providers, by name, which the route plans refer to.
+// The record of the sends to the real providers, shared by every worker; each of its statements
+// commits on its own, outside the delivery transactions.
+const providerIdempotencyStore = new PostgresProviderIdempotencyStore(pool);
+
+/** Builds the provider a configured one's kind names. */
+function buildProvider(settings: Config['providers'][number]): Provider {
+  switch (settings.kind) {
+    case 'simulated': {
+      return new SimulatedProvider({
+        ...settings,
+        clock: systemClock,
+        timer: systemTimer,
+        callbackSender,
+      });
+    }
+
+    case 'ses': {
+      return new SesEmailProvider({
+        name: settings.name,
+        fromAddress: settings.fromAddress,
+        configurationSet: settings.configurationSet,
+        // The default credential chain: the environment, the shared files, or the instance or task role.
+        client: createSesClient(settings),
+        timeoutMs: settings.timeoutMs,
+        store: providerIdempotencyStore,
+        clock: systemClock,
+        // The send happened; its claim expires by itself, and a retry may send once more (ADR 0020).
+        onStoreError: (
+          error,
+          key,
+        ) => {
+          console.warn(
+            'worker provider idempotency store failed after a send',
+            {
+              key,
+              error,
+            },
+          );
+        },
+      });
+    }
+  }
+}
+
+// The providers, by name, which the route plans refer to.
 const providers = new Map(config.providers.map((settings) => [
   settings.name,
-  new SimulatedProvider({
-    ...settings,
-    clock: systemClock,
-    timer: systemTimer,
-    callbackSender,
-  }),
+  buildProvider(settings),
 ]));
 
 await pingDatabase(pool);
@@ -111,7 +158,10 @@ await pingDatabase(pool);
 console.info(
   'worker started',
   {
-    providers: [...providers.keys()],
+    providers: Object.fromEntries(config.providers.map((settings) => [
+      settings.name,
+      settings.kind,
+    ])),
     routes: Object.fromEntries(config.routePlans.map((plan) => [
       plan.channel,
       plan.providers,

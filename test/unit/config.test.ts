@@ -1,8 +1,24 @@
 import { describe, expect, it } from 'vitest';
-import { loadConfig } from '../../src/config.js';
+import { type Config, loadConfig } from '../../src/config.js';
 
 /** The configuration of an empty environment, whose providers and routes the tests below compare with. */
 const DEFAULTS = loadConfig({});
+
+/** A configured provider. */
+type ProviderSettings = Config['providers'][number];
+
+/**
+ * Narrows a configured provider to a simulated one.
+ *
+ * @throws {@link Error} When it is another kind, which fails the test.
+ */
+function simulated(provider: ProviderSettings | undefined): Extract<ProviderSettings, { kind: 'simulated' }> {
+  if (provider?.kind !== 'simulated') {
+    throw new Error(`expected a simulated provider, got ${provider?.kind ?? 'none'}`);
+  }
+
+  return provider;
+}
 
 describe('loadConfig', () => {
   it('falls back to the docker compose defaults', () => {
@@ -439,9 +455,12 @@ describe('loadConfig providers', () => {
       ],
     ]);
 
-    expect(config.providers[0]?.seed).toBeTypeOf('number');
+    expect(simulated(config.providers[0]).seed).toBeTypeOf('number');
+
+    expect(config.providers.every((provider) => provider.kind === 'simulated')).toBe(true);
 
     expect(config.providers[0]).toMatchObject({
+      kind: 'simulated',
       name: 'email_primary',
       channel: 'email',
       latency: {
@@ -486,10 +505,10 @@ describe('loadConfig providers', () => {
   });
 
   it('gives each default provider a seed of its own, the same on every start', () => {
-    const seeds = loadConfig({}).providers.map((provider) => provider.seed);
+    const seeds = loadConfig({}).providers.map((provider) => simulated(provider).seed);
 
     expect(new Set(seeds).size).toBe(seeds.length);
-    expect(loadConfig({}).providers.map((provider) => provider.seed)).toEqual(seeds);
+    expect(loadConfig({}).providers.map((provider) => simulated(provider).seed)).toEqual(seeds);
   });
 
   it('reads every setting of a provider', () => {
@@ -510,6 +529,7 @@ describe('loadConfig providers', () => {
     });
 
     expect(config.providers[0]).toEqual({
+      kind: 'simulated',
       name: 'mail_x',
       channel: 'email',
       latency: {
@@ -528,7 +548,7 @@ describe('loadConfig providers', () => {
       callbackSecret: 'mail-x-callback-secret-of-32-chars',
     });
 
-    expect(config.providers[1]?.latency).toEqual({
+    expect(simulated(config.providers[1]).latency).toEqual({
       kind: 'normal',
       meanMs: 120.5,
       deviationMs: 0,
@@ -711,5 +731,228 @@ describe('loadConfig providers', () => {
       PORT: 'abc',
       PROVIDER_PUSH_BACKUP_SEED: 'x',
     })).toThrow(/PORT: .*; PROVIDER_PUSH_BACKUP_SEED: /);
+  });
+});
+
+describe('loadConfig PROVIDER_<NAME>_KIND', () => {
+  /** An SES provider in front of the simulated e-mail backup, with the required settings only. */
+  const SES = {
+    PROVIDERS: 'ses_primary,email_backup,sms_primary,push_primary',
+    PROVIDER_SES_PRIMARY_KIND: 'ses',
+    PROVIDER_SES_PRIMARY_REGION: 'eu-west-1',
+    PROVIDER_SES_PRIMARY_FROM_ADDRESS: 'noreply@example.com',
+  };
+
+  it('builds every provider as simulated when no KIND is set', () => {
+    expect(loadConfig({}).providers.map((provider) => provider.kind)).toEqual(Array.from(
+      { length: 6 },
+      () => 'simulated',
+    ));
+
+    expect(loadConfig({ PROVIDER_EMAIL_PRIMARY_KIND: 'simulated' })).toEqual(DEFAULTS);
+    expect(loadConfig({ PROVIDER_EMAIL_PRIMARY_KIND: '' })).toEqual(DEFAULTS);
+  });
+
+  it('reads a valid SES provider with the default timeout and no configuration set', () => {
+    expect(loadConfig(SES).providers[0]).toEqual({
+      kind: 'ses',
+      name: 'ses_primary',
+      channel: 'email',
+      concurrency: 8,
+      callbackSecret: null,
+      region: 'eu-west-1',
+      fromAddress: 'noreply@example.com',
+      configurationSet: null,
+      timeoutMs: 10_000,
+    });
+  });
+
+  it('reads every setting of an SES provider', () => {
+    expect(loadConfig({
+      ...SES,
+      PROVIDER_SES_PRIMARY_CHANNEL: 'email',
+      PROVIDER_SES_PRIMARY_REGION: 'us-gov-west-1',
+      PROVIDER_SES_PRIMARY_CONFIGURATION_SET: 'gateway-events_1',
+      PROVIDER_SES_PRIMARY_TIMEOUT_MS: '30000',
+      PROVIDER_SES_PRIMARY_CONCURRENCY: '4',
+    }).providers[0]).toEqual({
+      kind: 'ses',
+      name: 'ses_primary',
+      channel: 'email',
+      concurrency: 4,
+      callbackSecret: null,
+      region: 'us-gov-west-1',
+      fromAddress: 'noreply@example.com',
+      configurationSet: 'gateway-events_1',
+      timeoutMs: 30_000,
+    });
+  });
+
+  it('routes e-mail through an SES provider and a simulated backup together', () => {
+    const config = loadConfig({
+      ...SES,
+      ROUTE_EMAIL: 'ses_primary,email_backup',
+    });
+
+    expect(config.routePlans[0]).toEqual({
+      channel: 'email',
+      providers: [
+        'ses_primary',
+        'email_backup',
+      ],
+    });
+
+    expect(config.providers.slice(
+      0,
+      2,
+    ).map((provider) => [
+      provider.name,
+      provider.kind,
+    ])).toEqual([
+      [
+        'ses_primary',
+        'ses',
+      ],
+      [
+        'email_backup',
+        'simulated',
+      ],
+    ]);
+  });
+
+  it.each([
+    'REGION',
+    'FROM_ADDRESS',
+  ])('fails at startup, naming PROVIDER_SES_PRIMARY_%s, when it is unset', (variable) => {
+    expect(() => loadConfig({
+      ...SES,
+      [`PROVIDER_SES_PRIMARY_${variable}`]: '',
+    })).toThrow(new RegExp(`PROVIDER_SES_PRIMARY_${variable}: is required by a ses provider`));
+  });
+
+  it.each([
+    [
+      'REGION',
+      'Europe',
+    ],
+    [
+      'REGION',
+      'westeurope',
+    ],
+    [
+      'FROM_ADDRESS',
+      'not-an-address',
+    ],
+    [
+      'CONFIGURATION_SET',
+      'has spaces',
+    ],
+    [
+      'TIMEOUT_MS',
+      '0',
+    ],
+    [
+      'TIMEOUT_MS',
+      '30001',
+    ],
+    [
+      'TIMEOUT_MS',
+      'abc',
+    ],
+    [
+      'CONCURRENCY',
+      '0',
+    ],
+  ])('fails at startup when PROVIDER_SES_PRIMARY_%s=%s, naming the variable and never the value', (
+    variable,
+    value,
+  ) => {
+    const load = () => loadConfig({
+      ...SES,
+      [`PROVIDER_SES_PRIMARY_${variable}`]: value,
+    });
+
+    expect(load).toThrow(new RegExp(`PROVIDER_SES_PRIMARY_${variable}: `));
+    expect(load).not.toThrow(value);
+  });
+
+  it('says why the SES timeout is capped', () => {
+    expect(() => loadConfig({
+      ...SES,
+      PROVIDER_SES_PRIMARY_TIMEOUT_MS: '30001',
+    })).toThrow(/PROVIDER_SES_PRIMARY_TIMEOUT_MS: is at most 30000, so a call ends well within the worker's lease/);
+  });
+
+  it('refuses an SES provider of another channel', () => {
+    expect(() => loadConfig({
+      ...SES,
+      PROVIDER_SES_PRIMARY_CHANNEL: 'sms',
+    })).toThrow(/PROVIDER_SES_PRIMARY_CHANNEL: a ses provider delivers email only/);
+  });
+
+  it('refuses KIND=ses on a default provider of another channel', () => {
+    expect(() => loadConfig({
+      PROVIDER_SMS_PRIMARY_KIND: 'ses',
+      PROVIDER_SMS_PRIMARY_REGION: 'eu-west-1',
+      PROVIDER_SMS_PRIMARY_FROM_ADDRESS: 'noreply@example.com',
+    })).toThrow(/PROVIDER_SMS_PRIMARY_CHANNEL: a ses provider delivers email only/);
+  });
+
+  it('refuses an unknown kind, naming the variable', () => {
+    expect(() => loadConfig({
+      PROVIDERS: 'email_primary,sms_primary,push_primary,x',
+      PROVIDER_X_CHANNEL: 'email',
+      PROVIDER_X_KIND: 'pigeon',
+    })).toThrow(/PROVIDER_X_KIND: /);
+  });
+
+  it('refuses aws_sms as not supported yet', () => {
+    expect(() => loadConfig({ PROVIDER_SMS_PRIMARY_KIND: 'aws_sms' })).toThrow(/PROVIDER_SMS_PRIMARY_KIND: aws_sms is not supported yet \(#119\)/);
+  });
+
+  it.each([
+    [
+      'LATENCY',
+      'fixed:10',
+    ],
+    [
+      'SEED',
+      '1',
+    ],
+    [
+      'CALLBACK_SECRET',
+      'x'.repeat(32),
+    ],
+  ])('refuses the simulated setting PROVIDER_SES_PRIMARY_%s on an SES provider', (
+    variable,
+    value,
+  ) => {
+    expect(() => loadConfig({
+      ...SES,
+      [`PROVIDER_SES_PRIMARY_${variable}`]: value,
+    })).toThrow(new RegExp(`PROVIDER_SES_PRIMARY_${variable}: is not read by a ses provider`));
+  });
+
+  it.each([
+    [
+      'REGION',
+      'eu-west-1',
+    ],
+    [
+      'TIMEOUT_MS',
+      '1000',
+    ],
+  ])('refuses the SES setting PROVIDER_EMAIL_PRIMARY_%s on a simulated provider', (
+    variable,
+    value,
+  ) => {
+    expect(() => loadConfig({ [`PROVIDER_EMAIL_PRIMARY_${variable}`]: value })).toThrow(new RegExp(`PROVIDER_EMAIL_PRIMARY_${variable}: is not read by a simulated provider`));
+  });
+
+  it('names a bad kind with the other invalid variables', () => {
+    expect(() => loadConfig({
+      PORT: 'abc',
+      PROVIDER_PUSH_BACKUP_KIND: 'pigeon',
+    })).toThrow(/PORT: .*; PROVIDER_PUSH_BACKUP_KIND: /);
   });
 });
