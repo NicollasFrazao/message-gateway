@@ -43,6 +43,9 @@ and every route inherits them by registering through the route registry (`RouteR
 | `PATCH` | `/v1/webhooks/{id}` | Bearer | a JSON Merge Patch of `url`, `events`, `enabled`; needs `If-Match`: `200`, `412` for another version, `428` without it |
 | `DELETE` | `/v1/webhooks/{id}` | Bearer | `204`; needs `If-Match`: `412` for another version, `428` without it; `404` for an unknown id or another account's |
 | `POST` | `/v1/webhooks/{id}/secret-rotations` | Bearer | `201` with the webhook and its new `secret`; the replaced one signs for 24 more hours |
+| `GET` | `/v1/webhooks/{id}/deliveries` | Bearer | a page of the webhook's deliveries, **newest first**, without their attempts; filters `status`, `event` (see [Webhook deliveries](#webhook-deliveries)) |
+| `GET` | `/v1/webhooks/{id}/deliveries/{delivery_id}` | Bearer | one delivery with its `attempt_history`, oldest first; `404` through another webhook or account, or once the webhook is deleted |
+| `POST` | `/v1/webhooks/{id}/deliveries/{delivery_id}/attempts` | Bearer | `202` with `Location` and the delivery, `pending` again for one more attempt; `409` `delivery_not_failed` unless it is `failed` |
 | `POST` | `/v1/providers/{provider}/callbacks` | signature | `204`; a provider reports a sent message `delivered` or `failed` (see [Provider callbacks](#provider-callbacks)) |
 
 ## Authentication
@@ -156,6 +159,7 @@ A list answers one page at a time (`src/http/pagination.ts`):
   | `GET /v1/messages` | (`created_at`, `id`) **descending**, newest first | `[created_at, id]` | what a client looks for is its latest messages; the order is that of the index `(account_id, created_at DESC, id DESC)`. A message created while a client pages lands before the first page and is not seen until it starts again |
   | `GET /v1/messages/{id}/events` | `seq`, oldest first | `["seq", seq]` | the history reads in the order it happened; `seq` alone orders the events of a message |
   | `GET /v1/webhooks` | (`created_at`, `id`), oldest first | `[created_at, id]` | as the opt-outs; an account has at most 10, so one page of the default size holds them all |
+  | `GET /v1/webhooks/{id}/deliveries` | (`created_at`, `id`) **descending**, newest first | `[created_at, id]` | as the messages: what a client looks for is the latest deliveries, such as the one that just failed |
 
   A cursor of one list is refused (422 `/cursor`) by a list whose cursor holds something else.
 
@@ -170,7 +174,8 @@ client receives, so any change to the resource, or to which items a page holds, 
 - Only 200s are tagged; errors never carry an `ETag`.
 - The document lists `If-None-Match` as an optional header parameter of every conditional route.
 - Today: `GET /v1/opt-outs`, `GET /v1/opt-outs/{id}`, `GET /v1/messages`, `GET /v1/messages/{id}`,
-  `GET /v1/messages/{id}/events` and `GET /v1/message-batches/{id}`.
+  `GET /v1/messages/{id}/events`, `GET /v1/message-batches/{id}`, `GET /v1/webhooks/{id}/deliveries`
+  and `GET /v1/webhooks/{id}/deliveries/{delivery_id}`.
 
 ### Strong ETags and `If-Match`
 
@@ -239,6 +244,42 @@ Delivering them is the dispatcher's, in a later phase; these routes register and
 - `POST /v1/webhooks/{id}/secret-rotations`, without a body, answers **201**, since it creates a
   rotation, with the webhook, its new `secret` and the next version. The replaced secret still signs deliveries for 24 hours.
 - Another account's webhook id is a **404** on every route, as an id that does not exist.
+
+### Webhook deliveries
+
+A webhook delivery is one status event owed to one webhook: the dispatcher posts it, retries it by
+response class under a 24-hour deadline ([ADR 0019](adr/0019-webhook-delivery-retries-classified-by-response-under-a-24-hour-deadline.md)),
+and records each post as an attempt (`src/http/routes/webhook-deliveries.ts`,
+`src/application/webhook-deliveries.ts`). Three resources expose them:
+
+- `GET /v1/webhooks/{id}/deliveries` lists the webhook's deliveries, **newest first** by
+  (`created_at`, `id`), paginated (see [Pagination](#pagination)), with `Link` and `next_cursor`. A
+  delivery in the list is `{"id", "webhook_id", "event_id", "event_type", "status", "attempts",
+  "last_status_code", "reason", "available_at", "created_at", "updated_at"}`, without its attempts.
+  `status` is `pending`, `delivered`, `failed` or `cancelled`.
+- Two filters narrow it, and combine: `status`, one of the four statuses, and `event`, one of the
+  `message.<status>` event types. Any other value is a **422** `validation_failed` pointing at
+  `/status` or at `/event`.
+- `GET /v1/webhooks/{id}/deliveries/{delivery_id}` answers the delivery with `attempt_history`:
+  `[{"number", "at", "status_code", "reason", "duration_ms"}]`, one entry per post, oldest first.
+  `attempts` stays the integer count of the posts; `attempt_history` lists them.
+- Both reads carry a **weak `ETag`** and answer **304** to an `If-None-Match` that holds it (see
+  [Conditional requests](#conditional-requests)): a delivery changes with every post, and has no
+  version to make a strong tag of.
+- `POST /v1/webhooks/{id}/deliveries/{delivery_id}/attempts`, without a body, asks for **one more
+  attempt** of a `failed` delivery. It answers **202**, since the post happens later, in the
+  dispatcher, with `Location: /v1/webhooks/{id}/deliveries/{delivery_id}` and the delivery as the
+  body: `pending`, due now, `attempts` unchanged.
+- The manual attempt gives the delivery exactly one more post and a new 24-hour deadline, counted
+  from the request: a retryable failure of that post fails it again as `attempts_exhausted` instead
+  of retrying it. Asking again once it has failed again gives it one more.
+- A delivery that is not `failed` (`pending`, `delivered` or `cancelled`) is a **409**
+  `delivery_not_failed`, with its status in `detail`. Of two concurrent attempts of one failed
+  delivery, one answers 202 and the other 409, as the status is checked in the write that changes it.
+- **404 rules**: an unknown webhook, another account's, or a deleted one is a 404 on all three
+  routes; so is a delivery reached through another webhook of the same account, through another
+  account, or after its webhook was deleted. The problem is the same as for a delivery id that does
+  not exist, so an id reveals nothing. A deleted webhook's deliveries are never attempted again.
 
 ## Messages
 
@@ -433,6 +474,7 @@ not-found handler:
 | 405 | `method_not_allowed` | the path exists with other methods (listed in `Allow`) |
 | 406 | `not_acceptable` | the client does not accept JSON |
 | 409 | `idempotency_key_in_flight` | another request with the same idempotency key is running (with `Retry-After: 1`) |
+| 409 | `delivery_not_failed` | a manual attempt of a webhook delivery that is not `failed` (no `Retry-After`) |
 | 413 | `payload_too_large` | the body is over Fastify's limit |
 | 412 | `precondition_failed` | the resource's version is not one the `If-Match` names |
 | 415 | `unsupported_media_type` | the body is not `application/json`, or not a media type the route lists |
@@ -452,12 +494,13 @@ not-found handler:
 - `errors[]` is present only when there are field errors (422).
 - Application errors (`ApplicationError` in `src/application/errors.ts`) carry a `code` that maps to a
   status: `unauthenticated` → 401, `invalid_signature` → 401, `not_found` → 404, `idempotency_key_in_flight` → 409 (with
-  `Retry-After`), `idempotency_key_reused` → 422, `precondition_failed` → 412,
+  `Retry-After`), `delivery_not_failed` → 409, `idempotency_key_reused` → 422, `precondition_failed` → 412,
   `unknown_webhook` → 422, `webhook_limit_reached` → 422, `webhook_url_not_allowed` → 422. An
   application error with a `field` (`unknown_webhook`) also answers `errors[]`, its pointer that
   field in snake_case: `webhookIds/1` is `/webhook_ids/1`.
 
-Successes are 200, **201** when a request created the resource, **204** when there is no body
+Successes are 200, **201** when a request created the resource, **202** when it was accepted for
+work done later (a manual attempt of a webhook delivery), **204** when there is no body
 (`DELETE`), and **304** for a conditional `GET`, or one with a strong `ETag`, whose tag still matches.
 
 ## Request id
@@ -479,7 +522,8 @@ Successes are 200, **201** when a request created the resource, **204** when the
   document `RateLimit` and `RateLimit-Policy`, except its 401, 406 and 503; the 503 of a `POST`
   under `/v1/` documents them too, as `queue_lagging` carries them, and its `Retry-After` names both
   values. A route's `problemHeaders` replaces the headers of a problem status for that route alone:
-  the provider callback's 401 documents none.
+  the provider callback's 401 documents none, and the 409 of a webhook delivery's manual attempt
+  documents the rate limit headers without `Retry-After`.
 - Request headers are parameters `in: header`: those a route lists in `requestHeaders`
   (`Idempotency-Key`, required, 1 to 255 characters; `X-Callback-Timestamp` and
   `X-Callback-Signature`, required, on the provider callback), `If-None-Match` on conditional

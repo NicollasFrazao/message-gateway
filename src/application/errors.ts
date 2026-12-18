@@ -2,6 +2,7 @@
 export type ApplicationErrorCode =
   | 'unauthenticated'
   | 'not_found'
+  | 'delivery_not_failed'
   | 'idempotency_key_in_flight'
   | 'idempotency_key_reused'
   | 'invalid_signature'

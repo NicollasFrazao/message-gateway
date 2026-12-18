@@ -8,6 +8,7 @@ import { messageUseCases } from '../../src/application/messages.js';
 import { optOutUseCases } from '../../src/application/opt-outs.js';
 import { providerCallbackUseCases } from '../../src/application/provider-callbacks.js';
 import type { Clock, Metrics, QueueStats, RateLimiter } from '../../src/application/ports.js';
+import { webhookDeliveryUseCases } from '../../src/application/webhook-deliveries.js';
 import { webhookUseCases } from '../../src/application/webhooks.js';
 import { Account, type RateLimit } from '../../src/domain/account.js';
 import { InvalidRecipientError } from '../../src/domain/errors.js';
@@ -23,6 +24,8 @@ import { InMemoryDeliveryUnitOfWork } from './in-memory-delivery.js';
 import { InMemoryRateLimiter } from './in-memory-rate-limiter.js';
 import { InMemoryOptOutRepository, InMemoryWebhookRepository } from './in-memory-repositories.js';
 import { InMemorySubmissionUnitOfWork } from './in-memory-submission.js';
+import { InMemoryWebhookDeliveries } from './in-memory-webhook-deliveries.js';
+import { InMemoryWebhookDeliveryRepository } from './in-memory-webhook-delivery-repository.js';
 
 /** The key the fake authenticator accepts. */
 export const GOOD_KEY = `mgw_${'G'.repeat(43)}`;
@@ -362,6 +365,14 @@ export function testApp(options: TestAppOptions = {}): FastifyInstance {
       ids: sequentialIds('wh'),
       keys: predictableKeys(),
       urlRules: { allowLocalhost: false },
+    }),
+    webhookDeliveries: webhookDeliveryUseCases({
+      webhooks,
+      deliveries: new InMemoryWebhookDeliveryRepository(
+        new InMemoryWebhookDeliveries(),
+        webhooks,
+      ),
+      clock: new FakeClock(),
     }),
     digest: (text) => createHash('sha256').update(text).digest(),
     probes: options.probes ?? { database: () => Promise.resolve() },

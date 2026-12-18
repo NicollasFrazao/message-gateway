@@ -146,3 +146,11 @@ So the webhooks sign through a port of their own, `WebhookSignatures`, built in 
   webhooks' can change only together with sqs-webhook-dispatcher, since receivers are shared.
 - What is decided here for the dispatcher (routing at dispatch, the guard before each delivery, one
   signature per valid secret) is implemented with it, in the webhook delivery phase.
+- A client reads its webhook's deliveries and their attempts as sub-resources of the webhook, and asks
+  for a failed one to be attempted again with `POST /v1/webhooks/{id}/deliveries/{delivery_id}/attempts`
+  (#140, dated 2026-12-18). The manual-attempt rule: it gives the delivery **one more post** and a
+  **new 24-hour deadline counted from the request**, not from the event; it is allowed **only from
+  `failed`** (any other status is a 409 `delivery_not_failed`); and it is **never** allowed for a
+  **deleted webhook**, whose deliveries are a 404 as an unknown id is. A retryable failure of the
+  manual post fails the delivery again rather than starting a new retry schedule, so a client cannot
+  turn one request into a day of retries against a receiver that is down.

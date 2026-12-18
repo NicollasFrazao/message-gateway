@@ -4,6 +4,7 @@ import type { MessageUseCases } from '../application/messages.js';
 import type { OptOutUseCases } from '../application/opt-outs.js';
 import type { IdGenerator } from '../application/ports.js';
 import type { ProviderCallbackUseCases } from '../application/provider-callbacks.js';
+import type { WebhookDeliveryUseCases } from '../application/webhook-deliveries.js';
 import type { WebhookUseCases } from '../application/webhooks.js';
 import { installAuthentication, type RequestAuthenticator } from './auth.js';
 import { installBackpressure, type BackpressureSettings } from './backpressure.js';
@@ -19,6 +20,7 @@ import { registerMessageRoutes } from './routes/messages.js';
 import { registerOpenApiRoute } from './routes/openapi.js';
 import { registerOptOutRoutes } from './routes/opt-outs.js';
 import { registerProviderCallbackRoutes } from './routes/provider-callbacks.js';
+import { registerWebhookDeliveryRoutes } from './routes/webhook-deliveries.js';
 import { registerWebhookRoutes } from './routes/webhooks.js';
 import { installContentNegotiation, serializerCompiler, validatorCompiler } from './validation.js';
 
@@ -52,6 +54,8 @@ export interface AppDependencies {
   providerCallbacks: ProviderCallbackUseCases;
   /** The webhook use cases behind `/v1/webhooks`. */
   webhooks: WebhookUseCases;
+  /** The webhook delivery use cases behind `/v1/webhooks/{id}/deliveries`. */
+  webhookDeliveries: WebhookDeliveryUseCases;
   /** The hash the `ETag` of a conditional `GET` is made from, such as SHA-256. */
   digest: Digest;
   /** Each dependency `GET /health/ready` asks, by name. */
@@ -174,6 +178,12 @@ export function buildApp(dependencies: AppDependencies): FastifyInstance {
     app,
     routes,
     dependencies.webhooks,
+  );
+
+  registerWebhookDeliveryRoutes(
+    app,
+    routes,
+    dependencies.webhookDeliveries,
   );
 
   registerOpenApiRoute(
