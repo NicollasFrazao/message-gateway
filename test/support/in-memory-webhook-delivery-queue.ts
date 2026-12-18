@@ -108,6 +108,8 @@ export class InMemoryWebhookDeliveryQueue implements WebhookDeliveryQueue {
           payload: row.payload,
           attempts: row.attempts,
           createdAt: row.createdAt,
+          attemptLimit: row.attemptLimit,
+          deadlineAt: row.deadlineAt,
           leaseExpiresAt: request.leaseExpiresAt,
         },
         claimToken,

@@ -59,6 +59,41 @@ describe('WebhookDeliveryQueue in memory', () => {
 
         return added.map((delivery) => delivery.id);
       },
+      addRenewed: async ({
+        attemptLimit,
+        deadlineAt,
+      }) => {
+        const id = `whd-${randomUUID()}`;
+        const eventId = `evt-${randomUUID()}`;
+        const messageId = `msg-${randomUUID()}`;
+
+        await deliveries.addMany([
+          {
+            id,
+            accountId: 'acct-queue',
+            webhookId: WEBHOOK_ID,
+            eventId,
+            eventType: 'message.delivered',
+            messageId,
+            messageCreatedAt: clock.now(),
+            payload: deliveredPayload(
+              eventId,
+              messageId,
+            ),
+            availableAt: clock.now(),
+            createdAt: clock.now(),
+          },
+        ]);
+
+        const row = deliveries.rows.find((candidate) => candidate.id === id);
+
+        if (row !== undefined) {
+          row.attemptLimit = attemptLimit;
+          row.deadlineAt = deadlineAt;
+        }
+
+        return id;
+      },
       deleteWebhook: () => {
         deliveries.cancelPendingOf(WEBHOOK_ID);
 

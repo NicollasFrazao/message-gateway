@@ -39,6 +39,8 @@ interface DeliveryColumns {
   status?: string;
   lockedUntil?: Date | null;
   claimToken?: string | null;
+  attemptLimit?: number | null;
+  deadlineAt?: Date | null;
 }
 
 /** Inserts a delivery with raw SQL and gives its id. */
@@ -48,8 +50,9 @@ async function insertDelivery(columns: DeliveryColumns = {}): Promise<string> {
   await pool.query(
     `INSERT INTO webhook_deliveries (id, account_id, webhook_id, event_id, event_type, message_id,
                                      message_created_at, payload, attempts, available_at, status,
-                                     locked_until, claim_token)
-     VALUES ($1, 'acct', $2, $3, $4, $5, '2026-12-07T10:00:00Z', '{"id":"evt"}', $6, now(), $7, $8, $9)`,
+                                     locked_until, claim_token, attempt_limit, deadline_at)
+     VALUES ($1, 'acct', $2, $3, $4, $5, '2026-12-07T10:00:00Z', '{"id":"evt"}', $6, now(), $7, $8, $9,
+             $10, $11)`,
     [
       id,
       columns.webhookId ?? webhookId,
@@ -61,6 +64,8 @@ async function insertDelivery(columns: DeliveryColumns = {}): Promise<string> {
       columns.status ?? 'pending',
       columns.lockedUntil ?? null,
       columns.claimToken ?? null,
+      columns.attemptLimit ?? null,
+      columns.deadlineAt ?? null,
     ],
   );
 
@@ -76,13 +81,15 @@ describe('webhook_deliveries constraints', () => {
       status: string;
       last_status_code: number | null;
       reason: string | null;
+      attempt_limit: number | null;
+      deadline_at: Date | null;
       created_at: Date;
       updated_at: Date;
     }>(
       `INSERT INTO webhook_deliveries (id, account_id, webhook_id, event_id, event_type, message_id,
                                        message_created_at, payload, available_at)
        VALUES ($1, 'acct', $2, 'evt', 'message.sent', 'msg', now(), '{}', now())
-       RETURNING attempts, status, last_status_code, reason, created_at, updated_at`,
+       RETURNING attempts, status, last_status_code, reason, attempt_limit, deadline_at, created_at, updated_at`,
       [
         `${id}-defaults`,
         webhookId,
@@ -94,6 +101,8 @@ describe('webhook_deliveries constraints', () => {
       status: 'pending',
       last_status_code: null,
       reason: null,
+      attempt_limit: null,
+      deadline_at: null,
     });
 
     expect(row?.created_at).toBeInstanceOf(Date);
@@ -107,6 +116,54 @@ describe('webhook_deliveries constraints', () => {
     'cancelled',
   ])('accepts the status %s', async (status) => {
     await expect(insertDelivery({ status })).resolves.toEqual(expect.any(String));
+  });
+
+  it('accepts and keeps the attempt limit and the deadline of a manual attempt', async () => {
+    const deadlineAt = new Date('2026-12-19T10:00:00Z');
+
+    const id = await insertDelivery({
+      attemptLimit: 1,
+      deadlineAt,
+    });
+
+    const { rows: [row] } = await pool.query<{
+      attempt_limit: number | null;
+      deadline_at: Date | null;
+    }>(
+      'SELECT attempt_limit, deadline_at FROM webhook_deliveries WHERE id = $1',
+      [id],
+    );
+
+    expect(row).toEqual({
+      attempt_limit: 1,
+      deadline_at: deadlineAt,
+    });
+  });
+
+  it('keeps both manual-attempt columns nullable', async () => {
+    const { rows } = await pool.query<{
+      name: string;
+      type: string;
+      nullable: string;
+    }>(
+      `SELECT column_name AS name, data_type AS type, is_nullable AS nullable
+         FROM information_schema.columns
+        WHERE table_name = 'webhook_deliveries' AND column_name IN ('attempt_limit', 'deadline_at')
+        ORDER BY column_name`,
+    );
+
+    expect(rows).toEqual([
+      {
+        name: 'attempt_limit',
+        type: 'integer',
+        nullable: 'YES',
+      },
+      {
+        name: 'deadline_at',
+        type: 'timestamp with time zone',
+        nullable: 'YES',
+      },
+    ]);
   });
 
   it('accepts a complete claim', async () => {
@@ -141,6 +198,11 @@ describe('webhook_deliveries constraints', () => {
       'negative attempts',
       { attempts: -1 },
       'webhook_deliveries_attempts_check',
+    ],
+    [
+      'an attempt limit of 0',
+      { attemptLimit: 0 },
+      'webhook_deliveries_attempt_limit_check',
     ],
     [
       'an unknown status',

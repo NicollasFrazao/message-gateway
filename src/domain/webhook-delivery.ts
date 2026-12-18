@@ -76,7 +76,7 @@ export interface WebhookAttemptOutcome {
   readonly attempt: number;
   /** When the attempt ended; an HTTP date in `Retry-After` is taken relative to it. */
   readonly now: Date;
-  /** The last moment a retry may be due: the delivery's `created_at` plus {@link WEBHOOK_DELIVERY_DEADLINE_MS}. */
+  /** The last moment a retry may be due: the delivery's own deadline, or its `created_at` plus {@link WEBHOOK_DELIVERY_DEADLINE_MS}. */
   readonly deadline: Date;
   /** A source of numbers in [0, 1), such as `Math.random`; injected so tests can fix it. */
   readonly random: () => number;
@@ -109,6 +109,36 @@ function isRetryableStatus(statusCode: number): boolean {
  */
 export function webhookDeliveryDeadline(createdAt: Date): Date {
   return new Date(createdAt.getTime() + WEBHOOK_DELIVERY_DEADLINE_MS);
+}
+
+/** The attempt limit and the deadline a manual attempt gives a webhook delivery. */
+export interface ManualAttemptRenewal {
+  /** The highest attempt number the delivery may reach. */
+  readonly attemptLimit: number;
+  /** The last moment a retry of the delivery may be due. */
+  readonly deadline: Date;
+}
+
+/**
+ * Returns the attempt limit and the deadline of a webhook delivery that a manual attempt renews.
+ *
+ * @remarks
+ * A manual attempt gives the delivery exactly one more post and a fresh 24 hours: the limit is the
+ * attempts already made plus one, and the deadline {@link WEBHOOK_DELIVERY_DEADLINE_MS} after the
+ * renewal. Both replace `WEBHOOK_MAX_ATTEMPTS` and `created_at` plus 24 hours for that delivery, so a
+ * retryable failure of the manual post fails it as `attempts_exhausted` rather than retrying it.
+ *
+ * @param attempts - The attempts the delivery has recorded so far.
+ * @param now - When the manual attempt is asked for.
+ */
+export function manualAttemptRenewal(
+  attempts: number,
+  now: Date,
+): ManualAttemptRenewal {
+  return {
+    attemptLimit: attempts + 1,
+    deadline: new Date(now.getTime() + WEBHOOK_DELIVERY_DEADLINE_MS),
+  };
 }
 
 /**

@@ -45,6 +45,11 @@ function of the policy, the result, the attempt number, the time and the deadlin
   reason `expired`. A `Retry-After` past the deadline is treated the same way. The deadline is counted
   from when the delivery was written, not from the first attempt, so a backlog does not stretch it. A
   delivery claimed already past it fails as `expired` without being posted.
+  *Amended by #91:* a manual attempt renews both for its delivery. It stores an attempt limit of the
+  attempts made plus one and a deadline 24 hours after the request (`attempt_limit` and `deadline_at`
+  on `webhook_deliveries`, since migration 018), which the dispatcher uses in place of
+  `WEBHOOK_MAX_ATTEMPTS` and `created_at` plus 24 hours; a delivery without them behaves as above.
+  The rule itself lands in ADR 0016 with #140.
 - **The final status keeps the last status code** (`null` when none arrived) and its reason.
 - **One `webhook_delivery_attempts` row per post**, in the transaction that settles or requeues the
   delivery, fenced by its claim (ADR 0007). It holds the time, the status, the reason of that attempt

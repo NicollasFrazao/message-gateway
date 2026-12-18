@@ -53,6 +53,7 @@ const REPOSITORY_MIGRATIONS = [
   '015_webhook_deliveries.sql',
   '016_message_expires_at.sql',
   '017_webhook_delivery_attempts.sql',
+  '018_webhook_delivery_manual_attempts.sql',
 ];
 
 const INIT = 'CREATE TABLE schema_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now());';

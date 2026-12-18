@@ -6,6 +6,7 @@ import {
   WEBHOOK_DELIVERY_DEADLINE_MS,
   type WebhookAttemptOutcome,
   type WebhookAttemptResult,
+  manualAttemptRenewal,
   webhookDeliveryDeadline,
 } from '../../../src/domain/webhook-delivery.js';
 
@@ -50,6 +51,28 @@ describe('webhookDeliveryDeadline', () => {
   it('is 24 hours after the delivery was written', () => {
     expect(WEBHOOK_DELIVERY_DEADLINE_MS).toBe(86_400_000);
     expect(webhookDeliveryDeadline(CREATED_AT)).toEqual(new Date('2026-12-17T09:00:00.000Z'));
+  });
+});
+
+describe('manualAttemptRenewal', () => {
+  it('allows one attempt more than those made, until 24 hours after the renewal', () => {
+    expect(manualAttemptRenewal(
+      10,
+      new Date('2026-12-18T12:00:00.000Z'),
+    )).toEqual({
+      attemptLimit: 11,
+      deadline: new Date('2026-12-19T12:00:00.000Z'),
+    });
+  });
+
+  it('allows a first attempt to a delivery never posted', () => {
+    expect(manualAttemptRenewal(
+      0,
+      CREATED_AT,
+    )).toEqual({
+      attemptLimit: 1,
+      deadline: webhookDeliveryDeadline(CREATED_AT),
+    });
   });
 });
 

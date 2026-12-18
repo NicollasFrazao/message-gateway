@@ -1312,8 +1312,12 @@ export interface ClaimedWebhookDelivery {
   readonly payload: WebhookPayload;
   /** The attempts recorded before this one: each `retry_later`, and each `settle` with an attempt, adds one. */
   readonly attempts: number;
-  /** When the delivery was written, from which its deadline is measured. */
+  /** When the delivery was written, from which its deadline is measured unless it has its own. */
   readonly createdAt: Date;
+  /** The highest attempt number allowed, set by a manual attempt, or `null` for the dispatcher's own limit. */
+  readonly attemptLimit: number | null;
+  /** The last moment a retry may be due, set by a manual attempt, or `null` for `createdAt` plus 24 hours. */
+  readonly deadlineAt: Date | null;
   /** When the lease ends and another dispatcher may claim the row, on the queue's clock. */
   readonly leaseExpiresAt: Date;
 }

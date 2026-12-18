@@ -62,6 +62,24 @@ function later(
   return new Date(dependencies.clock.now().getTime() + ms);
 }
 
+/**
+ * Returns the deadline of `delivery`: its own, set by a manual attempt, or `createdAt` plus 24 hours.
+ */
+function deadlineOf(delivery: ClaimedWebhookDelivery): Date {
+  return delivery.deadlineAt ?? webhookDeliveryDeadline(delivery.createdAt);
+}
+
+/** Returns the retry policy of `delivery`: the dispatcher's, with its own attempt limit in place of `maxAttempts` when a manual attempt set one. */
+function policyOf(
+  dependencies: WebhookDispatchDependencies,
+  delivery: ClaimedWebhookDelivery,
+): RetryPolicy {
+  return {
+    ...dependencies.retryPolicy,
+    maxAttempts: delivery.attemptLimit ?? dependencies.retryPolicy.maxAttempts,
+  };
+}
+
 /** Returns the headers of one post of `delivery`, signed with `signature`. */
 function headersOf(
   delivery: ClaimedWebhookDelivery,
@@ -156,11 +174,14 @@ async function post(
   });
 
   const decision = decideAfterWebhookAttempt({
-    policy: dependencies.retryPolicy,
+    policy: policyOf(
+      dependencies,
+      delivery,
+    ),
     result,
     attempt: delivery.attempts + 1,
     now: dependencies.clock.now(),
-    deadline: webhookDeliveryDeadline(delivery.createdAt),
+    deadline: deadlineOf(delivery),
     random: dependencies.random,
   });
 
@@ -193,7 +214,7 @@ async function dispatch(
   }
 
   if (isExpired(
-    webhookDeliveryDeadline(delivery.createdAt),
+    deadlineOf(delivery),
     dependencies.clock.now(),
   )) {
     return {
@@ -230,7 +251,8 @@ async function dispatch(
  * @remarks
  * The batch's webhooks are read in one call, deleted ones included. A delivery whose webhook was
  * deleted is `cancelled` with the reason `webhook_deleted`, and one claimed at or after its deadline
- * (`createdAt` plus 24 hours) `failed` as `expired`, both without an attempt. One whose webhook is
+ * `failed` as `expired`, both without an attempt. The deadline is the delivery's own `deadlineAt`
+ * when a manual attempt set one, `createdAt` plus 24 hours otherwise. One whose webhook is
  * disabled is released, due again after `disabledRetryDelayMs`, and counted as
  * {@link WEBHOOK_DELIVERY_SKIPPED_DISABLED}; it is not failed, so enabling the webhook again before
  * the deadline still delivers it.
@@ -239,7 +261,9 @@ async function dispatch(
  * (`Webhook.secretsAt`), and posted with `Content-Type`, `X-Webhook-Id` (the event id, the same for
  * every attempt and every webhook), `X-Webhook-Event`, `X-Webhook-Attempt` and `X-Webhook-Signature`.
  * The posts of a batch run at once. What came back is classified by
- * {@link decideAfterWebhookAttempt}, and the verdict carries the attempt's record.
+ * {@link decideAfterWebhookAttempt}, under the same deadline and under `retryPolicy` with its
+ * `maxAttempts` replaced by the delivery's own `attemptLimit` when a manual attempt set one, and the
+ * verdict carries the attempt's record.
  *
  * A delivery that throws on its own, such as signing without a secret, is reported to
  * `onDeliveryFailed` and released, due again after `failureRetryDelayMs`, with no attempt recorded,

@@ -14,6 +14,10 @@ export interface StoredWebhookDelivery extends NewWebhookDelivery {
   attempts: number;
   reason: string | null;
   lastStatusCode: number | null;
+  /** The highest attempt number allowed, or `null` for the dispatcher's own limit. */
+  attemptLimit: number | null;
+  /** The delivery's own deadline, or `null` for `createdAt` plus 24 hours. */
+  deadlineAt: Date | null;
   /** The current claim, absent when the row is not claimed. */
   claim?: WebhookDeliveryClaim;
 }
@@ -51,6 +55,8 @@ export class InMemoryWebhookDeliveries implements WebhookDeliveryWriter {
       attempts: 0,
       reason: null,
       lastStatusCode: null,
+      attemptLimit: null,
+      deadlineAt: null,
     })));
 
     return Promise.resolve();
