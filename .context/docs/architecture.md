@@ -156,8 +156,8 @@ an entry point for dependency-cruiser's `no-orphans` and for knip.
   `CALLBACK_TIMESTAMP_TOLERANCE_SECONDS`), the webhooks (a `PostgresWebhookRepository`, shared
   with the message and batch use cases, which check the webhook ids a submission names, a
   `DnsWebhookDestinationGuard` and `http://localhost` allowed only when `NODE_ENV` is `development`,
-  `cryptoKeyGenerator` for the secrets, and a `PostgresWebhookDeliveryRepository`, which nothing reads
-  until the routes of a webhook's deliveries, #140), the fan-out of the status events of the submissions and
+  `cryptoKeyGenerator` for the secrets; the `PostgresWebhookDeliveryRepository` is wired with the routes
+  of a webhook's deliveries, #140, its only reader), the fan-out of the status events of the submissions and
   the callbacks (`uuidIdGenerator`, the `InProcessMetrics` the rate limits count on, and a webhook
   skipped logged at `debug`) and the `database` and `redis` probes, hands
   them to `buildApp`, and listens on `PORT`. The HTTP layer never imports the pool or `node:crypto`: it
