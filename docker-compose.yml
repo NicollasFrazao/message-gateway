@@ -17,7 +17,7 @@ services:
   # (DATABASE_URL, port 6432); npm run migrate connects to postgres directly
   # (MIGRATION_DATABASE_URL, port 5432).
   pgbouncer:
-    image: edoburu/pgbouncer:v1.24.1-p1
+    image: edoburu/pgbouncer:v1.26.1-p1
     depends_on:
       postgres:
         condition: service_healthy
